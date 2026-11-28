@@ -24,7 +24,8 @@ mic ─▶ Silero VAD ─▶ Parakeet STT ─▶ Claude Agent SDK ─▶ kokoro-
   the app.
 - **CLI / core**: `voice_agent.py`.
 - **Orchestrator workspace**: the folder the session runs in. It holds `CLAUDE.md`, `.claude/agents/`
-  and `.claude/skills/`, created from `workspace-template/` (default `~/claude-orchestrator`).
+  and `.claude/skills/`, created from `workspace-template/` (default `~/Desktop/Orchestrator`; installs
+  that already use `~/claude-orchestrator` keep it).
 
 ## Setup
 
@@ -44,11 +45,24 @@ Requirements: an Apple Silicon Mac, macOS 13 or later, Python 3.12, and a signed
 3. links `tts/.venv` to `.venv` so the TTS server uses the same environment.
 4. downloads Kokoro and Parakeet into the Hugging Face cache (`~/.cache/huggingface`) if they're
    missing. Silero VAD ships inside the `silero_vad` package.
-5. creates the orchestrator workspace `~/claude-orchestrator` from `workspace-template/` and
-   git-inits it, but only if the folder doesn't exist. An existing folder is never touched.
+5. creates the orchestrator workspace `~/Desktop/Orchestrator` from `workspace-template/` and
+   git-inits it, but only if the folder doesn't exist. An existing folder is never touched. If you
+   already have `~/claude-orchestrator` (the old default) and no `--workspace`, that one is kept.
 
 Options: `--workspace DIR` (another workspace location), `--no-workspace`, `--no-models`,
 `--force-pip`.
+
+### First-run setup wizard
+
+The first time the app opens (no `setup_completed` in its settings) a wizard covers the window:
+welcome, workspace folder (default `~/Desktop/Orchestrator`; it adds `CLAUDE.md`, `.claude/agents/`
+and `.claude/skills/` from the template without overwriting anything), speech model downloads
+(Parakeet and Kokoro, with size, progress, Retry and "Skip for now"; models already in the Hugging Face
+cache show as done), microphone permission (with a button for System Settings), a voice test (your
+sentence is shown, not sent to Claude, and the app answers out loud; "Using headphones?" turns on
+barge-in), default settings, and done. The mic stays off until the wizard is finished. Run it again
+from Settings > "Run setup again". Installs from before the wizard whose settings already name an
+existing workspace folder skip it (decided at load time; the settings file isn't rewritten).
 
 ## Running
 
@@ -90,7 +104,7 @@ Other flags: `--cwd DIR`, `--silence SECONDS`, `--model NAME`, `--allow TOOL...`
 | Dev app chats, settings, vocabulary, voice recordings | `~/Library/Application Support/Voice Agent Dev/` (`chats/`, `settings.json`, `vocabulary.json`, `recordings/`) |
 | Dev app log | `~/Library/Logs/Voice Agent Dev.log` |
 | Models | `~/.cache/huggingface/hub/` |
-| Orchestrator workspace | `~/claude-orchestrator/` (changeable in settings) |
+| Orchestrator workspace | `~/Desktop/Orchestrator/` (changeable in the wizard and settings; older installs keep `~/claude-orchestrator/`) |
 | Python environment | `.venv/` in this repo |
 
 The dev app ("Voice Agent Dev", bundle id `local.research.voice-agent-dev`) is fully separate from the
@@ -108,7 +122,7 @@ out of git (see `.gitignore`).
 - **Smart end of turn** (off by default): at each pause, what you said so far is transcribed; if it ends in a filler or conjunction ("and", "um", "so", "because", "can you"...), the app waits about 3 s instead of the "Pause to send" time.
 - **Keep my recordings**: every utterance is saved as FLAC in `~/Library/Application Support/Voice Agent Dev/recordings/<chat>/`, with a play button on your message. Don't record / forever (default) / 1, 7, 30 or 90 days.
 - **Custom vocabulary**: `vocabulary.json` in the data folder maps mis-hearings to the right words ("cloud code" -> "Claude Code", "tail scale" -> "Tailscale"...), applied to every transcript (whole words, any case). Edit it from Settings, or just correct Claude out loud: it adds entries itself.
-- **Project / workspace folder**: where the orchestrator runs (default `~/claude-orchestrator`, created by `setup.sh` from `workspace-template/`). The sidebar's Files tab edits its CLAUDE.md, `.claude/agents/` and `.claude/skills/`.
+- **Project / workspace folder**: where the orchestrator runs (default `~/Desktop/Orchestrator`, created by the setup wizard or `setup.sh` from `workspace-template/`). The sidebar's Files tab edits its CLAUDE.md, `.claude/agents/` and `.claude/skills/`.
 - **Live transcription** (on): your words appear while you speak.
 - **Phone access** (off) and **Allow LAN / Tailscale** (off): serve the app to a phone browser; the settings show the link with its token (`phone_enabled`, `phone_lan`, `phone_port` 8765, `phone_token`). See Phone / Tailscale below.
 - **Voice control**: you can ask Claude to rename, switch, start or delete chats, change these settings, turn the mic off, open sidebar panels or replay a message.

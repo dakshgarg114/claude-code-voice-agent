@@ -186,6 +186,39 @@ class Api:
         self._engine.update_settings({"cwd": folder})
         return folder
 
+    # R6: first-run setup wizard (app/setup_wizard.py, ui/wizard.js). Mac only: these are NOT in
+    # web_server.ALLOWED, so the phone can't call them.
+    def _wiz(self):
+        if getattr(self, "_wizard", None) is None:
+            from setup_wizard import SetupWizard
+            self._wizard = SetupWizard(self._engine)
+        return self._wizard
+
+    def wizard_state(self, refresh=False):
+        return self._wiz().state(bool(refresh))
+
+    def wizard_pick_folder(self, start=None):
+        start = start if start and Path(start).expanduser().is_dir() else str(Path.home() / "Desktop")
+        picked = self._window.create_file_dialog(webview.FileDialog.FOLDER, directory=str(Path(start).expanduser()))
+        if not picked:
+            return None
+        return picked[0] if isinstance(picked, (list, tuple)) else picked
+
+    def wizard_init_workspace(self, path):
+        return self._wiz().init_workspace(path)
+
+    def wizard_download(self, model_id):
+        return self._wiz().download(model_id)
+
+    def wizard_open_mic_settings(self):
+        return self._wiz().open_mic_settings()
+
+    def wizard_voice_test(self, on=True):
+        return self._wiz().voice_test(bool(on))
+
+    def wizard_finish(self, choices=None):
+        return self._wiz().finish(choices or {})
+
 
 def _set_app_identity():
     """When launched from the .app bundle the process is still the venv's python, so give it the
