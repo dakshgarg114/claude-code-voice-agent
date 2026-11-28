@@ -24,6 +24,8 @@ import recordings
 import turn_end
 import vocab
 from app_tools import build_app_server
+from orchestrator import AgentHub
+from workspace import DEFAULT_WORKSPACE
 from voice import AppVoice
 
 DATA_DIR = Path(os.environ.get("VOICE_AGENT_DATA_DIR") or Path.home() / "Library" / "Application Support" / "Voice Agent Dev")
@@ -33,7 +35,8 @@ REC_DIR = DATA_DIR / "recordings"          # item 16: <chat_id>/<time>-<id>.flac
 VOCAB_FILE = DATA_DIR / "vocabulary.json"  # item 17: mis-hearing -> correct word
 
 DEFAULT_SETTINGS = {
-    "cwd": str(Path.home()),
+    # the folder the orchestrator runs in (item 13): ~/claude-orchestrator once setup.sh made it
+    "cwd": str(DEFAULT_WORKSPACE if DEFAULT_WORKSPACE.is_dir() else Path.home()),
     "mute": False,          # don't play speech (Claude still "speaks", text shows in the chat)
     "silence": 1.0,         # seconds of silence that end a spoken turn
     "allow": [],            # extra tools beyond the safe read-only set, e.g. ["Edit", "Write", "Bash"]
@@ -46,6 +49,12 @@ DEFAULT_SETTINGS = {
     "live_transcript": True,     # show your words while you speak
     "barge_in": False,           # talking over Claude stops it (off = half duplex)
     "smart_turn": False,         # wait ~3 s at a pause that sounds unfinished ("and", "um"...)
+    "phone_enabled": False,      # item 15: serve the app to a phone browser (app/web_server.py)
+    "phone_lan": False,          # listen on all interfaces (LAN/Tailscale) instead of 127.0.0.1
+    "phone_port": 8765,
+    "phone_token": None,         # auth token for the phone server (generated on first start)
+    "max_agent_depth": 3,        # items 9/11: how deep the helper-agent tree may grow
+    "max_agents": 6,             # items 9/11: helper agents active at once
 }
 
 
@@ -73,6 +82,8 @@ class Engine:
         # the app's own voice (replay etc.) has separate files so the two servers never fight
         self.voice_state_file = os.path.join(tmp, f"voice-agent-dev-appvoice-speaking-{os.getpid()}")
         self.voice_stop_file = os.path.join(tmp, f"voice-agent-dev-appvoice-stop-{os.getpid()}")
+        # item 15: holds "host:port" of the phone audio sink while a phone is listening (TTS reads it)
+        self.sink_file = os.path.join(tmp, f"voice-agent-dev-sink-{os.getpid()}")
         self.voice = AppVoice(self.voice_state_file, self.voice_stop_file,
                               mute=os.environ.get("VOICE_AGENT_TEST_MUTE") == "1")
 
@@ -95,7 +106,15 @@ class Engine:
         self.first_speak = None
         self.turn_start_idx = 0
         self.interrupted = False
+        self.after_turn: list = []          # actions deferred until the current reply finishes
+        self.remote = {"enabled": False, "url": None, "error": None, "available": None}
+        self._last_total_cost = 0.0
         self.prompts: dict[str, dict] = {}   # open popups: id -> {"data": ..., "future": ...}
+        self.hub = AgentHub(self)            # items 9/11: helper agents (own SDK sessions)
+
+    def extra_app_tools(self):
+        """Extra in-process tools for the orchestrator (mcp__app__spawn_agent etc.)."""
+        return self.hub.root_tools()
 
     # ------------------------------------------------------------ public API (any thread)
 
@@ -111,6 +130,9 @@ class Engine:
             "listening": self.listening,
             "busy": self.busy,
             "prompts": [p["data"] for p in self.prompts.values()],
+            "usage": self.chat.get("usage") or {},
+            "remote": self.remote,
+            "agents": self.hub.tree(),
         }
 
     def send_text(self, text: str, via: str = "text", audio: str | None = None):
@@ -143,6 +165,21 @@ class Engine:
         self.listening = on
         self._push_state()
         return self.listening
+
+    def feed_remote_audio(self, audio: np.ndarray):
+        """Item 15: 16 kHz mono float32 from the phone's mic. Goes through the same VAD/STT path as
+        the Mac mic, without opening the Mac mic (Listener._run processes queued frames as long as
+        no reset is pending; it only checks .stream right after a reset)."""
+        if not self.models_ready or self.listener is None:
+            return
+        lst = self.listener
+        if lst._thread is None:
+            lst._thread = threading.Thread(target=lst._run, daemon=True, name="vad")
+            lst._thread.start()
+        audio = np.asarray(audio, dtype=np.float32).reshape(-1)
+        if len(audio):
+            lst.level = min(1.0, float(np.sqrt(np.mean(audio ** 2))) * 8)
+            lst.frames.put(audio)
 
     def answer_prompt(self, prompt_id: str, answer):
         """Answer a popup from the UI. Permission: True/False. Question: {question_text: label}."""
@@ -241,6 +278,10 @@ class Engine:
             if self.listener:
                 self.listener.stop()
             Path(self.stop_file).touch()
+            try:
+                asyncio.run_coroutine_threadsafe(self.hub.stop_all(), self.loop).result(timeout=8)
+            except Exception:
+                pass
             fut = asyncio.run_coroutine_threadsafe(self._close_client(), self.loop)
             fut.result(timeout=5)
             asyncio.run_coroutine_threadsafe(self.voice.close(), self.loop).result(timeout=3)
@@ -419,7 +460,7 @@ class Engine:
                                allow=list(self.settings["allow"]), tts_dir=str(va.DEFAULT_TTS_DIR),
                                mute_tts=bool(self.settings["mute"]))
         opts = va.build_options(args, self.state_file, stop_file=self.stop_file,
-                                resume=self.chat.get("session_id"))
+                                resume=self.chat.get("session_id"), sink_file=self.sink_file)
         app_server, app_tool_names = build_app_server(self)
         opts.mcp_servers = {**opts.mcp_servers, "app": app_server}
         APP_TOOLS.clear()
@@ -437,6 +478,7 @@ class Engine:
             raise
         self.client, self.client_key = client, key
         self.reader = asyncio.get_running_loop().create_task(self._read(client))
+        asyncio.get_running_loop().create_task(self._remote_availability())
         return client
 
     async def _can_use_tool(self, name, tool_input, ctx):
@@ -512,6 +554,10 @@ class Engine:
         return True
 
     async def _close_client(self):
+        self._last_total_cost = 0.0
+        if self.remote.get("enabled"):
+            self.remote = {**self.remote, "enabled": False, "url": None}
+            self.emit({"type": "remote", "remote": self.remote})
         if self.reader:
             self.reader.cancel()
             self.reader = None
@@ -540,6 +586,7 @@ class Engine:
             except asyncio.TimeoutError:
                 pass
         await self._close_client()
+        await self.hub.stop_all()            # helper agents belong to the chat they were started in
         self.chat = rec
         self.emit({"type": "chat", "chat": self.chat, "chats": self.list_chats()})
         try:
@@ -556,12 +603,22 @@ class Engine:
                                    "audio": audios})
                 if self._answer_prompt_by_voice(text):
                     continue
+            if via == "agent" and self.busy:        # items 9/11: agent reports wait, never interrupt
+                self.loop.create_task(self._requeue_when_idle(text, via, audio))
+                continue
             while not self.turns.empty():          # merge anything said at the same moment
-                more, _, more_audio = self.turns.get_nowait()
+                more, more_via, more_audio = self.turns.get_nowait()
                 text += " " + more
+                if via == "agent":
+                    via = more_via
                 if more_audio:
                     audios.append(more_audio)
             await self._run_turn(text, via, audios)
+
+    async def _requeue_when_idle(self, text, via, audio):
+        await self.turn_idle.wait()
+        await asyncio.sleep(0.3)
+        self.turns.put_nowait((text, via, audio))
 
     async def _run_turn(self, text: str, via: str, audios: list | None = None):
         """Send a user message. Doesn't wait for the reply: the reader handles everything that comes
@@ -573,7 +630,7 @@ class Engine:
         self._add_message({"role": "user", "text": text, "via": via, "audio": audios or []})
         try:
             client = await self._ensure_client()
-            for pid in list(self.prompts):            # a new message dismisses open popups
+            for pid in list(self.prompts) if via != "agent" else []:   # a new message dismisses popups
                 self._resolve_prompt(pid, None)
             if self.busy:
                 Path(self.stop_file).touch()          # stop any speech from the old turn
@@ -603,6 +660,9 @@ class Engine:
         self.busy = False
         self.turn_idle.set()
         self._save_chat()
+        if self.after_turn:
+            fns, self.after_turn = self.after_turn, []
+            self._call(self._run_deferred(fns))
         self.emit({"type": "turn_done", "took": round(took, 1),
                    "spoke_after": round(self.first_speak, 1) if self.first_speak else None,
                    "chats": self.list_chats()})
@@ -659,7 +719,187 @@ class Engine:
                 self._add_message({"role": "assistant", "kind": "text", "text": block.text.strip()})
 
     def _on_result(self, msg):
-        """Hook for usage tracking (cost / tokens)."""
+        """Item 18: session cost and tokens from each ResultMessage (stored per chat)."""
+        u = self.chat.setdefault("usage", {"cost_usd": 0.0, "turns": 0, "input_tokens": 0,
+                                           "output_tokens": 0, "cache_read_tokens": 0,
+                                           "cache_write_tokens": 0})
+        total = float(msg.total_cost_usd or 0.0)
+        # total_cost_usd is cumulative for the Claude Code process; a new process starts again at 0
+        delta = total - self._last_total_cost if total >= self._last_total_cost else total
+        self._last_total_cost = total
+        usage = msg.usage or {}
+        u["cost_usd"] = round(u["cost_usd"] + max(delta, 0.0), 6)
+        u["last_turn_cost_usd"] = round(max(delta, 0.0), 6)
+        u["turns"] += 1
+        u["input_tokens"] += int(usage.get("input_tokens") or 0)
+        u["output_tokens"] += int(usage.get("output_tokens") or 0)
+        u["cache_read_tokens"] += int(usage.get("cache_read_input_tokens") or 0)
+        u["cache_write_tokens"] += int(usage.get("cache_creation_input_tokens") or 0)
+        u["last_duration_s"] = round((msg.duration_ms or 0) / 1000, 1)
+        if msg.model_usage:
+            u["models"] = sorted(msg.model_usage.keys()) if isinstance(msg.model_usage, dict) else []
+        self.emit({"type": "usage", "chat_id": self.chat["id"], "usage": u})
+        asyncio.get_running_loop().create_task(self._refresh_context())
+
+    async def _refresh_context(self):
+        """Context-window fill of the current session (the closest thing to a plan meter the SDK has)."""
+        try:
+            if not self.client:
+                return
+            r = await asyncio.wait_for(self.client.get_context_usage(), 10)
+            u = self.chat.setdefault("usage", {})
+            get = (lambda k: r.get(k)) if isinstance(r, dict) else (lambda k: getattr(r, k, None))
+            u["context"] = {"tokens": get("totalTokens"), "max": get("maxTokens"),
+                            "percent": get("percentage"), "model": get("model")}
+            self.emit({"type": "usage", "chat_id": self.chat["id"], "usage": u})
+        except Exception as e:
+            print(f"context usage unavailable: {e}", flush=True)
+
+    # ------------------------------------------------------------ Remote Control (item 21)
+
+    def set_remote_control(self, on: bool) -> dict:
+        fut = self._call(self._set_remote(bool(on)))
+        try:
+            return fut.result(timeout=70)
+        except Exception as e:
+            return {**self.remote, "error": str(e)}
+
+    async def _set_remote(self, on: bool) -> dict:
+        try:
+            client = await self._ensure_client()
+            info = await client.get_server_info() or {}
+            self.remote["available"] = info.get("remote_control_available")
+            if on and self.remote["available"] is False:
+                raise RuntimeError("Remote Control isn't available for this account or setup.")
+            req = {"subtype": "remote_control", "enabled": on}
+            if on:
+                req["name"] = f"Voice Agent Dev: {self.chat.get('title') or 'chat'}"[:80]
+            # The Python SDK has no public method yet; this is the control request the TypeScript
+            # SDK's enableRemoteControl() sends (see docs/remote-control.md).
+            resp = await client._query._send_control_request(req, timeout=60) or {}
+            self.remote = {**self.remote, "enabled": on, "error": None,
+                           "url": resp.get("session_url") if on else None}
+        except Exception as e:
+            self.remote = {**self.remote, "enabled": False, "url": None, "error": str(e)}
+        self.emit({"type": "remote", "remote": self.remote})
+        return self.remote
+
+    async def _remote_availability(self):
+        try:
+            info = await self.client.get_server_info() or {}
+            self.remote["available"] = info.get("remote_control_available")
+            self.emit({"type": "remote", "remote": self.remote})
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------ workspace files (item 13)
+
+    def _ws_root(self) -> Path:
+        return Path(self.chat.get("cwd") or self.settings["cwd"]).expanduser().resolve()
+
+    def _ws_path(self, rel: str) -> Path:
+        root = self._ws_root()
+        p = (root / rel).resolve()
+        ok = p == root / "CLAUDE.md" or (root / ".claude" / "agents") in p.parents or \
+            (root / ".claude" / "skills") in p.parents
+        if not ok or p.suffix.lower() not in (".md", ".txt", ".json", ".yaml", ".yml", ".py", ".sh"):
+            raise ValueError("Only CLAUDE.md, .claude/agents/ and .claude/skills/ can be edited here.")
+        return p
+
+    def ws_list(self) -> dict:
+        root = self._ws_root()
+        files = []
+        if (root / "CLAUDE.md").exists():
+            files.append("CLAUDE.md")
+        for sub in (".claude/agents", ".claude/skills"):
+            d = root / sub
+            if d.is_dir():
+                files += sorted(str(f.relative_to(root)) for f in d.rglob("*") if f.is_file()
+                                and f.suffix.lower() in (".md", ".txt", ".json", ".yaml", ".yml", ".py", ".sh"))
+        return {"root": str(root), "files": files}
+
+    def ws_read(self, rel: str) -> dict:
+        try:
+            p = self._ws_path(rel)
+            return {"path": rel, "content": p.read_text() if p.exists() else ""}
+        except Exception as e:
+            return {"path": rel, "error": str(e)}
+
+    def ws_write(self, rel: str, content: str) -> dict:
+        try:
+            p = self._ws_path(rel)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            self._write_text(p, content)
+            return {"ok": True, **self.ws_list()}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def ws_new(self, kind: str, name: str) -> dict:
+        import re as _re
+
+        slug = _re.sub(r"[^a-z0-9-]+", "-", (name or "").lower()).strip("-")[:40]
+        if not slug:
+            return {"ok": False, "error": "Give it a name."}
+        if kind == "agent":
+            rel = f".claude/agents/{slug}.md"
+            body = (f"---\nname: {slug}\ndescription: What this agent is for, and when to use it.\n"
+                    f"tools: Read, Grep, Glob\n---\n\nYou are the {slug} agent. ...\n")
+        else:
+            rel = f".claude/skills/{slug}/SKILL.md"
+            body = (f"---\nname: {slug}\ndescription: What this skill does and when to use it.\n---\n\n"
+                    f"# {slug}\n\nSteps...\n")
+        p = self._ws_path(rel)
+        if p.exists():
+            return {"ok": False, "error": f"{rel} already exists."}
+        r = self.ws_write(rel, body)
+        return {**r, "path": rel}
+
+    @staticmethod
+    def _write_text(path: Path, text: str):
+        tmp = Path(str(path) + ".tmp")
+        tmp.write_text(text)
+        tmp.replace(path)
+
+    # ------------------------------------------------------------ app control (item 19)
+
+    def defer(self, fn):
+        """Run fn after the current reply (and its speech) finishes. Used by tools that would
+        otherwise pull the session out from under the tool call that asked for it."""
+        if self.busy:
+            self.after_turn.append(fn)
+        else:
+            self._call(self._run_deferred([fn]))
+
+    async def _run_deferred(self, fns):
+        for _ in range(150):           # let the reply finish speaking (up to 15 s)
+            if not self.speaking():
+                break
+            await asyncio.sleep(0.1)
+        for fn in fns:
+            try:
+                r = fn()
+                if asyncio.iscoroutine(r):
+                    await r
+            except Exception:
+                traceback.print_exc()
+
+    def rename_chat(self, chat_id: str, title: str):
+        title = (title or "").strip()[:80]
+        if not title:
+            return self.list_chats()
+        if chat_id == self.chat["id"]:
+            self.chat["title"] = title
+            self._save_chat()
+            self.emit({"type": "chat_title", "chat_id": chat_id, "title": title})
+        else:
+            path = CHATS_DIR / f"{chat_id}.json"
+            rec = self._read_json(path, None)
+            if rec:
+                rec["title"] = title
+                self._write_json(path, rec)
+        chats = self.list_chats()
+        self.emit({"type": "chats", "chats": chats})
+        return chats
 
     # ------------------------------------------------------------ chats
 

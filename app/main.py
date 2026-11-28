@@ -65,8 +65,39 @@ class Api:
     def replay(self, index):
         return self._engine.replay(index)
 
+    # right sidebar (item 22)
+    def set_remote_control(self, on):
+        return self._engine.set_remote_control(bool(on))
+
+    def ws_list(self):
+        return self._engine.ws_list()
+
+    def ws_read(self, rel):
+        return self._engine.ws_read(rel)
+
+    def ws_write(self, rel, content):
+        return self._engine.ws_write(rel, content)
+
+    def ws_new(self, kind, name):
+        return self._engine.ws_new(kind, name)
+
+    def rename_chat(self, chat_id, title):
+        return self._engine.rename_chat(chat_id, title)
+
+    def open_url(self, url):
+        import subprocess
+
+        if isinstance(url, str) and url.startswith("https://"):
+            subprocess.Popen(["open", url])
+
     def answer_prompt(self, prompt_id, answer):
         self._engine.answer_prompt(prompt_id, answer)
+
+    def stop_agent(self, agent_id):
+        return self._engine.hub.stop_from_ui(str(agent_id))
+
+    def get_agents(self):
+        return self._engine.hub.tree()
 
     def new_chat(self):
         return self._engine.new_chat()

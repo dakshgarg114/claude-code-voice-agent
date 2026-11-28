@@ -12,6 +12,12 @@ def _err(text: str) -> dict:
     return {"content": [{"type": "text", "text": text}], "is_error": True}
 
 
+def _bool(v) -> bool:
+    if isinstance(v, bool):
+        return v
+    return str(v).strip().lower() in ("1", "true", "yes", "on", "enable", "enabled")
+
+
 def build_app_server(engine):
     tools = []
 
@@ -42,6 +48,163 @@ def build_app_server(engine):
           {"wrong": str})
     async def remove_vocabulary(args):
         return _ok("Removed." if engine.vocab.remove(args["wrong"]) else "No such entry.")
+
+
+    # ---------------------------------------------------------------- app control (item 19)
+    SETTABLE = {
+        "speak_replies": ("mute", lambda v: not _bool(v)),
+        "mic_on_at_launch": ("auto_listen", _bool),
+        "pause_to_send_seconds": ("silence", lambda v: min(max(float(v), 0.5), 2.5)),
+        "live_transcription": ("live_transcript", _bool),
+        "smart_end_of_turn": ("smart_turn", _bool),
+        "barge_in": ("barge_in", _bool),
+        "record_my_voice": ("record_voice", _bool),
+        "keep_recordings_days": ("keep_recordings_days", lambda v: max(int(float(v)), 0)),
+        "full_access": ("full_access", _bool),
+    }
+
+    def find_chat(query: str):
+        q = (query or "").strip().lower()
+        chats = engine.list_chats()
+        for c in chats:
+            if c["id"] == q:
+                return c
+        import difflib
+        best = max(chats, key=lambda c: difflib.SequenceMatcher(None, q, c["title"].lower()).ratio()
+                   + (0.5 if q and q in c["title"].lower() else 0), default=None)
+        return best
+
+    @add
+    @tool("rename_chat", "Rename the current chat.", {"title": str})
+    async def rename_chat(args):
+        engine.rename_chat(engine.chat["id"], args["title"])
+        return _ok(f"Renamed to '{args['title']}'.")
+
+    @add
+    @tool("list_chats", "List saved chats (id, title), newest first.", {})
+    async def list_chats(_args):
+        chats = engine.list_chats()[:30]
+        return _ok("\n".join(f"{c['id']}: {c['title']}" for c in chats) or "(no chats)")
+
+    @add
+    @tool("new_chat", "Start a new, empty chat. Happens right after your current reply finishes, "
+          "so say what you're doing first.", {})
+    async def new_chat(_args):
+        engine.defer(engine.new_chat)
+        return _ok("A new chat will open when this reply finishes.")
+
+    @add
+    @tool("switch_chat", "Open another saved chat by id or (part of) its title. Happens right after "
+          "your current reply finishes.", {"chat": str})
+    async def switch_chat(args):
+        c = find_chat(args["chat"])
+        if not c:
+            return _err("No saved chats.")
+        engine.defer(lambda: engine.open_chat(c["id"]))
+        return _ok(f"Will open '{c['title']}' when this reply finishes.")
+
+    @add
+    @tool("delete_chat", "Delete a saved chat by id or title. The user must confirm in a popup "
+          "(by voice or click).", {"chat": str})
+    async def delete_chat(args):
+        c = find_chat(args["chat"])
+        if not c:
+            return _err("No such chat.")
+        ok = await engine._open_prompt({"kind": "permission", "tool": "delete_chat",
+                                        "label": f"Delete chat “{c['title']}”",
+                                        "detail": f"Delete the chat “{c['title']}”? This can't be undone."})
+        if ok is not True:
+            return _ok("The user didn't confirm; nothing was deleted.")
+        if c["id"] == engine.chat["id"]:
+            engine.defer(lambda: engine.delete_chat(c["id"]))
+            return _ok("Deleting this chat when the reply finishes.")
+        engine.delete_chat(c["id"])
+        engine.emit({"type": "chats", "chats": engine.list_chats()})
+        return _ok(f"Deleted '{c['title']}'.")
+
+    @add
+    @tool("get_settings", "Show the app's current settings and which tools are allowed.", {})
+    async def get_settings(_args):
+        st = engine.settings
+        lines = [f"{k}: {st.get(key) if key != 'mute' else not st.get('mute')}"
+                 for k, (key, _) in SETTABLE.items()]
+        lines.append(f"allowed_tools: {', '.join(st.get('allow') or []) or '(only safe read-only tools)'}")
+        lines.append(f"workspace_folder: {st.get('cwd')}")
+        return _ok("\n".join(lines))
+
+    @add
+    @tool("change_setting", "Change an app setting. name is one of: " + ", ".join(SETTABLE) +
+          ". value is the new value (true/false, or a number). Turning full_access on needs the "
+          "user's confirmation in a popup.", {"name": str, "value": str})
+    async def change_setting(args):
+        name = args["name"].strip().lower().replace(" ", "_")
+        if name not in SETTABLE:
+            return _err(f"Unknown setting. Use one of: {', '.join(SETTABLE)}")
+        key, conv = SETTABLE[name]
+        try:
+            value = conv(args["value"])
+        except Exception:
+            return _err("Bad value.")
+        if key == "full_access" and value:
+            ok = await engine._open_prompt({"kind": "permission", "tool": "full_access",
+                                            "label": "Turn on full access",
+                                            "detail": "Let Claude use every tool without asking?"})
+            if ok is not True:
+                return _ok("The user didn't confirm; full access stays off.")
+        engine.update_settings({key: value})
+        engine.emit({"type": "settings", "settings": engine.settings})
+        return _ok(f"{name} set to {args['value']}. (Takes effect from the next reply if it changes "
+                   f"permissions or speech.)")
+
+    @add
+    @tool("set_tool_allowed", "Allow or disallow a tool without a popup when full access is off, "
+          "e.g. Edit, Write, Bash.", {"tool": str, "allowed": bool})
+    async def set_tool_allowed(args):
+        allow = set(engine.settings.get("allow") or [])
+        name = args["tool"].strip()
+        if args["allowed"]:
+            ok = await engine._open_prompt({"kind": "permission", "tool": name,
+                                            "label": f"Always allow {name}",
+                                            "detail": f"Let Claude use {name} without asking from now on?"})
+            if ok is not True:
+                return _ok("The user didn't confirm.")
+            allow.add(name)
+        else:
+            allow.discard(name)
+        engine.update_settings({"allow": sorted(allow)})
+        engine.emit({"type": "settings", "settings": engine.settings})
+        return _ok(f"{name} {'allowed' if args['allowed'] else 'no longer allowed'}.")
+
+    @add
+    @tool("set_microphone", "Turn the microphone on or off. If you turn it off the user can only type "
+          "or click the mic button to talk again, so confirm first.", {"on": bool})
+    async def set_microphone(args):
+        engine.defer(lambda: engine.set_listening(bool(args["on"])))
+        return _ok(f"Mic will turn {'on' if args['on'] else 'off'} after this reply.")
+
+    @add
+    @tool("open_panel", "Open a panel of the app's right sidebar: usage, remote, files, agents; "
+          "or 'settings', or 'close' to hide the sidebar.", {"panel": str})
+    async def open_panel(args):
+        panel = args["panel"].strip().lower()
+        if panel not in ("usage", "remote", "files", "agents", "settings", "close"):
+            return _err("panel must be usage, remote, files, agents, settings or close.")
+        engine.emit({"type": "ui", "action": "open_panel", "panel": panel})
+        return _ok(f"Opened {panel}.")
+
+    @add
+    @tool("replay_message", "Play one of your earlier spoken replies again. which: 'last' (default), "
+          "'previous', or a number counted back from the latest (1 = last).", {"which": str})
+    async def replay_message(args):
+        spoken = [i for i, m in enumerate(engine.chat["messages"]) if m.get("kind") == "speech"]
+        w = (args.get("which") or "last").strip().lower()
+        n = 1 if w in ("", "last", "latest") else 2 if w == "previous" else int(w) if w.isdigit() else 1
+        # the speak call of the current reply hasn't happened yet, so count from finished replies
+        if len(spoken) < n:
+            return _err("No such spoken reply.")
+        idx = spoken[-n]
+        engine.defer(lambda: engine.replay(idx))
+        return _ok("Replaying it after this reply. Don't speak again in this reply.")
 
     for extra in getattr(engine, "extra_app_tools", lambda: [])():
         tools.append(extra)

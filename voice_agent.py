@@ -78,6 +78,9 @@ If there is nothing like that to show, write nothing.
 use AskUserQuestion: the user sees the options and can answer by voice ("option two") or click.
 - Before a tool that may need the user's approval, say briefly what you want to do; the user answers \
 the popup by saying yes or no. If a tool is refused, say so out loud and don't retry it.
+- In the app, the user can also control the app itself by voice through your mcp__app__ tools \
+(rename, switch, start or delete chats, change settings and tool permissions, mic on/off, open \
+sidebar panels, replay a message). Use them when asked; say briefly what you did.
 """
 
 DIM, BOLD, CYAN, GREEN, RESET = "\033[2m", "\033[1m", "\033[36m", "\033[32m", "\033[0m"
@@ -328,7 +331,8 @@ def tts_python(tts_dir) -> str:
     return str(own) if own.exists() else sys.executable
 
 
-def build_options(args, state_file: str, stop_file: str | None = None, resume: str | None = None):
+def build_options(args, state_file: str, stop_file: str | None = None, resume: str | None = None,
+                  sink_file: str | None = None):
     from claude_agent_sdk import ClaudeAgentOptions, PermissionResultAllow, PermissionResultDeny
 
     allowed = SAFE_TOOLS | set(args.allow)
@@ -343,6 +347,8 @@ def build_options(args, state_file: str, stop_file: str | None = None, resume: s
     tts_env = {"KOKORO_STATE_FILE": state_file}
     if stop_file:
         tts_env["KOKORO_STOP_FILE"] = stop_file
+    if sink_file:
+        tts_env["KOKORO_SINK_FILE"] = sink_file   # item 15: speech goes to the phone while it listens
     if args.mute_tts:
         tts_env["KOKORO_MUTE"] = "1"
 
