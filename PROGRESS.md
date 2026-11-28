@@ -90,3 +90,20 @@ Run them with `.venv/bin/python <test>` (they're silent: no speakers, no mic). T
 
 ## Spoken summary
 All twenty-two items are built, committed and tested: smoother speech that follows your audio devices, popups you can answer by voice, live transcription, barge-in, voice control of the app, helper agents, and a phone web app. Open Voice Agent Dev from the dist folder to try it, and see the How to test list in PROGRESS.md.
+
+# Round 2 (BUILD_PLAN_2.md)
+
+One line per item, so it can be read aloud. Status: todo / in progress / done / blocked.
+
+| Item | Status | What changed / how verified |
+|---|---|---|
+| R1. Background result routing + quiet orchestrator | in progress | |
+| R2. Orchestrator knows its own app | todo | |
+| R3. Agent tree with status colours | todo | |
+| R4. Full-screen agent chat view + direct messages | todo | |
+| R5. Agents & Skills panel (replaces Files) | in progress | |
+| R6. Desktop workspace + first-run setup wizard | in progress | |
+| R7. Changing the workspace folder | todo | |
+
+## Round 2 decisions / notes
+- R5 and R6 were built in parallel by subagents in git worktrees under `build/` (git-ignored) and merged into main in plan order after R1 to R4.
