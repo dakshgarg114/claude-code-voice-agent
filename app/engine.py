@@ -25,7 +25,8 @@ import turn_end
 import vocab
 from app_tools import build_app_server
 from orchestrator import AgentHub
-from workspace import DEFAULT_WORKSPACE
+from workspace import DEFAULT_WORKSPACE, LEGACY_WORKSPACE
+import setup_wizard
 from voice import AppVoice
 
 DATA_DIR = Path(os.environ.get("VOICE_AGENT_DATA_DIR") or Path.home() / "Library" / "Application Support" / "Voice Agent Dev")
@@ -35,8 +36,10 @@ REC_DIR = DATA_DIR / "recordings"          # item 16: <chat_id>/<time>-<id>.flac
 VOCAB_FILE = DATA_DIR / "vocabulary.json"  # item 17: mis-hearing -> correct word
 
 DEFAULT_SETTINGS = {
-    # the folder the orchestrator runs in (item 13): ~/claude-orchestrator once setup.sh made it
-    "cwd": str(DEFAULT_WORKSPACE if DEFAULT_WORKSPACE.is_dir() else Path.home()),
+    # the folder the orchestrator runs in (item 13, R6): ~/Desktop/Orchestrator, or the round-1
+    # ~/claude-orchestrator if only that exists. A saved "cwd" always wins (folders are never moved).
+    "cwd": str(next((p for p in (DEFAULT_WORKSPACE, LEGACY_WORKSPACE) if p.is_dir()), Path.home())),
+    "setup_completed": False,    # R6: the first-run wizard ran (app/setup_wizard.py, ui/wizard.js)
     "mute": False,          # don't play speech (Claude still "speaks", text shows in the chat)
     "silence": 1.0,         # seconds of silence that end a spoken turn
     "allow": [],            # extra tools beyond the safe read-only set, e.g. ["Edit", "Write", "Bash"]
@@ -67,7 +70,11 @@ class Engine:
         self.emit = emit
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         CHATS_DIR.mkdir(parents=True, exist_ok=True)
-        self.settings = {**DEFAULT_SETTINGS, **self._read_json(SETTINGS_FILE, {})}
+        saved = self._read_json(SETTINGS_FILE, None)
+        self.settings = {**DEFAULT_SETTINGS, **(saved if isinstance(saved, dict) else {})}
+        if setup_wizard.setup_done_by_migration(saved):   # R6: pre-wizard install with a workspace
+            self.settings["setup_completed"] = True          # in memory only; the file isn't written
+        self.utterance_hook = None  # R6: wizard voice test takes the next transcript (not sent to Claude)
         self.vocab = vocab.Vocabulary(VOCAB_FILE)
         self.vocab.load()
         self.ui_playing = False     # the UI is playing a recording (mic ignores it, like speech)
@@ -339,12 +346,33 @@ class Engine:
             threading.Thread(target=self._partial_worker, daemon=True, name="partials").start()
             self.models_ready = True
             self.emit({"type": "models_ready"})
-            if self.settings.get("auto_listen"):
-                self.set_listening(True)
+            if self.settings.get("auto_listen") and self.settings.get("setup_completed"):
+                self.set_listening(True)   # R6: never while the setup wizard hasn't been completed
             self._push_state(force=True)
         except Exception as e:
             traceback.print_exc()
             self.emit({"type": "error", "text": f"Speech recognition failed to load: {e}"})
+
+    def reload_models(self, tts: bool = False):
+        """R6: after the setup wizard downloaded a model. Loads speech recognition if it isn't loaded;
+        tts=True also restarts the TTS servers (app voice, and Claude's when idle) to pick up Kokoro."""
+        if not self.models_ready and not getattr(self, "_reloading", False):
+            self._reloading = True
+
+            def run():
+                try:
+                    self._load_models()
+                finally:
+                    self._reloading = False
+            self.loop.run_in_executor(None, run)
+        if tts:
+            async def restart():
+                await self.voice.close()
+                if not self.busy and self.client:
+                    async with self.client_lock:
+                        await self._close_client()
+                    await self._ensure_client()
+            self._call(restart())
 
     # ------------------------------------------------------------ live transcription, turn end, barge-in
 
@@ -396,6 +424,11 @@ class Engine:
             text = self.vocab.apply(self.stt.transcribe(audio))   # item 17: fix known mis-hearings
         finally:
             self.transcribing = False
+        hook = self.utterance_hook
+        if hook is not None:        # R6: the setup wizard's voice test
+            hook(text)
+            self._push_state(force=True)
+            return
         rel = None
         if text and self.settings.get("record_voice", True):
             try:

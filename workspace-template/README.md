@@ -1,8 +1,9 @@
 # Orchestrator workspace
 
 This folder is where the Voice Agent's orchestrator (the Claude Code session you talk to) runs. The
-app creates it as `~/claude-orchestrator` from `workspace-template/` in the claude-voice-agent repo,
-the first time `setup.sh` runs, and git-inits it. You can pick another folder in the app's settings.
+app creates it as `~/Desktop/Orchestrator` from `workspace-template/` in the claude-voice-agent repo
+(in the first-run setup wizard, or when `setup.sh` runs) and git-inits it. Files that already exist are
+never overwritten. You can pick another folder in the wizard or in the app's settings.
 
 What's here:
 

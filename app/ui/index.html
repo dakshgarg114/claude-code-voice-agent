@@ -480,10 +480,15 @@ input[type=range] { accent-color: var(--accent); width: 130px; }
     <div class="field">
       <div class="label"><b>Phone link</b><span class="folder-path" id="set-phone-url" style="user-select:all;white-space:pre-line;word-break:break-all">Off</span></div>
     </div>
+    <div class="field">
+      <div class="label"><b>Setup</b><small>Workspace folder, speech models, microphone, voice test and defaults</small></div>
+      <button class="btn" id="set-wizard-btn">Run setup again</button>
+    </div>
   </div>
 </dialog>
 
 <script src="agents.js"></script>
+<script src="wizard.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const app = $("app");
@@ -1058,6 +1063,8 @@ $("set-keep").onchange = (e) => {
   save(v < 0 ? { record_voice: false } : { record_voice: true, keep_recordings_days: v });
 };
 $("set-vocab-btn").onclick = () => api.open_vocabulary();
+$("set-wizard-btn").onclick = () => { dlg.close(); window.Wizard && Wizard.open(true); };   // R6
+$("set-wizard-btn").disabled = !!window.__PHONE;
 $("set-phone").onchange = async (e) => { await save({ phone_enabled: e.target.checked }); fillPhone(); };
 $("set-phone-lan").onchange = async (e) => { await save({ phone_lan: e.target.checked }); fillPhone(); };
 $("set-silence").oninput = (e) => { $("set-silence-label").textContent = `${Number(e.target.value).toFixed(1)} s of silence ends your turn`; };
@@ -1082,6 +1089,7 @@ async function boot() {
   renderUsage(); renderRemote();
   renderChat(); renderChats(); renderState(); renderPrompts();
   input.focus();
+  if (window.Wizard && !S.settings.setup_completed && !window.__PHONE) Wizard.open(false);   // R6: first run
 }
 if (window.pywebview && window.pywebview.api) boot();
 else window.addEventListener("pywebviewready", boot);

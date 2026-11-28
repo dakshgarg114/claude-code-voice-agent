@@ -3,10 +3,10 @@
 #   1. find Python 3.12 and create ./.venv
 #   2. pip install -r requirements.txt (+ the spaCy English model Kokoro's phonemizer needs)
 #   3. pre-download the models: Kokoro TTS, Parakeet STT, Silero VAD
-#   4. create the orchestrator workspace (~/claude-orchestrator) from workspace-template/ if missing
+#   4. create the orchestrator workspace (~/Desktop/Orchestrator) from workspace-template/ if missing
 #
 # Options:
-#   --workspace DIR   create the workspace at DIR instead of ~/claude-orchestrator
+#   --workspace DIR   create the workspace at DIR instead of ~/Desktop/Orchestrator
 #   --no-workspace    don't create a workspace
 #   --no-models       skip the model downloads
 #   --force-pip       run pip install even if requirements.txt hasn't changed
@@ -17,7 +17,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "$HERE"
 VENV="$HERE/.venv"
 PY="$VENV/bin/python"
-WORKSPACE="$HOME/claude-orchestrator"
+WORKSPACE="$HOME/Desktop/Orchestrator"
+WORKSPACE_SET=0
 DO_WORKSPACE=1
 DO_MODELS=1
 FORCE_PIP=0
@@ -25,8 +26,8 @@ SPACY_MODEL_URL="https://github.com/explosion/spacy-models/releases/download/en_
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --workspace) WORKSPACE="${2:?--workspace needs a folder}"; shift 2 ;;
-    --workspace=*) WORKSPACE="${1#*=}"; shift ;;
+    --workspace) WORKSPACE="${2:?--workspace needs a folder}"; WORKSPACE_SET=1; shift 2 ;;
+    --workspace=*) WORKSPACE="${1#*=}"; WORKSPACE_SET=1; shift ;;
     --no-workspace) DO_WORKSPACE=0; shift ;;
     --no-models) DO_MODELS=0; shift ;;
     --force-pip) FORCE_PIP=1; shift ;;
@@ -132,6 +133,11 @@ fi
 # ---- 4. Orchestrator workspace -----------------------------------------------------------------
 if [ "$DO_WORKSPACE" = 1 ]; then
   step "Orchestrator workspace"
+  # installs from before round 2 used ~/claude-orchestrator: keep using it, never move it
+  if [ "$WORKSPACE_SET" = 0 ] && [ ! -e "$WORKSPACE" ] && [ -d "$HOME/claude-orchestrator" ]; then
+    WORKSPACE="$HOME/claude-orchestrator"
+    echo "Keeping your existing workspace ~/claude-orchestrator (the new default is ~/Desktop/Orchestrator)."
+  fi
   "$PY" "$HERE/app/workspace.py" "$WORKSPACE"
 fi
 

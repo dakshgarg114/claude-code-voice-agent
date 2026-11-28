@@ -55,7 +55,7 @@ ALLOWED = {
 # set_remote_control (exposure stays a Mac-side decision), ws_write/ws_new (writing CLAUDE.md, agents,
 # skills and .claude/ files in the workspace could change what the agent is allowed to run).
 # settings the phone may not change (exposure, auth, and the permission switch stay on the Mac)
-PROTECTED_KEYS = ("phone_", "full_access")
+PROTECTED_KEYS = ("phone_", "full_access", "setup_")   # R6: the setup wizard is Mac-only too
 
 
 def _lan_ip() -> str | None:
