@@ -469,6 +469,17 @@ input[type=range] { accent-color: var(--accent); width: 130px; }
         </div>
       </div>
     </div>
+    <div class="field" id="phone-fields">
+      <div class="label"><b>Phone access</b><small>Use the app from your phone's browser (see README, Phone / Tailscale). Anyone with the link can control Claude on this Mac.</small></div>
+      <label class="switch"><input type="checkbox" id="set-phone"><span class="track"></span></label>
+    </div>
+    <div class="field">
+      <div class="label"><b>Allow LAN / Tailscale</b><small>Listen on the network, not only this Mac. Not needed with <code>tailscale serve</code>.</small></div>
+      <label class="switch"><input type="checkbox" id="set-phone-lan"><span class="track"></span></label>
+    </div>
+    <div class="field">
+      <div class="label"><b>Phone link</b><span class="folder-path" id="set-phone-url" style="user-select:all;white-space:pre-line;word-break:break-all">Off</span></div>
+    </div>
   </div>
 </dialog>
 
@@ -1023,7 +1034,14 @@ function fillSettings() {
   $("set-silence-label").textContent = `${Number(s.silence).toFixed(1)} s of silence ends your turn`;
   document.querySelectorAll(".tool-toggle").forEach((b) => b.classList.toggle("on", (s.allow || []).includes(b.dataset.tool)));
 }
-function openSettings() { fillSettings(); dlg.showModal(); }
+function openSettings() { fillSettings(); fillPhone(); dlg.showModal(); }
+async function fillPhone() {   // item 15
+  const p = (api.phone_info && await api.phone_info()) || {};
+  $("set-phone").checked = !!p.enabled;
+  $("set-phone-lan").checked = !!p.lan;
+  $("set-phone-url").textContent = !p.enabled ? "Off" : [p.url, p.lan_url].filter(Boolean).join("\n");
+  $("set-phone").disabled = $("set-phone-lan").disabled = !!window.__PHONE;   // only from the Mac
+}
 async function save(changes) { S.settings = await api.update_settings(changes); fillSettings(); renderState(); }
 $("settings-btn").onclick = openSettings;
 $("settings-close").onclick = () => dlg.close();
@@ -1040,6 +1058,8 @@ $("set-keep").onchange = (e) => {
   save(v < 0 ? { record_voice: false } : { record_voice: true, keep_recordings_days: v });
 };
 $("set-vocab-btn").onclick = () => api.open_vocabulary();
+$("set-phone").onchange = async (e) => { await save({ phone_enabled: e.target.checked }); fillPhone(); };
+$("set-phone-lan").onchange = async (e) => { await save({ phone_lan: e.target.checked }); fillPhone(); };
 $("set-silence").oninput = (e) => { $("set-silence-label").textContent = `${Number(e.target.value).toFixed(1)} s of silence ends your turn`; };
 $("set-silence").onchange = (e) => save({ silence: Number(e.target.value) });
 document.querySelectorAll(".tool-toggle").forEach((b) => b.onclick = () => {
@@ -1057,6 +1077,8 @@ async function boot() {
   if (!S.state || S.state === "loading") S.state = snap.models_ready ? (snap.listening ? "listening" : "idle") : "loading";
   PROMPTS = snap.prompts || [];
   USAGE = snap.usage || {}; REMOTE = snap.remote || {};
+  window.AGENTS = snap.agents || [];
+  if (window.renderAgents && window.AGENTS.length) renderAgents($("agents-panel"), window.AGENTS);
   renderUsage(); renderRemote();
   renderChat(); renderChats(); renderState(); renderPrompts();
   input.focus();

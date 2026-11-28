@@ -31,6 +31,7 @@ class Api:
     def __init__(self):
         self._engine = None
         self._window = None
+        self._phone = None     # item 15: web_server.PhoneServer
 
     def get_state(self):
         print("UI connected", file=sys.stderr, flush=True)
@@ -109,7 +110,13 @@ class Api:
         return self._engine.delete_chat(chat_id)
 
     def update_settings(self, changes):
-        return self._engine.update_settings(changes or {})
+        res = self._engine.update_settings(changes or {})
+        if self._phone and any(k.startswith("phone_") for k in (changes or {})):
+            self._phone.apply_settings()   # item 15: start/stop/restart the phone server
+        return res
+
+    def phone_info(self):
+        return self._phone.info() if self._phone else {}
 
     def choose_folder(self):
         start = self._engine.settings.get("cwd") or str(Path.home())
@@ -146,6 +153,8 @@ def main():
 
     def emit(ev: dict):
         events.put(ev)
+        if api._phone:
+            api._phone.broadcast(ev)   # item 15: same events to connected phones
 
     def pump(window):
         # One thread delivers engine events to the page in order, so the engine never waits on JS.
@@ -161,6 +170,9 @@ def main():
 
     engine = Engine(emit)
     api._engine = engine
+    from web_server import PhoneServer
+    api._phone = PhoneServer(api, engine)
+    api._phone.apply_settings()      # starts only if settings["phone_enabled"]
     window = webview.create_window(
         APP_NAME, url=str(APP_DIR / "ui" / "index.html"), js_api=api,
         width=1120, height=780, min_size=(720, 520), background_color="#F7F6F2",
@@ -173,6 +185,7 @@ def main():
 
     def on_closing():
         events.put(None)
+        api._phone.stop()
         engine.shutdown()
 
     window.events.loaded += on_loaded

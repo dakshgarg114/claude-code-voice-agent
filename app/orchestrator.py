@@ -437,7 +437,7 @@ class AgentHub:
 
     async def _report(self, a: Agent, text: str):
         if a.parent == ROOT:
-            hint = " (tell the user the result briefly)"
+            hint = " - tell the user the result out loud with the speak tool, in a sentence"
             head, _, rest = text.partition("] ")
             self.engine.send_text(f"{head}{hint}] {rest}", via="agent")
         elif a.parent in self.agents:

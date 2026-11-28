@@ -1,0 +1,143 @@
+// Item 15: phone bridge. Loaded only when app/web_server.py serves the page to a phone browser.
+// It stands in for pywebview: window.pywebview.api.<name>(...) becomes POST /rpc, engine events
+// arrive over Server-Sent Events (/events), the mic button streams the PHONE's microphone to the Mac
+// (/audio/in, float32 16 kHz), and Claude's voice plays on the phone (/audio/out, int16 24 kHz).
+(function () {
+  "use strict";
+  window.__PHONE = true;
+  let micOn = false;
+
+  async function call(method, args) {
+    if (method === "set_listening") return setPhoneMic(!!args[0]);
+    const r = await fetch("/rpc", {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ method, args }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    if (method === "get_state" && j.result) j.result.listening = micOn;
+    return j.result;
+  }
+  const api = new Proxy({}, { get: (_t, name) => (...args) => call(String(name), args) });
+  window.pywebview = { api };
+
+  function deliver(ev) {
+    if (ev.type === "state") {
+      ev.listening = micOn;
+      if (micOn && ev.state === "idle") ev.state = "listening";
+    }
+    if (ev.type === "level" && micOn) return;   // the phone shows its own mic level
+    if (window.__engine) window.__engine(ev);
+  }
+  const events = new EventSource("/events");
+  events.onmessage = (m) => { try { deliver(JSON.parse(m.data)); } catch (e) { console.error(e); } };
+
+  // ------------------------------------------------------------ Claude's voice on the phone
+  let ctx = null, nextTime = 0, sources = [], audioOut = null;
+  const JITTER = 0.15;
+  function audioContext() {
+    if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+    if (ctx.state === "suspended") ctx.resume();
+    return ctx;
+  }
+  function stopPlayback() {
+    sources.forEach((s) => { try { s.stop(); } catch (e) {} });
+    sources = []; nextTime = 0;
+  }
+  function playPcm(b64) {
+    const bin = atob(b64), n = bin.length >> 1;
+    const c = audioContext(), buf = c.createBuffer(1, n, 24000), ch = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) {
+      let v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8);
+      if (v >= 32768) v -= 65536;
+      ch[i] = v / 32768;
+    }
+    const src = c.createBufferSource();
+    src.buffer = buf; src.connect(c.destination);
+    if (nextTime < c.currentTime + 0.02) nextTime = c.currentTime + JITTER;   // (re)start: jitter buffer
+    src.start(nextTime);
+    nextTime += buf.duration;
+    sources.push(src);
+    src.onended = () => { sources = sources.filter((s) => s !== src); };
+  }
+  function startSpeaker() {   // needs a user gesture first (browsers block autoplay)
+    if (audioOut) return;
+    audioContext();
+    audioOut = new EventSource("/audio/out");
+    audioOut.addEventListener("pcm", (m) => playPcm(m.data));
+    audioOut.addEventListener("stop", stopPlayback);
+  }
+  ["pointerdown", "keydown", "touchend"].forEach((t) =>
+    window.addEventListener(t, startSpeaker, { capture: true, passive: true }));
+
+  // ------------------------------------------------------------ the phone's microphone
+  let stream = null, node = null, srcNode = null, pending = [], pendingLen = 0, sending = Promise.resolve();
+  const OUT_SR = 16000, SEND_EVERY = 3200;   // 200 ms per POST
+
+  function downsample(input, inRate) {
+    if (inRate === OUT_SR) return Float32Array.from(input);
+    const ratio = inRate / OUT_SR, n = Math.floor(input.length / ratio), out = new Float32Array(n);
+    for (let i = 0; i < n; i++) {   // average the input samples that fall into each output sample
+      const a = Math.floor(i * ratio), b = Math.min(input.length, Math.floor((i + 1) * ratio));
+      let s = 0; for (let j = a; j < b; j++) s += input[j];
+      out[i] = s / Math.max(1, b - a);
+    }
+    return out;
+  }
+  function onMic(samples, rate) {
+    const d = downsample(samples, rate);
+    let sq = 0; for (let i = 0; i < d.length; i++) sq += d[i] * d[i];
+    if (window.__engine) window.__engine({ type: "level", value: Math.min(1, Math.sqrt(sq / (d.length || 1)) * 8) });
+    pending.push(d); pendingLen += d.length;
+    if (pendingLen < SEND_EVERY) return;
+    const out = new Float32Array(pendingLen); let o = 0;
+    pending.forEach((p) => { out.set(p, o); o += p.length; });
+    pending = []; pendingLen = 0;
+    sending = sending.then(() => fetch("/audio/in", {   // one at a time keeps the order
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/octet-stream" }, body: out.buffer,
+    })).catch(() => {});
+  }
+  const WORKLET = "registerProcessor('va-mic', class extends AudioWorkletProcessor {" +
+    "process(inputs) { const c = inputs[0] && inputs[0][0]; if (c) this.port.postMessage(c.slice(0)); return true; } });";
+
+  async function setPhoneMic(on) {
+    if (on && !micOn) {
+      startSpeaker();
+      const c = audioContext();
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+        });
+      } catch (e) {
+        alert("Microphone not available: " + e.message + "\n(Phones only allow the mic over HTTPS.)");
+        return false;
+      }
+      srcNode = c.createMediaStreamSource(stream);
+      try {
+        const url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
+        await c.audioWorklet.addModule(url);
+        node = new AudioWorkletNode(c, "va-mic");
+        node.port.onmessage = (m) => onMic(m.data, c.sampleRate);
+      } catch (e) {   // older browsers
+        node = c.createScriptProcessor(4096, 1, 1);
+        node.onaudioprocess = (e2) => onMic(e2.inputBuffer.getChannelData(0), c.sampleRate);
+      }
+      srcNode.connect(node);
+      const mute = c.createGain(); mute.gain.value = 0;   // keep the graph pulling, play nothing
+      node.connect(mute); mute.connect(c.destination);
+      micOn = true;
+    } else if (!on && micOn) {
+      micOn = false;
+      try { srcNode && srcNode.disconnect(); node && node.disconnect(); } catch (e) {}
+      if (stream) stream.getTracks().forEach((t) => t.stop());
+      stream = node = srcNode = null; pending = []; pendingLen = 0;
+      if (window.__engine) window.__engine({ type: "level", value: 0 });
+    }
+    return micOn;
+  }
+
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+  window.addEventListener("DOMContentLoaded", () => window.dispatchEvent(new Event("pywebviewready")));
+})();

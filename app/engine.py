@@ -287,7 +287,7 @@ class Engine:
             asyncio.run_coroutine_threadsafe(self.voice.close(), self.loop).result(timeout=3)
         except Exception:
             pass
-        for f in (self.state_file, self.stop_file, self.voice_state_file, self.voice_stop_file):
+        for f in (self.state_file, self.stop_file, self.voice_state_file, self.voice_stop_file, self.sink_file):
             try:
                 os.remove(f)
             except OSError:
