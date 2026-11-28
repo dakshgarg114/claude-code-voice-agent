@@ -45,6 +45,22 @@ CHECK = r"""
                      return document.getElementById("usage-body").textContent.includes("0.012"); });
   t("agents", () => { window.__engine({type: "agents", tree: [{id: "a1", name: "calc", parent: null, depth: 1, status: "running", activity: "thinking", task: "17*23", messages: [], result: null, created: 0}]});
                       openPanel("agents"); return document.getElementById("agents-panel").textContent.includes("calc"); });
+  t("agent_tree", () => {   // R3: drawn tree, status colours with labels, collapse with count
+    window.__engine({type: "agents", tree: [
+      {id: "a1", name: "lead", parent: "root", depth: 1, status: "running", activity: "planning", task: "t", messages: [], created: 1},
+      {id: "a2", name: "kid1", parent: "a1", depth: 2, status: "done", activity: "Finished", task: "t", messages: [], created: 2},
+      {id: "a3", name: "kid2", parent: "a1", depth: 2, status: "error", activity: "boom", task: "t", messages: [], created: 3},
+      {id: "a4", name: "asker", parent: "root", depth: 1, status: "waiting_approval", activity: "Waiting for your approval", task: "t", messages: [], created: 4}]});
+    const p = document.getElementById("agents-panel");
+    const nested = !!p.querySelector('li[data-id="a1"] > ul > li[data-id="a2"]');
+    const labels = ["a1", "a2", "a3", "a4"].map((id) => p.querySelector(`li[data-id="${id}"] .ag-status`).textContent).join(",");
+    const pulse = getComputedStyle(p.querySelector('li[data-id="a1"] .ag-dot')).animationName;
+    p.querySelector('li[data-id="a1"] .ag-caret').click();
+    const p2 = document.getElementById("agents-panel");
+    const coll = p2.querySelector('li[data-id="a1"]').classList.contains("collapsed") && p2.querySelector('li[data-id="a1"] .ag-count').textContent;
+    p2.querySelector('li[data-id="a1"] .ag-caret').click();
+    return [nested, labels, pulse, coll].join("|");
+  });
   t("remote", () => { window.__engine({type: "remote", remote: {enabled: false, available: false}}); return document.getElementById("rc-btn").disabled; });
   t("open_panel", () => { window.__engine({type: "ui", action: "open_panel", panel: "usage"}); return app.classList.contains("right-open"); });
   try { openPanel("files"); } catch (e) { out.errors.push("files: " + e); }
