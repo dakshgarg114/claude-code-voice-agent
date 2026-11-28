@@ -45,6 +45,9 @@ class Api:
     def stop(self):
         self._engine.stop()
 
+    def replay(self, index):
+        return self._engine.replay(index)
+
     def answer_prompt(self, prompt_id, answer):
         self._engine.answer_prompt(prompt_id, answer)
 

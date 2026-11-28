@@ -20,6 +20,7 @@ import numpy as np
 import voice_agent as va
 import fuzzy
 import intents
+from voice import AppVoice
 
 DATA_DIR = Path(os.environ.get("VOICE_AGENT_DATA_DIR") or Path.home() / "Library" / "Application Support" / "Voice Agent Dev")
 CHATS_DIR = DATA_DIR / "chats"
@@ -51,6 +52,11 @@ class Engine:
         tmp = tempfile.gettempdir()
         self.state_file = os.path.join(tmp, f"voice-agent-dev-speaking-{os.getpid()}")
         self.stop_file = os.path.join(tmp, f"voice-agent-dev-stop-{os.getpid()}")
+        # the app's own voice (replay etc.) has separate files so the two servers never fight
+        self.voice_state_file = os.path.join(tmp, f"voice-agent-dev-appvoice-speaking-{os.getpid()}")
+        self.voice_stop_file = os.path.join(tmp, f"voice-agent-dev-appvoice-stop-{os.getpid()}")
+        self.voice = AppVoice(self.voice_state_file, self.voice_stop_file,
+                              mute=os.environ.get("VOICE_AGENT_TEST_MUTE") == "1")
 
         self.loop = asyncio.new_event_loop()
         self.turns: asyncio.Queue | None = None
@@ -108,9 +114,37 @@ class Engine:
         """Answer a popup from the UI. Permission: True/False. Question: {question_text: label}."""
         self.loop.call_soon_threadsafe(self._resolve_prompt, prompt_id, answer)
 
+    def speaking(self) -> bool:
+        return os.path.exists(self.state_file) or os.path.exists(self.voice_state_file)
+
+    def stop_speech(self):
+        Path(self.stop_file).touch()
+        if os.path.exists(self.voice_state_file):
+            Path(self.voice_stop_file).touch()
+
+    def replay(self, index: int):
+        """Item 3: speak a message again, regenerated from its text (audio is never stored)."""
+        try:
+            m = self.chat["messages"][int(index)]
+        except (IndexError, ValueError, TypeError):
+            return False
+        if m.get("role") != "assistant" or not m.get("text"):
+            return False
+        self._call(self._replay(m["text"]))
+        return True
+
+    async def _replay(self, text: str):
+        try:
+            self.stop_speech()
+            await asyncio.sleep(0.05)
+            await self.voice.speak(text, interrupt=True)
+        except Exception as e:
+            traceback.print_exc()
+            self.emit({"type": "error", "text": f"Replay failed: {e}"})
+
     def stop(self):
         """Stop speech now and interrupt Claude's current turn."""
-        Path(self.stop_file).touch()
+        self.stop_speech()
         if self.busy and self.client:
             asyncio.run_coroutine_threadsafe(self._interrupt(), self.loop)
 
@@ -163,9 +197,10 @@ class Engine:
             Path(self.stop_file).touch()
             fut = asyncio.run_coroutine_threadsafe(self._close_client(), self.loop)
             fut.result(timeout=5)
+            asyncio.run_coroutine_threadsafe(self.voice.close(), self.loop).result(timeout=3)
         except Exception:
             pass
-        for f in (self.state_file, self.stop_file):
+        for f in (self.state_file, self.stop_file, self.voice_state_file, self.voice_stop_file):
             try:
                 os.remove(f)
             except OSError:
@@ -195,7 +230,7 @@ class Engine:
             self.listener = va.Listener(
                 self._on_utterance,
                 float(self.settings["silence"]),
-                lambda: os.path.exists(self.state_file),
+                self.speaking,
                 on_speech_start=lambda: None,   # state is polled from listener.hearing
             )
             self.models_ready = True
@@ -228,7 +263,7 @@ class Engine:
             await asyncio.sleep(0.08)
 
     def _push_state(self, force=False):
-        if os.path.exists(self.state_file):
+        if self.speaking():
             state = "speaking"
         elif self.busy:
             state = "thinking"

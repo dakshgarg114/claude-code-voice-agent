@@ -143,7 +143,8 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: r
 }
 .assistant-body { flex: 1; min-width: 0; }
 .speech { font-size: 16px; line-height: 1.6; margin: 2px 0 8px; }
-.speech .spk { display: inline-block; vertical-align: -2px; margin-right: 7px; color: var(--accent); }
+.speech .spk { display: inline-block; vertical-align: -2px; margin-right: 7px; color: var(--accent); border-radius: 6px; padding: 1px; }
+button.spk:hover { background: var(--accent-soft); }
 .written { color: var(--text-2); font-size: 14px; margin: 4px 0 8px; word-wrap: break-word; }
 .written p { margin: 0 0 6px; }
 .written code { font: 12.5px ui-monospace, "SF Mono", Menlo, monospace; background: var(--surface-2); padding: 1px 5px; border-radius: 5px; }
@@ -438,7 +439,8 @@ function scrollDown() {
   requestAnimationFrame(() => { sc.scrollTop = sc.scrollHeight; });
 }
 
-function renderMessage(m) {
+function renderMessage(m, idx) {
+  if (typeof idx === "number") m._i = idx;
   if (m.role === "user") {
     removeTyping();
     const wrap = document.createElement("div");
@@ -461,7 +463,8 @@ function renderMessage(m) {
   if (m.kind === "speech") {
     el = document.createElement("div");
     el.className = "speech";
-    el.innerHTML = `<span class="spk" title="Spoken aloud">${ICON.speaker}</span>${esc(m.text)}`;
+    el.innerHTML = `<button class="spk" title="Play again">${ICON.speaker}</button>${esc(m.text)}`;
+    el.querySelector(".spk").onclick = () => { if (typeof m._i === "number") api.replay(m._i); };
   } else if (m.kind === "text") {
     if (m.dup) return;   // only repeats the spoken text (item 10)
     el = document.createElement("div");
@@ -671,7 +674,7 @@ window.__engine = (ev) => {
       if (ev.message.role === "user") {
         $("chat-title").textContent = S.chat.title = S.chat.messages.length === 1 ? truncate(ev.message.text) : S.chat.title;
       }
-      renderMessage(ev.message);
+      renderMessage(ev.message, typeof ev.index === "number" ? ev.index : S.chat.messages.length - 1);
       if (ev.message.role === "user") { S.busy = true; showTyping(); }
       scrollDown();
       break;
