@@ -1,0 +1,347 @@
+"""Voice agent: talk to Claude Code, hear it answer.
+
+  mic -> Silero VAD (ends your turn after 1 s of silence) -> Parakeet TDT 0.6B (speech to text)
+      -> Claude Code (Agent SDK, one continuous session) -> kokoro-tts MCP (speaks the reply)
+
+The mic is ignored while Claude is speaking, so it never hears itself (half duplex).
+
+  .venv/bin/python voice_agent.py                     # talk
+  .venv/bin/python voice_agent.py --cwd ~/code/app    # Claude Code works in that project
+  .venv/bin/python voice_agent.py --text              # type instead of talking
+"""
+
+import argparse
+import asyncio
+import collections
+import os
+import queue
+import sys
+import tempfile
+import threading
+import time
+import warnings
+from pathlib import Path
+
+warnings.filterwarnings("ignore")
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+DEFAULT_TTS_DIR = HERE.parent / "MCP" / "TTS"
+STT_MODEL = "mlx-community/parakeet-tdt-0.6b-v2"
+
+SR = 16000
+FRAME = 512                 # Silero VAD frame at 16 kHz (32 ms)
+FRAME_S = FRAME / SR
+START_PROB = 0.5            # speech starts above this
+STOP_PROB = 0.35            # counts as silence below this
+MIN_SPEECH_S = 0.25         # ignore clicks / coughs shorter than this
+MAX_UTTERANCE_S = 60.0
+PRE_ROLL_S = 0.3            # audio kept from just before speech was detected
+ECHO_GUARD_S = 0.4          # keep ignoring the mic this long after Claude stops talking
+
+# Tools Claude may use without asking. Anything else is refused (nobody can click "Allow" by voice).
+SAFE_TOOLS = {
+    "mcp__kokoro-tts__speak", "mcp__kokoro-tts__stop", "mcp__kokoro-tts__list_voices",
+    "Read", "Glob", "Grep", "WebSearch", "WebFetch", "TodoWrite",
+}
+
+VOICE_PROMPT = """\
+# Voice mode
+You are being used as a hands-free voice assistant. The user talks; their words reach you through \
+speech recognition, so expect small transcription errors and interpret them sensibly. The user is \
+listening, not reading the screen.
+
+How to answer:
+- Every turn, say your answer out loud with mcp__kokoro-tts__speak. That spoken text IS your reply.
+- Keep it short and conversational: usually one to three sentences, under about 40 words, unless the \
+user asks for more detail.
+- Speak like a person: no markdown, code, file paths, URLs, or lists. Round numbers. If something can \
+only be shown (code, a long list), say briefly what you did or found.
+- Keep your written text output to a minimum: at most one short line, or nothing.
+- For tasks that take a while, first speak a few words like "On it", then do the work, then speak the result.
+- If the request is unclear, ask one short question out loud.
+- If a tool is refused, say out loud that you can't do that in voice mode.
+"""
+
+DIM, BOLD, CYAN, GREEN, RESET = "\033[2m", "\033[1m", "\033[36m", "\033[32m", "\033[0m"
+
+
+def status(msg: str):
+    print(f"{DIM}{msg}{RESET}", flush=True)
+
+
+# ---------------------------------------------------------------- speech to text
+
+
+class Transcriber:
+    def __init__(self):
+        from parakeet_mlx import from_pretrained
+
+        self.model = from_pretrained(STT_MODEL)
+        self.lock = threading.Lock()
+        self.transcribe(np.zeros(SR // 2, dtype=np.float32))  # warm up
+
+    def transcribe(self, audio: np.ndarray) -> str:
+        import mlx.core as mx
+        from parakeet_mlx.audio import get_logmel
+
+        # get_logmel is wrapped in an unbounded lru_cache that would keep every utterance in RAM
+        # forever; call the undecorated function. Input must be float32 (the STFT relies on it).
+        logmel = getattr(get_logmel, "__wrapped__", get_logmel)
+        with self.lock:
+            mel = logmel(mx.array(audio.astype(np.float32)), self.model.preprocessor_config)
+            return self.model.generate(mel)[0].text.strip()
+
+
+# ---------------------------------------------------------------- microphone + end-of-turn detection
+
+
+class Listener:
+    """Captures the mic, runs Silero VAD, and emits one audio array per user turn."""
+
+    def __init__(self, on_utterance, silence_s: float, is_speaking, on_speech_start=None):
+        import torch
+        from silero_vad import load_silero_vad
+
+        torch.set_num_threads(1)
+        self.torch = torch
+        self.vad = load_silero_vad()
+        self.on_utterance = on_utterance
+        self.silence_frames = int(silence_s / FRAME_S)
+        self.is_speaking = is_speaking
+        self.on_speech_start = on_speech_start or (lambda: status("… hearing you"))
+        self.frames: queue.Queue[np.ndarray] = queue.Queue()
+        self.stream = None
+        self.hearing = False    # True while the user is mid-utterance
+        self.level = 0.0        # mic loudness of the latest block, 0..1 (for a UI meter)
+        self._thread = None
+        self._reset_pending = False
+
+    def _on_audio(self, data, *_):
+        mono = data[:, 0].copy()
+        self.level = min(1.0, float(np.sqrt(np.mean(mono ** 2))) * 8)
+        self.frames.put(mono)
+
+    def start(self):
+        import sounddevice as sd
+
+        if self.stream:
+            return
+        self.stream = sd.InputStream(samplerate=SR, channels=1, dtype="float32", blocksize=FRAME,
+                                     callback=self._on_audio)
+        self.stream.start()
+        if not self._thread:
+            self._thread = threading.Thread(target=self._run, daemon=True)
+            self._thread.start()
+
+    def stop(self):
+        """Close the mic (the macOS mic indicator goes off) and drop any half-heard turn."""
+        if self.stream:
+            self.stream.stop()
+            self.stream.close()
+            self.stream = None
+        self.level = 0.0
+        while not self.frames.empty():  # drop audio captured before the mic was closed
+            try:
+                self.frames.get_nowait()
+            except queue.Empty:
+                break
+        self._reset_pending = True
+
+    def _run(self):
+        pre_roll = collections.deque(maxlen=int(PRE_ROLL_S / FRAME_S))
+        utter: list[np.ndarray] = []
+        in_speech, voiced, silent = False, 0, 0
+        muted_until = 0.0
+        pending = np.zeros(0, dtype=np.float32)
+
+        def reset():
+            nonlocal utter, in_speech, voiced, silent
+            utter, in_speech, voiced, silent = [], False, 0, 0
+            self.hearing = False
+            pre_roll.clear()
+            self.vad.reset_states()
+
+        while True:
+            frame_in = self.frames.get()
+            if self._reset_pending:
+                self._reset_pending = False
+                pending = np.zeros(0, dtype=np.float32)
+                reset()
+                if not self.stream:
+                    continue
+            pending = np.concatenate([pending, frame_in])
+            while len(pending) >= FRAME:
+                frame, pending = pending[:FRAME], pending[FRAME:]
+
+                # Half duplex: drop mic audio while Claude talks, plus a short echo tail.
+                if self.is_speaking():
+                    muted_until = time.monotonic() + ECHO_GUARD_S
+                if time.monotonic() < muted_until:
+                    if in_speech or pre_roll:
+                        reset()
+                    continue
+
+                prob = self.vad(self.torch.from_numpy(frame), SR).item()
+                if not in_speech:
+                    pre_roll.append(frame)
+                    if prob >= START_PROB:
+                        in_speech, utter, voiced, silent = True, list(pre_roll), 1, 0
+                        self.hearing = True
+                        self.on_speech_start()
+                    continue
+
+                utter.append(frame)
+                if prob >= START_PROB:
+                    voiced += 1
+                    silent = 0
+                elif prob < STOP_PROB:
+                    silent += 1
+
+                too_long = len(utter) * FRAME_S >= MAX_UTTERANCE_S
+                if silent >= self.silence_frames or too_long:
+                    if voiced * FRAME_S >= MIN_SPEECH_S:
+                        # trim most of the trailing silence before sending
+                        keep = len(utter) - max(silent - int(0.2 / FRAME_S), 0)
+                        self.on_utterance(np.concatenate(utter[:keep]))
+                    reset()
+
+
+# ---------------------------------------------------------------- Claude Code
+
+
+def build_options(args, state_file: str, stop_file: str | None = None, resume: str | None = None):
+    from claude_agent_sdk import ClaudeAgentOptions, PermissionResultAllow, PermissionResultDeny
+
+    allowed = SAFE_TOOLS | set(args.allow)
+
+    async def can_use_tool(name, tool_input, _ctx):
+        if name in allowed:
+            return PermissionResultAllow()
+        status(f"  refused tool: {name} (start with --allow {name} to permit)")
+        return PermissionResultDeny(message=f"{name} is not allowed in voice mode. "
+                                            f"Tell the user out loud you can't do that here.")
+
+    tts_env = {"KOKORO_STATE_FILE": state_file}
+    if stop_file:
+        tts_env["KOKORO_STOP_FILE"] = stop_file
+    if args.mute_tts:
+        tts_env["KOKORO_MUTE"] = "1"
+
+    return ClaudeAgentOptions(
+        cwd=str(Path(args.cwd).expanduser()),
+        model=args.model,
+        system_prompt={"type": "preset", "preset": "claude_code", "append": VOICE_PROMPT},
+        mcp_servers={"kokoro-tts": {
+            "type": "stdio",
+            "command": str(Path(args.tts_dir) / ".venv" / "bin" / "python"),
+            "args": [str(Path(args.tts_dir) / "server.py")],
+            "env": tts_env,
+        }},
+        strict_mcp_config=True,  # only this kokoro-tts, not the user-level copy (avoids double voices)
+        setting_sources=["user", "project", "local"],
+        allowed_tools=sorted(allowed),
+        can_use_tool=can_use_tool,
+        env={"ENABLE_TOOL_SEARCH": "false"},
+        resume=resume,  # load the speak tool up front: saves a round trip per session
+    )
+
+
+async def run_claude(client, text: str):
+    from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock
+
+    t0 = time.perf_counter()
+    first_speak = None
+    await client.query(text)
+    async for msg in client.receive_response():
+        if isinstance(msg, AssistantMessage):
+            for block in msg.content:
+                if isinstance(block, ToolUseBlock):
+                    if block.name == "mcp__kokoro-tts__speak":
+                        if first_speak is None:
+                            first_speak = time.perf_counter() - t0
+                        print(f"{GREEN}{BOLD}Claude:{RESET}{GREEN} {block.input.get('text', '')}{RESET}",
+                              flush=True)
+                    else:
+                        status(f"  [{block.name}]")
+                elif isinstance(block, TextBlock) and block.text.strip():
+                    status(f"  {block.text.strip()}")
+        elif isinstance(msg, ResultMessage):
+            spoke = f"spoke after {first_speak:.1f}s, " if first_speak else "did not speak, "
+            status(f"  ({spoke}turn took {time.perf_counter() - t0:.1f}s)")
+            return first_speak
+
+
+# ---------------------------------------------------------------- main
+
+
+async def main():
+    ap = argparse.ArgumentParser(description="Talk to Claude Code.")
+    ap.add_argument("--cwd", default=os.getcwd(), help="project folder Claude Code works in")
+    ap.add_argument("--silence", type=float, default=1.0, help="seconds of silence that end your turn")
+    ap.add_argument("--model", default=None, help="Claude model (default: Claude Code's default)")
+    ap.add_argument("--allow", nargs="*", default=[], help="extra tools to allow, e.g. Edit Write Bash")
+    ap.add_argument("--tts-dir", default=str(DEFAULT_TTS_DIR), help="folder of the kokoro-tts MCP server")
+    ap.add_argument("--text", action="store_true", help="type instead of using the microphone")
+    ap.add_argument("--mute-tts", action="store_true", help="don't play speech (testing)")
+    ap.add_argument("--say", nargs="*", help="send these lines one by one, then exit (testing)")
+    args = ap.parse_args()
+
+    from claude_agent_sdk import ClaudeSDKClient
+
+    state_file = os.path.join(tempfile.gettempdir(), f"voice-agent-speaking-{os.getpid()}")
+    is_speaking = lambda: os.path.exists(state_file)  # noqa: E731
+    loop = asyncio.get_running_loop()
+    turns: asyncio.Queue[str] = asyncio.Queue()
+
+    listener = None
+    if not (args.text or args.say):
+        status("loading speech recognition (Parakeet 0.6B)…")
+        stt = Transcriber()
+
+        def on_utterance(audio: np.ndarray):
+            t = time.perf_counter()
+            text = stt.transcribe(audio)
+            if text:
+                print(f"{CYAN}{BOLD}You:{RESET}{CYAN} {text}{RESET} "
+                      f"{DIM}({len(audio)/SR:.1f}s audio, transcribed in {time.perf_counter()-t:.2f}s){RESET}",
+                      flush=True)
+                loop.call_soon_threadsafe(turns.put_nowait, text)
+
+        listener = Listener(on_utterance, args.silence, is_speaking)
+
+    status(f"starting Claude Code in {Path(args.cwd).expanduser()}…")
+    async with ClaudeSDKClient(options=build_options(args, state_file)) as client:
+        if args.say:
+            for line in args.say:
+                print(f"{CYAN}{BOLD}You:{RESET}{CYAN} {line}{RESET}")
+                await run_claude(client, line)
+            return
+
+        if listener:
+            listener.start()
+            print(f"{BOLD}Listening. Talk to Claude; pause for {args.silence:g}s to send. Ctrl+C to quit.{RESET}")
+        else:
+            print(f"{BOLD}Type a message and press Enter. Ctrl+C to quit.{RESET}")
+
+            def read_stdin():
+                for line in sys.stdin:
+                    if line.strip():
+                        loop.call_soon_threadsafe(turns.put_nowait, line.strip())
+
+            threading.Thread(target=read_stdin, daemon=True).start()
+
+        while True:
+            text = await turns.get()
+            # merge anything said while Claude was busy into one turn
+            while not turns.empty():
+                text += " " + turns.get_nowait()
+            await run_claude(client, text)
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        print()

@@ -1,0 +1,137 @@
+"""Voice Agent for Mac: a chat window for talking to Claude Code by voice.
+
+  .venv/bin/python app/main.py          # run from the project folder
+  ./build_app.sh                        # make "Voice Agent.app"
+"""
+
+import json
+import os
+import queue
+import sys
+import threading
+from pathlib import Path
+
+APP_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(APP_DIR.parent))   # voice_agent.py
+sys.path.insert(0, str(APP_DIR))
+
+os.environ.setdefault("HF_HUB_OFFLINE", "1")          # models are already downloaded
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+
+import webview  # noqa: E402
+
+from engine import Engine  # noqa: E402
+
+APP_NAME = "Voice Agent"
+
+
+class Api:
+    """Methods the web UI calls as window.pywebview.api.<name>(...). Runs on pywebview threads."""
+
+    def __init__(self):
+        self._engine = None
+        self._window = None
+
+    def get_state(self):
+        print("UI connected", file=sys.stderr, flush=True)
+        return self._engine.snapshot()
+
+    def send_text(self, text):
+        self._engine.send_text(text)
+
+    def set_listening(self, on):
+        return self._engine.set_listening(bool(on))
+
+    def stop(self):
+        self._engine.stop()
+
+    def new_chat(self):
+        return self._engine.new_chat()
+
+    def open_chat(self, chat_id):
+        return self._engine.open_chat(chat_id)
+
+    def delete_chat(self, chat_id):
+        return self._engine.delete_chat(chat_id)
+
+    def update_settings(self, changes):
+        return self._engine.update_settings(changes or {})
+
+    def choose_folder(self):
+        start = self._engine.settings.get("cwd") or str(Path.home())
+        picked = self._window.create_file_dialog(webview.FileDialog.FOLDER, directory=start)
+        if not picked:
+            return None
+        folder = picked[0] if isinstance(picked, (list, tuple)) else picked
+        self._engine.update_settings({"cwd": folder})
+        return folder
+
+
+def _set_app_identity():
+    """When launched from the .app bundle the process is still the venv's python, so give it the
+    app's name and icon in the Dock and menu bar."""
+    try:
+        from AppKit import NSApplication, NSImage
+        from Foundation import NSBundle
+
+        info = NSBundle.mainBundle().infoDictionary()
+        info["CFBundleName"] = APP_NAME
+        info["CFBundleDisplayName"] = APP_NAME
+        icon = APP_DIR / "icon.png"
+        if icon.exists():
+            img = NSImage.alloc().initWithContentsOfFile_(str(icon))
+            NSApplication.sharedApplication().setApplicationIconImage_(img)
+    except Exception as e:  # cosmetic only
+        print(f"app identity: {e}", file=sys.stderr)
+
+
+def main():
+    api = Api()
+    events: queue.Queue = queue.Queue()
+    ready = threading.Event()
+
+    def emit(ev: dict):
+        events.put(ev)
+
+    def pump(window):
+        # One thread delivers engine events to the page in order, so the engine never waits on JS.
+        ready.wait()
+        while True:
+            ev = events.get()
+            if ev is None:
+                return
+            try:
+                window.run_js(f"window.__engine && window.__engine({json.dumps(ev)})")
+            except Exception:
+                pass
+
+    engine = Engine(emit)
+    api._engine = engine
+    window = webview.create_window(
+        APP_NAME, url=str(APP_DIR / "ui" / "index.html"), js_api=api,
+        width=1120, height=780, min_size=(720, 520), background_color="#F7F6F2",
+        text_select=True,
+    )
+    api._window = window
+
+    def on_loaded():
+        ready.set()
+
+    def on_closing():
+        events.put(None)
+        engine.shutdown()
+
+    window.events.loaded += on_loaded
+    window.events.closing += on_closing
+
+    def started():
+        threading.Thread(target=pump, args=(window,), daemon=True).start()
+        engine.start()
+
+    _set_app_identity()
+    webview.start(started, debug=os.environ.get("VOICE_AGENT_DEBUG") == "1")
+    os._exit(0)   # don't wait on daemon threads (mic stream, Claude subprocess)
+
+
+if __name__ == "__main__":
+    main()
