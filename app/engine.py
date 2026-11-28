@@ -19,7 +19,7 @@ import numpy as np
 
 import voice_agent as va
 
-DATA_DIR = Path.home() / "Library" / "Application Support" / "Voice Agent"
+DATA_DIR = Path(os.environ.get("VOICE_AGENT_DATA_DIR") or Path.home() / "Library" / "Application Support" / "Voice Agent Dev")
 CHATS_DIR = DATA_DIR / "chats"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 
@@ -45,8 +45,8 @@ class Engine:
         self.settings = {**DEFAULT_SETTINGS, **self._read_json(SETTINGS_FILE, {})}
 
         tmp = tempfile.gettempdir()
-        self.state_file = os.path.join(tmp, f"voice-agent-app-speaking-{os.getpid()}")
-        self.stop_file = os.path.join(tmp, f"voice-agent-app-stop-{os.getpid()}")
+        self.state_file = os.path.join(tmp, f"voice-agent-dev-speaking-{os.getpid()}")
+        self.stop_file = os.path.join(tmp, f"voice-agent-dev-stop-{os.getpid()}")
 
         self.loop = asyncio.new_event_loop()
         self.turns: asyncio.Queue | None = None
@@ -61,6 +61,10 @@ class Engine:
         self._state = None
         self.transcribing = False
         self.client_lock = None
+        self.reader = None          # the task reading client.receive_messages()
+        self.turn_idle = None       # set while no turn is running
+        self.turn_t0 = 0.0
+        self.first_speak = None
 
     # ------------------------------------------------------------ public API (any thread)
 
@@ -162,6 +166,8 @@ class Engine:
         asyncio.set_event_loop(self.loop)
         self.turns = asyncio.Queue()
         self.client_lock = asyncio.Lock()
+        self.turn_idle = asyncio.Event()
+        self.turn_idle.set()
         self.loop.create_task(self._turn_worker())
         self.loop.create_task(self._watch_state())
         self.loop.run_in_executor(None, self._load_models)
@@ -267,6 +273,7 @@ class Engine:
             self.emit({"type": "error", "text": f"Could not start Claude Code: {e}"})
             raise
         self.client, self.client_key = client, key
+        self.reader = asyncio.get_running_loop().create_task(self._read(client))
         return client
 
     def _wrap_permissions(self, inner):
@@ -278,12 +285,17 @@ class Engine:
         return can_use_tool
 
     async def _close_client(self):
+        if self.reader:
+            self.reader.cancel()
+            self.reader = None
         if self.client:
             client, self.client = self.client, None
             try:
                 await client.disconnect()
             except Exception:
                 pass
+        if self.busy:
+            self._end_turn()
 
     async def _interrupt(self):
         try:
@@ -295,10 +307,10 @@ class Engine:
         Path(self.stop_file).touch()
         if self.busy and self.client:
             await self._interrupt()
-            for _ in range(50):              # let the interrupted turn finish (up to 5 s)
-                if not self.busy:
-                    break
-                await asyncio.sleep(0.1)
+            try:                             # let the interrupted turn finish (up to 5 s)
+                await asyncio.wait_for(self.turn_idle.wait(), 5)
+            except asyncio.TimeoutError:
+                pass
         await self._close_client()
         self.chat = rec
         self.emit({"type": "chat", "chat": self.chat, "chats": self.list_chats()})
@@ -310,55 +322,104 @@ class Engine:
     async def _turn_worker(self):
         while True:
             text, via = await self.turns.get()
-            while not self.turns.empty():          # merge anything said while Claude was busy
+            while not self.turns.empty():          # merge anything said at the same moment
                 more, _ = self.turns.get_nowait()
                 text += " " + more
             await self._run_turn(text, via)
 
     async def _run_turn(self, text: str, via: str):
-        from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock
-
+        """Send a user message. Doesn't wait for the reply: the reader handles everything that comes
+        back, and the ResultMessage ends the turn. A message sent while Claude is still working
+        interrupts the current turn first, then Claude continues with the new input (same session,
+        so the earlier context is kept)."""
         if not self.chat["messages"]:
             self.chat["title"] = text[:60] + ("…" if len(text) > 60 else "")
         self._add_message({"role": "user", "text": text, "via": via})
-        self.busy = True
-        self._push_state(force=True)
-        t0 = time.perf_counter()
-        first_speak = None
         try:
             client = await self._ensure_client()
+            if self.busy:
+                Path(self.stop_file).touch()          # stop any speech from the old turn
+                await self._interrupt()
+                try:
+                    await asyncio.wait_for(self.turn_idle.wait(), 5)
+                except asyncio.TimeoutError:
+                    self._end_turn()
+            self._begin_turn()
             await client.query(text)
-            async for msg in client.receive_response():
-                if isinstance(msg, AssistantMessage):
-                    for block in msg.content:
-                        if isinstance(block, ToolUseBlock):
-                            if block.name == "mcp__kokoro-tts__speak":
-                                first_speak = first_speak or time.perf_counter() - t0
-                                self._add_message({"role": "assistant", "kind": "speech",
-                                                   "text": block.input.get("text", "")})
-                            elif not block.name.startswith("mcp__kokoro-tts__"):
-                                self._add_message({"role": "assistant", "kind": "tool",
-                                                   "text": _tool_label(block.name, block.input)})
-                        elif isinstance(block, TextBlock) and block.text.strip():
-                            self._add_message({"role": "assistant", "kind": "text",
-                                               "text": block.text.strip()})
-                elif isinstance(msg, ResultMessage):
-                    if msg.session_id:
-                        self.chat["session_id"] = msg.session_id
-                    if msg.is_error and msg.subtype != "success":
-                        self._add_message({"role": "assistant", "kind": "error",
-                                           "text": f"Claude stopped: {msg.subtype}"})
         except Exception as e:
             traceback.print_exc()
             self._add_message({"role": "assistant", "kind": "error", "text": str(e)})
             await self._close_client()
-        finally:
-            self.busy = False
-            self._save_chat()
-            self.emit({"type": "turn_done", "took": round(time.perf_counter() - t0, 1),
-                       "spoke_after": round(first_speak, 1) if first_speak else None,
-                       "chats": self.list_chats()})
-            self._push_state(force=True)
+            self._end_turn()
+
+    def _begin_turn(self):
+        self.busy = True
+        self.turn_idle.clear()
+        self.turn_t0 = time.perf_counter()
+        self.first_speak = None
+        self._push_state(force=True)
+
+    def _end_turn(self):
+        took = time.perf_counter() - self.turn_t0 if self.turn_t0 else 0
+        self.busy = False
+        self.turn_idle.set()
+        self._save_chat()
+        self.emit({"type": "turn_done", "took": round(took, 1),
+                   "spoke_after": round(self.first_speak, 1) if self.first_speak else None,
+                   "chats": self.list_chats()})
+        self._push_state(force=True)
+
+    async def _read(self, client):
+        """The one long-lived reader: every message goes to the UI the moment it arrives, whether
+        or not a user turn is in progress."""
+        try:
+            async for msg in client.receive_messages():
+                try:
+                    self._handle(msg)
+                except Exception:
+                    traceback.print_exc()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            traceback.print_exc()
+            if client is self.client:
+                self._add_message({"role": "assistant", "kind": "error", "text": f"Claude Code stopped: {e}"})
+                self.client = None
+                self.reader = None
+                if self.busy:
+                    self._end_turn()
+
+    def _handle(self, msg):
+        from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock
+
+        if isinstance(msg, ResultMessage):
+            if msg.session_id:
+                self.chat["session_id"] = msg.session_id
+            if msg.is_error and msg.subtype != "success":
+                self._add_message({"role": "assistant", "kind": "error",
+                                   "text": f"Claude stopped: {msg.subtype}"})
+            self._on_result(msg)
+            self._end_turn()
+            return
+        if not self.busy and isinstance(msg, AssistantMessage):
+            self._begin_turn()          # Claude started on its own, e.g. a background task finished
+        if not isinstance(msg, AssistantMessage) or getattr(msg, "parent_tool_use_id", None):
+            return                      # system/user frames, and subagents' inner messages
+        for block in msg.content:
+            if isinstance(block, ToolUseBlock):
+                if block.name == "mcp__kokoro-tts__speak":
+                    if self.first_speak is None and self.turn_t0:
+                        self.first_speak = time.perf_counter() - self.turn_t0
+                    self._add_message({"role": "assistant", "kind": "speech",
+                                       "text": block.input.get("text", "")})
+                elif not block.name.startswith("mcp__kokoro-tts__"):
+                    self._add_message({"role": "assistant", "kind": "tool",
+                                       "text": _tool_label(block.name, block.input)})
+            elif isinstance(block, TextBlock) and block.text.strip():
+                self._add_message({"role": "assistant", "kind": "text", "text": block.text.strip()})
+
+    def _on_result(self, msg):
+        """Hook for usage tracking (cost / tokens)."""
 
     # ------------------------------------------------------------ chats
 

@@ -27,7 +27,7 @@ warnings.filterwarnings("ignore")
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_TTS_DIR = HERE.parent / "MCP" / "TTS"
+DEFAULT_TTS_DIR = HERE / "tts"
 STT_MODEL = "mlx-community/parakeet-tdt-0.6b-v2"
 
 SR = 16000
@@ -211,6 +211,11 @@ class Listener:
 # ---------------------------------------------------------------- Claude Code
 
 
+def tts_python(tts_dir) -> str:
+    own = Path(tts_dir) / ".venv" / "bin" / "python"
+    return str(own) if own.exists() else sys.executable
+
+
 def build_options(args, state_file: str, stop_file: str | None = None, resume: str | None = None):
     from claude_agent_sdk import ClaudeAgentOptions, PermissionResultAllow, PermissionResultDeny
 
@@ -235,7 +240,7 @@ def build_options(args, state_file: str, stop_file: str | None = None, resume: s
         system_prompt={"type": "preset", "preset": "claude_code", "append": VOICE_PROMPT},
         mcp_servers={"kokoro-tts": {
             "type": "stdio",
-            "command": str(Path(args.tts_dir) / ".venv" / "bin" / "python"),
+            "command": tts_python(args.tts_dir),
             "args": [str(Path(args.tts_dir) / "server.py")],
             "env": tts_env,
         }},
@@ -248,19 +253,66 @@ def build_options(args, state_file: str, stop_file: str | None = None, resume: s
     )
 
 
-async def run_claude(client, text: str):
-    from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock
+class Conversation:
+    """One long-lived reader over client.receive_messages().
 
-    t0 = time.perf_counter()
-    first_speak = None
-    await client.query(text)
-    async for msg in client.receive_response():
+    Every message is handled the moment it arrives, including ones that arrive between user turns
+    (e.g. a background task finishing and Claude speaking its result). Turn boundaries come from
+    ResultMessages, not from the query call, so a reply can never fall one turn behind.
+    """
+
+    def __init__(self, client, on_message=None):
+        self.client = client
+        self.on_message = on_message or self._print
+        self.idle = asyncio.Event()
+        self.idle.set()
+        self.t0 = time.perf_counter()
+        self.first_speak = None
+        self.task = asyncio.create_task(self._read())
+
+    async def _read(self):
+        from claude_agent_sdk import ResultMessage
+
+        async for msg in self.client.receive_messages():
+            if not isinstance(msg, ResultMessage) and self.idle.is_set():
+                # Claude started on its own (e.g. a background task finished): a turn we didn't ask for.
+                self.idle.clear()
+                self.t0, self.first_speak = time.perf_counter(), None
+            try:
+                self.on_message(msg)
+            except Exception as e:  # never let a display bug kill the reader
+                status(f"  (display error: {e})")
+            if isinstance(msg, ResultMessage):
+                self.idle.set()
+
+    async def send(self, text: str, wait: bool = True):
+        if not self.idle.is_set():           # a new message interrupts the current turn
+            await self.interrupt()
+        self.idle.clear()
+        self.t0, self.first_speak = time.perf_counter(), None
+        await self.client.query(text)
+        if wait:
+            await self.idle.wait()
+        return self.first_speak
+
+    async def interrupt(self, timeout: float = 5.0):
+        try:
+            await self.client.interrupt()
+            await asyncio.wait_for(self.idle.wait(), timeout)
+        except Exception:
+            self.idle.set()
+
+    def _print(self, msg):
+        from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock
+
         if isinstance(msg, AssistantMessage):
+            if getattr(msg, "parent_tool_use_id", None):
+                return  # a subagent's inner messages
             for block in msg.content:
                 if isinstance(block, ToolUseBlock):
                     if block.name == "mcp__kokoro-tts__speak":
-                        if first_speak is None:
-                            first_speak = time.perf_counter() - t0
+                        if self.first_speak is None:
+                            self.first_speak = time.perf_counter() - self.t0
                         print(f"{GREEN}{BOLD}Claude:{RESET}{GREEN} {block.input.get('text', '')}{RESET}",
                               flush=True)
                     else:
@@ -268,9 +320,17 @@ async def run_claude(client, text: str):
                 elif isinstance(block, TextBlock) and block.text.strip():
                     status(f"  {block.text.strip()}")
         elif isinstance(msg, ResultMessage):
-            spoke = f"spoke after {first_speak:.1f}s, " if first_speak else "did not speak, "
-            status(f"  ({spoke}turn took {time.perf_counter() - t0:.1f}s)")
-            return first_speak
+            spoke = f"spoke after {self.first_speak:.1f}s, " if self.first_speak else "did not speak, "
+            status(f"  ({spoke}turn took {time.perf_counter() - self.t0:.1f}s)")
+
+
+async def run_claude(client, text: str):
+    """One-shot helper kept for compatibility: send text and wait for the turn to end."""
+    conv = Conversation(client)
+    try:
+        return await conv.send(text)
+    finally:
+        conv.task.cancel()
 
 
 # ---------------------------------------------------------------- main
@@ -286,6 +346,7 @@ async def main():
     ap.add_argument("--text", action="store_true", help="type instead of using the microphone")
     ap.add_argument("--mute-tts", action="store_true", help="don't play speech (testing)")
     ap.add_argument("--say", nargs="*", help="send these lines one by one, then exit (testing)")
+    ap.add_argument("--linger", type=float, default=0, help="with --say: keep reading this many seconds after the last turn")
     args = ap.parse_args()
 
     from claude_agent_sdk import ClaudeSDKClient
@@ -313,10 +374,13 @@ async def main():
 
     status(f"starting Claude Code in {Path(args.cwd).expanduser()}…")
     async with ClaudeSDKClient(options=build_options(args, state_file)) as client:
+        conv = Conversation(client)
         if args.say:
             for line in args.say:
                 print(f"{CYAN}{BOLD}You:{RESET}{CYAN} {line}{RESET}")
-                await run_claude(client, line)
+                await conv.send(line)
+            if args.linger:
+                await asyncio.sleep(args.linger)   # show messages that arrive after the last turn
             return
 
         if listener:
@@ -337,7 +401,8 @@ async def main():
             # merge anything said while Claude was busy into one turn
             while not turns.empty():
                 text += " " + turns.get_nowait()
-            await run_claude(client, text)
+            # don't wait for the turn to finish: a new message interrupts it (Conversation.send)
+            await conv.send(text, wait=False)
 
 
 if __name__ == "__main__":

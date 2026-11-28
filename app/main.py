@@ -22,7 +22,7 @@ import webview  # noqa: E402
 
 from engine import Engine  # noqa: E402
 
-APP_NAME = "Voice Agent"
+APP_NAME = "Voice Agent Dev"
 
 
 class Api:
