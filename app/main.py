@@ -45,6 +45,9 @@ class Api:
     def stop(self):
         self._engine.stop()
 
+    def answer_prompt(self, prompt_id, answer):
+        self._engine.answer_prompt(prompt_id, answer)
+
     def new_chat(self):
         return self._engine.new_chat()
 

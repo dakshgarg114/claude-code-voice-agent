@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import numpy as np
 
 import voice_agent as va
+import intents
 
 DATA_DIR = Path(os.environ.get("VOICE_AGENT_DATA_DIR") or Path.home() / "Library" / "Application Support" / "Voice Agent Dev")
 CHATS_DIR = DATA_DIR / "chats"
@@ -30,6 +31,8 @@ DEFAULT_SETTINGS = {
     "allow": [],            # extra tools beyond the safe read-only set, e.g. ["Edit", "Write", "Bash"]
     "model": None,
     "auto_listen": True,    # turn the mic on when the app opens
+    "full_access": False,   # run the agent with every permission (no popups except questions)
+    "prompt_timeout": 300,  # seconds a permission popup waits before it counts as "no"
 }
 
 
@@ -65,6 +68,7 @@ class Engine:
         self.turn_idle = None       # set while no turn is running
         self.turn_t0 = 0.0
         self.first_speak = None
+        self.prompts: dict[str, dict] = {}   # open popups: id -> {"data": ..., "future": ...}
 
     # ------------------------------------------------------------ public API (any thread)
 
@@ -79,6 +83,7 @@ class Engine:
             "models_ready": self.models_ready,
             "listening": self.listening,
             "busy": self.busy,
+            "prompts": [p["data"] for p in self.prompts.values()],
         }
 
     def send_text(self, text: str, via: str = "text"):
@@ -96,6 +101,10 @@ class Engine:
         self.listening = on
         self._push_state()
         return self.listening
+
+    def answer_prompt(self, prompt_id: str, answer):
+        """Answer a popup from the UI. Permission: True/False. Question: {question_text: label}."""
+        self.loop.call_soon_threadsafe(self._resolve_prompt, prompt_id, answer)
 
     def stop(self):
         """Stop speech now and interrupt Claude's current turn."""
@@ -246,7 +255,8 @@ class Engine:
 
     def _client_key(self):
         s = self.settings
-        return (self.chat["id"], self.chat["cwd"], bool(s["mute"]), tuple(s["allow"]), s["model"])
+        return (self.chat["id"], self.chat["cwd"], bool(s["mute"]), tuple(s["allow"]), s["model"],
+                bool(s.get("full_access")))
 
     async def _ensure_client(self):
         async with self.client_lock:
@@ -264,7 +274,8 @@ class Engine:
                                mute_tts=bool(self.settings["mute"]))
         opts = va.build_options(args, self.state_file, stop_file=self.stop_file,
                                 resume=self.chat.get("session_id"))
-        opts.can_use_tool = self._wrap_permissions(opts.can_use_tool)
+        opts.can_use_tool = self._can_use_tool
+        opts.allowed_tools = []   # every decision goes through _can_use_tool (popups, full access)
         client = ClaudeSDKClient(options=opts)
         try:
             await client.connect()
@@ -276,13 +287,77 @@ class Engine:
         self.reader = asyncio.get_running_loop().create_task(self._read(client))
         return client
 
-    def _wrap_permissions(self, inner):
-        async def can_use_tool(name, tool_input, ctx):
-            result = await inner(name, tool_input, ctx)
-            if type(result).__name__ == "PermissionResultDeny":
-                self._add_message({"role": "assistant", "kind": "refused", "text": name})
-            return result
-        return can_use_tool
+    async def _can_use_tool(self, name, tool_input, ctx):
+        """Called by Claude Code for every tool call its rules would ask about (main agent and its
+        subagents). Full access allows everything; otherwise tools outside the allow list get a
+        popup the user answers by click or voice. AskUserQuestion always becomes a popup."""
+        from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
+
+        if name == "AskUserQuestion":
+            questions = tool_input.get("questions") or []
+            answers = await self._open_prompt({"kind": "question", "questions": questions})
+            if not answers:
+                return PermissionResultDeny(message="The user dismissed the question without answering.")
+            return PermissionResultAllow(updated_input={**tool_input, "answers": answers})
+        if self.settings.get("full_access"):
+            return PermissionResultAllow()
+        allowed = va.SAFE_TOOLS | set(self.settings.get("allow") or []) | APP_TOOLS
+        if name in allowed:
+            return PermissionResultAllow()
+        ok = await self._open_prompt({"kind": "permission", "tool": name,
+                                      "label": _tool_label(name, tool_input),
+                                      "detail": _tool_detail(name, tool_input),
+                                      "agent": getattr(ctx, "agent_id", None)})
+        if ok is True:
+            return PermissionResultAllow()
+        self._add_message({"role": "assistant", "kind": "refused", "text": name})
+        why = "The user said no." if ok is False else (
+            f"The user did not approve. They said: {ok!r}" if isinstance(ok, str) else
+            "Nobody answered the permission popup in time.")
+        return PermissionResultDeny(message=f"{why} Don't retry {name} unless they ask.")
+
+    async def _open_prompt(self, data: dict):
+        pid = uuid.uuid4().hex[:8]
+        data = {**data, "id": pid}
+        fut = asyncio.get_running_loop().create_future()
+        self.prompts[pid] = {"data": data, "future": fut, "answers": {}}
+        self.emit({"type": "prompt", "prompt": data})
+        try:
+            return await asyncio.wait_for(fut, float(self.settings.get("prompt_timeout") or 300))
+        except asyncio.TimeoutError:
+            return None
+        finally:
+            self.prompts.pop(pid, None)
+            self.emit({"type": "prompt_done", "id": pid})
+
+    def _resolve_prompt(self, pid: str, answer):
+        p = self.prompts.get(pid)
+        if p and not p["future"].done():
+            p["future"].set_result(answer)
+
+    def _answer_prompt_by_voice(self, text: str) -> bool:
+        """If a popup is open, treat what the user said as its answer. Returns True if consumed."""
+        if not self.prompts:
+            return False
+        pid, p = next(iter(self.prompts.items()))
+        data = p["data"]
+        if data["kind"] == "permission":
+            yn = intents.parse_yes_no(text)
+            self._resolve_prompt(pid, yn if yn is not None else text)
+            return True
+        questions = data.get("questions") or []
+        pending = [q for q in questions if q.get("question") not in p["answers"]]
+        if not pending:
+            return False
+        q = pending[0]
+        labels = [o.get("label", "") for o in q.get("options") or []]
+        idx = intents.parse_option(text, labels)
+        p["answers"][q.get("question")] = labels[idx] if idx is not None else text
+        if len(pending) == 1:
+            self._resolve_prompt(pid, dict(p["answers"]))
+        else:
+            self.emit({"type": "prompt_progress", "id": pid, "answers": p["answers"]})
+        return True
 
     async def _close_client(self):
         if self.reader:
@@ -322,6 +397,10 @@ class Engine:
     async def _turn_worker(self):
         while True:
             text, via = await self.turns.get()
+            if self.prompts and via == "voice":     # a popup is open: this is its answer
+                self._add_message({"role": "user", "text": text, "via": via, "answer": True})
+                if self._answer_prompt_by_voice(text):
+                    continue
             while not self.turns.empty():          # merge anything said at the same moment
                 more, _ = self.turns.get_nowait()
                 text += " " + more
@@ -337,6 +416,8 @@ class Engine:
         self._add_message({"role": "user", "text": text, "via": via})
         try:
             client = await self._ensure_client()
+            for pid in list(self.prompts):            # a new message dismisses open popups
+                self._resolve_prompt(pid, None)
             if self.busy:
                 Path(self.stop_file).touch()          # stop any speech from the old turn
                 await self._interrupt()
@@ -450,6 +531,20 @@ class Engine:
         tmp = Path(str(path) + ".tmp")
         tmp.write_text(json.dumps(data, indent=1))
         tmp.replace(path)
+
+
+APP_TOOLS: set[str] = set()   # in-process app tools (filled in by later items)
+
+
+def _tool_detail(name: str, inp: dict) -> str:
+    """The full thing a permission popup should show (command, path, url...)."""
+    for key in ("command", "file_path", "url", "path", "pattern", "query", "prompt", "description"):
+        if inp.get(key):
+            return str(inp[key])[:600]
+    try:
+        return json.dumps(inp)[:600]
+    except Exception:
+        return ""
 
 
 def _tool_label(name: str, inp: dict) -> str:

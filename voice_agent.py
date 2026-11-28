@@ -250,6 +250,7 @@ def build_options(args, state_file: str, stop_file: str | None = None, resume: s
         can_use_tool=can_use_tool,
         env={"ENABLE_TOOL_SEARCH": "false"},
         resume=resume,  # load the speak tool up front: saves a round trip per session
+        permission_mode="bypassPermissions" if getattr(args, "full_access", False) else None,
     )
 
 
@@ -342,6 +343,7 @@ async def main():
     ap.add_argument("--silence", type=float, default=1.0, help="seconds of silence that end your turn")
     ap.add_argument("--model", default=None, help="Claude model (default: Claude Code's default)")
     ap.add_argument("--allow", nargs="*", default=[], help="extra tools to allow, e.g. Edit Write Bash")
+    ap.add_argument("--full-access", action="store_true", help="allow every tool (bypassPermissions)")
     ap.add_argument("--tts-dir", default=str(DEFAULT_TTS_DIR), help="folder of the kokoro-tts MCP server")
     ap.add_argument("--text", action="store_true", help="type instead of using the microphone")
     ap.add_argument("--mute-tts", action="store_true", help="don't play speech (testing)")
