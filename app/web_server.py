@@ -49,7 +49,7 @@ TTS_SR = 24000
 ALLOWED = {
     "get_state", "send_text", "set_listening", "stop", "new_chat", "open_chat", "delete_chat",
     "update_settings", "answer_prompt", "replay", "get_recording", "get_vocabulary", "stop_agent",
-    "get_agents", "phone_info", "set_ui_playing", "rename_chat", "ws_list", "ws_read",
+    "get_agents", "get_agent", "message_agent", "set_direct_agent", "phone_info", "set_ui_playing", "rename_chat", "ws_list", "ws_read",
 }
 # Deliberately NOT allowed: choose_folder, open_vocabulary, open_url (act on the Mac's screen),
 # set_remote_control (exposure stays a Mac-side decision), ws_write/ws_new (writing CLAUDE.md, agents,

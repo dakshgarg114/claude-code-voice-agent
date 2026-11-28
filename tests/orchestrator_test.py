@@ -6,10 +6,13 @@ No window, no mic, muted TTS, throwaway data dir (from engine_test), model claud
   approve: the orchestrator spawns a helper for "17*23", the popup is approved, the helper runs in its
            own session, and its result reaches the orchestrator silently (R1: hidden, nothing spoken).
   notify:  same with notify_when_done=true -> the orchestrator speaks the result.
+  direct:  R4: then the user messages the finished helper directly (typed, then a fake spoken
+           utterance while its view is open): its session resumes and answers; the main chat is untouched.
   deny:    the popup is answered "no" -> no agent is created.
   limit:   max_agents=0 -> refused without any popup.
 """
 
+import asyncio
 import os
 import sys
 import threading
@@ -108,6 +111,62 @@ def test_notify():
     }
 
 
+def test_direct():
+    """R4: the user messages a finished helper directly (typed, then by voice while its view is open).
+    Its session resumes, it answers in its own transcript, and nothing reaches the main chat."""
+    print("\n=== direct ===")
+    import numpy as np
+    from types import SimpleNamespace
+
+    out = {}
+
+    def after_report(eng):
+        a = next(iter(eng.hub.agents.values()))
+        before = len(eng.chat["messages"])
+        r = eng.hub.message_from_user(a.id, "Now what is 2+2? Reply with just the number.")
+        out["send ok"] = r.get("ok")
+        for _ in range(120):
+            if any(m["kind"] == "user_reply" for m in a.messages):
+                break
+            time.sleep(0.5)
+        # by voice, with the agent view open: a fake transcript stands in for the mic
+        eng.stt = SimpleNamespace(transcribe=lambda audio: "And what is 3+3? Reply with just the number.")
+        eng.direct_agent = a.id
+        eng._on_utterance(np.zeros(16000, dtype=np.float32))
+        for _ in range(120):
+            if sum(m["kind"] == "user_reply" for m in a.messages) >= 2:
+                break
+            time.sleep(0.5)
+        eng.direct_agent = None
+        replies = [m["text"] for m in a.messages if m["kind"] == "user_reply"]
+        users = [m["text"] for m in a.messages if m["kind"] == "user"]
+        print("  direct exchange:", list(zip(users, replies)))
+        out["typed message answered (4)"] = bool(replies) and "4" in replies[0]
+        out["spoken message answered (6)"] = len(replies) > 1 and "6" in replies[1]
+        out["user bubbles logged untagged"] = len(users) == 2 and not users[0].startswith("[")
+        out["nothing new in the main chat"] = len(eng.chat["messages"]) == before
+        tools = {t.name: t for t in eng.hub.root_tools()}
+        res = asyncio.run_coroutine_threadsafe(tools["get_agent_result"].handler({"id": a.id}), eng.loop).result(10)
+        out["get_agent_result shows the exchange"] = "Direct exchanges with the user" in res["content"][0]["text"]
+        d = eng.hub.detail(a.id)
+        out["detail has full transcript"] = [m["kind"] for m in d["messages"]][:1] == ["task"] and d["parent_name"] == "orchestrator"
+
+    finished = threading.Event()
+
+    def on_event(eng, ev):
+        if ev["type"] == "turn_done" and ev.get("mode") == "background" and not finished.is_set():
+            threading.Thread(target=lambda: (after_report(eng), finished.set()), daemon=True).start()
+
+    orig_sleep = engine_test.time.sleep
+    engine_test.time = type("T", (), {"sleep": staticmethod(
+        lambda s: finished.wait(s) if s > 1 else orig_sleep(s)), "perf_counter": time.perf_counter})
+    try:
+        engine_test.run([ASK], linger=240, answer=spawn_only, on_event=on_event)
+    finally:
+        engine_test.time = time
+    return out or {"helper finished": False}
+
+
 def test_deny():
     print("\n=== deny ===")
     eng, events = engine_test.run([ASK], answer=lambda p: False)
@@ -134,10 +193,10 @@ def test_limit():
 
 
 if __name__ == "__main__":
-    which = sys.argv[1:] or ["limit", "deny", "approve", "notify"]
+    which = sys.argv[1:] or ["limit", "deny", "approve", "notify", "direct"]
     results = {}
     for name in which:
-        results[name] = {"approve": test_approve, "notify": test_notify, "deny": test_deny,
+        results[name] = {"approve": test_approve, "notify": test_notify, "direct": test_direct, "deny": test_deny,
                          "limit": test_limit}[name]()
     print("\n=== results ===")
     failed = 0

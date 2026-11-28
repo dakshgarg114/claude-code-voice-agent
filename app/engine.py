@@ -116,6 +116,7 @@ class Engine:
         self._last_total_cost = 0.0
         self.prompts: dict[str, dict] = {}   # open popups: id -> {"data": ..., "future": ...}
         self.hub = AgentHub(self)            # items 9/11: helper agents (own SDK sessions)
+        self.direct_agent = None             # R4: while an agent view is open, speech goes to that agent
 
     def extra_app_tools(self):
         """Extra in-process tools for the orchestrator (mcp__app__spawn_agent etc.)."""
@@ -417,7 +418,12 @@ class Engine:
                 rel = recordings.save_utterance(REC_DIR / self.chat["id"], audio, root=REC_DIR)
             except Exception:
                 traceback.print_exc()
-        if text:
+        target = self.direct_agent
+        if text and target and not self.prompts and target in self.hub.agents:
+            # R4: the agent view is open: the user is talking to that agent, not the orchestrator
+            threading.Thread(target=self.hub.message_from_user, args=(target, text), daemon=True).start()
+            self._push_state(force=True)
+        elif text:
             self.send_text(text, via="voice", audio=rel)
         else:
             self._push_state(force=True)

@@ -100,6 +100,18 @@ class Api:
     def get_agents(self):
         return self._engine.hub.tree()
 
+    # R4: the full-screen agent view
+    def get_agent(self, agent_id):
+        return self._engine.hub.detail(str(agent_id))
+
+    def message_agent(self, agent_id, text):
+        return self._engine.hub.message_from_user(str(agent_id), str(text or ""))
+
+    def set_direct_agent(self, agent_id):
+        """While an agent view is open, what the user says goes to that agent (None = orchestrator)."""
+        self._engine.direct_agent = str(agent_id) if agent_id else None
+        return self._engine.direct_agent
+
     def new_chat(self):
         return self._engine.new_chat()
 

@@ -70,6 +70,32 @@ CHECK = r"""
 """
 
 
+AV_OPEN = r"""
+(() => { window.__engine({type: "agents", tree: [{id: "z1", name: "viewer", parent: "root", depth: 1, status: "done",
+           activity: "Finished", task: "Find the files", messages: [], created: Date.now() / 1000 - 75, ended: Date.now() / 1000 - 5}]});
+         document.querySelector('li[data-id="z1"] .ag-card').click(); return !!document.getElementById("agent-view"); })()
+"""
+AV_CHECK = r"""
+(() => {
+  const v = document.getElementById("agent-view"); const out = {};
+  out.header = v.querySelector(".av-name").textContent + "|" + v.querySelector(".av-sub").textContent;
+  const col = v.querySelector(".av-msgs");
+  out.first_is_task = col.firstElementChild.classList.contains("av-task") && col.firstElementChild.textContent.includes("Task from orchestrator");
+  const tool = col.querySelector(".av-tool"); out.tool_line = tool.firstChild.textContent.trim();
+  tool.click(); out.tool_expands = tool.classList.contains("open") && tool.textContent.includes("ls -A ~/Downloads");
+  out.spawn_link = !!col.querySelector(".av-spawn a[data-child]");
+  out.user_bubble = !!col.querySelector(".av-user") && col.querySelector(".av-user").textContent.includes("You (directly)");
+  out.reply = !!col.querySelector(".av-reply");
+  out.result_last = col.lastElementChild.classList.contains("av-result") || !!col.querySelector(".av-result h5");
+  out.no_dup_text = [...col.querySelectorAll(".av-text")].every((e) => !e.textContent.includes("3 files"));
+  out.card_has_no_task = !document.querySelector('li[data-id="z1"] .ag-card').textContent.includes("Find the files");
+  window.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape"}));
+  out.esc_closes = !document.getElementById("agent-view");
+  return JSON.stringify(out);
+})()
+"""
+
+
 def main():
     api = appmain.Api()
     engine = appmain.Engine(lambda ev: None)
@@ -92,6 +118,27 @@ def main():
         except Exception as e:
             result["r"] = f"evaluate failed: {e}"
         print("UI CHECK:", result["r"], flush=True)
+        # R4: the agent view, with a fake finished agent in the real hub
+        import orchestrator
+        ag = orchestrator.Agent("z1", "viewer", "root", 1, "Find the files", "why")
+        ag.status, ag.result, ag.ended = "done", "Found 3 files.", time.time() - 5
+        ag.created = time.time() - 75
+        ag.log("task", "Find the files", **{"from": "orchestrator"})
+        ag.log("text", "Looking now.")
+        ag.log("tool", "Ran ls -A ~/Downloads", detail="ls -A ~/Downloads")
+        ag.log("spawn", "Started helper 'sub'", child="z2")
+        ag.log("text", "Found 3 files.")
+        ag.log("result", "Found 3 files.")
+        ag.log("user", "Which is biggest?")
+        ag.log("user_reply", "movie.mp4")
+        engine.hub.agents["z1"] = ag
+        opened = win.evaluate_js(AV_OPEN)
+        time.sleep(1.0)
+        direct_open = engine.direct_agent
+        av = win.evaluate_js(AV_CHECK)
+        time.sleep(0.5)
+        print("AGENT VIEW:", opened, av, "direct_agent while open:", direct_open, "after:", engine.direct_agent, flush=True)
+        engine.hub.agents.pop("z1", None)
         time.sleep(1)
         print("FILES:", win.evaluate_js('document.querySelectorAll(".fitem").length + " files, root " + document.getElementById("ws-root").textContent'), flush=True)
         engine.shutdown()

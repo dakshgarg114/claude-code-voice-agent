@@ -141,3 +141,194 @@
     container.replaceChildren(wrap);
   };
 })();
+
+// R4: full-screen agent view. window.openAgentView(id) shows the agent's transcript over the app:
+// the task first (from its parent), live activity (assistant text, one-line tool calls that expand,
+// helper spawns), direct messages with the user, and the result, clearly marked. The input at the
+// bottom (and the mic, while the view is open) talks to this agent directly. Esc or X closes it.
+(function () {
+  const css = `
+.av-overlay { position: fixed; inset: 0; z-index: 1000; background: var(--bg, #F7F6F2); display: flex; flex-direction: column; }
+.av-head { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-bottom: 1px solid var(--border); background: var(--surface); }
+.av-title { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.av-title b { font-size: 15px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.av-sub { font-size: 12px; color: var(--text-3); }
+.av-close { border: 1px solid var(--border); background: transparent; border-radius: 8px; width: 30px; height: 30px; cursor: pointer; color: var(--text-2); font-size: 16px; }
+.av-body { flex: 1; overflow: auto; padding: 18px 0 24px; }
+.av-col { max-width: 760px; margin: 0 auto; padding: 0 18px; display: flex; flex-direction: column; gap: 8px; }
+.av-from { font-size: 11px; color: var(--text-3); margin: 0 4px 2px; }
+.av-bub { padding: 9px 12px; border-radius: 14px; white-space: pre-wrap; word-break: break-word; font-size: 13.5px; line-height: 1.45; max-width: 88%; }
+.av-left { align-self: flex-start; } .av-right { align-self: flex-end; text-align: right; }
+.av-task .av-bub { background: var(--surface); border: 1px solid var(--border); }
+.av-text .av-bub { background: transparent; padding: 2px 4px; color: var(--text-2); max-width: 100%; }
+.av-in .av-bub { background: var(--surface-2, var(--surface)); border: 1px dashed var(--border); }
+.av-user .av-bub { background: var(--ag-blue, #3b7dd8); color: #fff; text-align: left; }
+.av-reply .av-bub { background: var(--surface); border: 1px solid var(--ag-blue, #3b7dd8); }
+.av-tool { font: 12px ui-monospace, Menlo, monospace; color: var(--text-3); cursor: pointer; padding: 1px 4px; }
+.av-tool .av-detail { display: none; white-space: pre-wrap; word-break: break-all; margin: 3px 0 2px 14px; color: var(--text-2); }
+.av-tool.open .av-detail { display: block; }
+.av-spawn { font-size: 12.5px; color: var(--text-2); padding: 2px 4px; }
+.av-spawn a { color: var(--ag-blue, #3b7dd8); cursor: pointer; text-decoration: underline; }
+.av-note { font-size: 12px; color: var(--text-3); padding: 2px 4px; }
+.av-result { border: 1.5px solid var(--ag-yellow, #c9961a); border-radius: 12px; background: var(--surface); padding: 10px 12px; }
+.av-result h5 { margin: 0 0 4px; font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: var(--ag-yellow, #c9961a); }
+.av-result div { white-space: pre-wrap; word-break: break-word; font-size: 13.5px; }
+.av-error { border-color: var(--ag-red, #d0453a); } .av-error h5 { color: var(--ag-red, #d0453a); }
+.av-foot { border-top: 1px solid var(--border); background: var(--surface); padding: 10px 18px 14px; }
+.av-foot .av-col { flex-direction: row; gap: 8px; align-items: flex-end; }
+.av-input { flex: 1; resize: none; border: 1px solid var(--border); border-radius: 12px; padding: 9px 12px; font: inherit; font-size: 13.5px; background: var(--bg, #fff); color: var(--text-2); max-height: 140px; }
+.av-send { border: 0; border-radius: 10px; background: var(--ag-blue, #3b7dd8); color: #fff; padding: 9px 14px; cursor: pointer; font-weight: 600; }
+.av-send:disabled { opacity: .5; cursor: default; }
+.av-hint { max-width: 760px; margin: 6px auto 0; padding: 0 18px; font-size: 11.5px; color: var(--text-3); }
+`;
+  const style = document.createElement("style");
+  style.textContent = css;
+  document.head.appendChild(style);
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const api = () => window.pywebview && window.pywebview.api;
+  let view = null;   // {id, el, data, timer, openTools:Set}
+
+  function fmtElapsed(s) {
+    s = Math.max(0, Math.round(s));
+    return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
+  }
+
+  function header(d) {
+    const label = (window.AGENT_LABEL || {})[d.status] || d.status;
+    const t = ((d.ended || Date.now() / 1000) - d.created);
+    view.el.querySelector(".av-dot").className = `ag-dot av-dot ${d.status}`;
+    view.el.querySelector(".av-name").textContent = d.name + (d.agent_type ? ` (${d.agent_type})` : "");
+    view.el.querySelector(".av-sub").innerHTML =
+      `<span class="ag-status ${esc(d.status)}">${esc(label)}</span> · from ${esc(d.parent_name || "orchestrator")} · ${fmtElapsed(t)}`;
+  }
+
+  function bubble(cls, side, from, text) {
+    return `<div class="${cls} ${side}">${from ? `<div class="av-from">${esc(from)}</div>` : ""}<div class="av-bub">${esc(text)}</div></div>`;
+  }
+
+  function transcript(d) {
+    const msgs = d.messages || [];
+    const out = [];
+    const hasTask = msgs.some((m) => m.kind === "task");
+    if (!hasTask) out.push(bubble("av-task", "av-left", `Task from ${d.parent_name || "orchestrator"}`, d.task));
+    msgs.forEach((m, i) => {
+      const next = msgs[i + 1];
+      switch (m.kind) {
+        case "task": out.push(bubble("av-task", "av-left", `Task from ${m.from || d.parent_name || "orchestrator"}`, m.text)); break;
+        case "text":
+          // the last text of a turn is usually the result itself: don't show it twice
+          if (next && ["result", "user_reply"].includes(next.kind) && next.text.trim() === m.text.trim()) break;
+          out.push(bubble("av-text", "av-left", "", m.text)); break;
+        case "tool":
+          out.push(`<div class="av-tool${view.openTools.has(i) ? " open" : ""}" data-i="${i}">▸ ${esc(m.text)}${m.detail ? `<div class="av-detail">${esc(m.detail)}</div>` : ""}</div>`); break;
+        case "spawn": out.push(`<div class="av-spawn">⑂ <a data-child="${esc(m.child || "")}">${esc(m.text)}</a></div>`); break;
+        case "in": out.push(bubble("av-in", "av-left", `From ${m.from || "an agent"}`, m.text)); break;
+        case "out": out.push(`<div class="av-note">→ to ${esc(m.to || "")}: ${esc(m.text)}</div>`); break;
+        case "user": out.push(bubble("av-user", "av-right", "You (directly)", m.text)); break;
+        case "user_reply": out.push(bubble("av-reply", "av-left", `${d.name}, to you`, m.text)); break;
+        case "result": out.push(`<div class="av-result"><h5>Result</h5><div>${esc(m.text)}</div></div>`); break;
+        case "error": out.push(`<div class="av-result av-error"><h5>Failed</h5><div>${esc(m.text)}</div></div>`); break;
+        case "stopped": out.push(`<div class="av-note">■ ${esc(m.text)}</div>`); break;
+        default: out.push(`<div class="av-note">${esc(m.text)}</div>`);
+      }
+    });
+    if (["running", "idle"].includes(d.status)) out.push(`<div class="av-note">… ${esc(d.activity || "working")}</div>`);
+    return out.join("");
+  }
+
+  function render(d) {
+    if (!view || !d) return;
+    view.data = d;
+    header(d);
+    const body = view.el.querySelector(".av-body");
+    const atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
+    view.el.querySelector(".av-col.av-msgs").innerHTML = transcript(d);
+    if (atBottom || !view.rendered) body.scrollTop = body.scrollHeight;
+    view.rendered = true;
+    const st = typeof S !== "undefined" ? S : {};   // the page's state (index.html)
+    view.el.querySelector(".av-hint").textContent = st.listening
+      ? `The mic is on: what you say now goes to ${d.name}, not the orchestrator.`
+      : `Messages go straight to ${d.name}. The orchestrator can see them when asked, but they don't appear in the main chat.`;
+  }
+
+  async function refresh() {
+    if (!view || !api()) return;
+    const d = await api().get_agent(view.id);
+    if (d) render(d);
+  }
+
+  async function send() {
+    const box = view.el.querySelector(".av-input");
+    const text = box.value.trim();
+    if (!text) return;
+    box.value = "";
+    const btn = view.el.querySelector(".av-send");
+    btn.disabled = true;
+    try {
+      const r = await api().message_agent(view.id, text);
+      if (r && !r.ok) view.el.querySelector(".av-hint").textContent = r.error || "Couldn't send.";
+    } finally { btn.disabled = false; refresh(); }
+  }
+
+  window.closeAgentView = function () {
+    if (!view) return;
+    clearInterval(view.timer);
+    view.el.remove();
+    view = null;
+    api() && api().set_direct_agent(null);
+  };
+  window.agentViewOpen = () => (view ? view.id : null);
+
+  window.openAgentView = function (id) {
+    if (view) window.closeAgentView();
+    const el = document.createElement("div");
+    el.className = "av-overlay";
+    el.id = "agent-view";
+    el.innerHTML = `
+      <div class="av-head"><span class="ag-dot av-dot"></span>
+        <div class="av-title"><b class="av-name"></b><span class="av-sub"></span></div>
+        <button class="av-close" title="Close (Esc)">✕</button></div>
+      <div class="av-body"><div class="av-col av-msgs"></div></div>
+      <div class="av-foot"><div class="av-col"><textarea class="av-input" rows="1" placeholder="Message this agent directly…"></textarea>
+        <button class="av-send">Send</button></div><div class="av-hint"></div></div>`;
+    document.body.appendChild(el);
+    view = { id, el, data: null, openTools: new Set(), rendered: false };
+    el.querySelector(".av-close").onclick = window.closeAgentView;
+    el.querySelector(".av-send").onclick = send;
+    el.querySelector(".av-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+    });
+    el.querySelector(".av-msgs").onclick = (e) => {
+      const child = e.target.closest("[data-child]");
+      if (child && child.dataset.child) { window.openAgentView(child.dataset.child); return; }
+      const tool = e.target.closest(".av-tool");
+      if (tool) {
+        const i = Number(tool.dataset.i);
+        view.openTools.has(i) ? view.openTools.delete(i) : view.openTools.add(i);
+        tool.classList.toggle("open");
+      }
+    };
+    view.timer = setInterval(() => view && view.data && header(view.data), 1000);
+    const cached = (window.AGENTS || []).find((a) => a.id === id);
+    if (cached) render({ ...cached, parent_name: cached.parent === "root" ? "orchestrator" : ((window.AGENTS || []).find((x) => x.id === cached.parent) || {}).name });
+    api() && api().set_direct_agent(id);
+    refresh();
+    setTimeout(() => el.querySelector(".av-input").focus(), 0);
+  };
+
+  // Esc closes the view (and doesn't also stop the orchestrator)
+  window.addEventListener("keydown", (e) => {
+    if (view && e.key === "Escape") { e.stopImmediatePropagation(); e.preventDefault(); window.closeAgentView(); }
+  }, true);
+
+  // live updates: every "agents" event re-renders the tree; refresh the open view too
+  const orig = window.renderAgents;
+  window.renderAgents = function (container, tree) {
+    orig(container, tree);
+    if (view) {
+      if (!(tree || []).some((a) => a.id === view.id)) { window.closeAgentView(); return; }
+      refresh();
+    }
+  };
+})();

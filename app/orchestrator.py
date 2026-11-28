@@ -24,8 +24,10 @@ from types import SimpleNamespace
 
 ROOT = "root"
 ROOT_NAME = "orchestrator"
+USER = "user"            # R4: the user, writing to an agent directly from its agent view
+USER_TAG = "[Message from the user directly, not from the orchestrator]"
 ACTIVE = ("waiting_approval", "running", "idle")
-MAX_LOG = 60
+MAX_LOG = 400
 RESULT_CHARS = 4000
 
 
@@ -39,6 +41,14 @@ def _err(text: str) -> dict:
 
 def _truthy(v) -> bool:
     return v is True or str(v).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _detail(name: str, inp: dict) -> str:
+    try:
+        from engine import _tool_detail
+        return _tool_detail(name, inp or {})
+    except Exception:
+        return ""
 
 
 def _label(name: str, inp: dict) -> str:
@@ -99,6 +109,7 @@ class Agent:
         self.last_text = ""
         self.messages: list[dict] = []
         self.created = time.time()
+        self.ended = None
         self.client = None
         self.reader = None
         self.session_id = None
@@ -115,7 +126,11 @@ class Agent:
         return {"id": self.id, "name": self.name, "parent": self.parent, "depth": self.depth,
                 "agent_type": self.agent_type, "notify": self.notify, "status": self.status, "activity": self.activity, "task": self.task, "why": self.why,
                 "result": self.result, "messages": self.messages[-20:], "created": self.created,
-                "cost": round(self.cost, 4)}
+                "ended": self.ended, "cost": round(self.cost, 4)}
+
+    def detail(self, name_of) -> dict:
+        """R4: everything the agent view shows (the full transcript)."""
+        return {**self.public(), "messages": list(self.messages), "parent_name": name_of(self.parent)}
 
 
 class AgentHub:
@@ -152,6 +167,27 @@ class AgentHub:
         m = re.search(r"helper (a\d+) ", text)
         return {"ok": True, "id": m.group(1) if m else None, "message": text}
 
+    def detail(self, agent_id: str) -> dict | None:
+        a = self.agents.get(agent_id)
+        return a.detail(self._name_of) if a else None
+
+    def message_from_user(self, agent_id: str, text: str) -> dict:
+        """R4: the user writes (or speaks, while the agent view is open) directly to an agent. Works for
+        finished agents too: their session is resumed. Nothing goes into the main chat."""
+        text = (text or "").strip()
+        a = self.agents.get(agent_id)
+        if not a:
+            return {"ok": False, "error": "No such agent."}
+        if not text:
+            return {"ok": False, "error": "Empty message."}
+        fut = asyncio.run_coroutine_threadsafe(self._deliver(a, f"{USER_TAG} {text}", USER, shown=text),
+                                               self.engine.loop)
+        try:
+            err = fut.result(timeout=60)
+        except Exception as e:
+            err = str(e)
+        return {"ok": not err, **({"error": err} if err else {})}
+
     def stop_from_ui(self, agent_id: str) -> bool:
         if agent_id not in self.agents:
             return False
@@ -176,6 +212,8 @@ class AgentHub:
             traceback.print_exc()
 
     def _name_of(self, aid) -> str:
+        if aid == USER:
+            return "the user"
         return ROOT_NAME if aid in (ROOT, None) else (self.agents[aid].name if aid in self.agents else aid)
 
     def _depth_of(self, aid) -> int:
@@ -339,6 +377,8 @@ class AgentHub:
             return _err(f"{why_not} No helper was started. Carry on without it or ask the user.")
         a.status, a.activity = "running", "Starting…"
         a.turn_from = caller
+        if caller in self.agents:      # R4: shows in the parent's agent view, click to open the child
+            self.agents[caller].log("spawn", f"Started helper '{a.name}'", child=a.id)
         self._emit()
         asyncio.get_running_loop().create_task(self._start(a))
         if caller == ROOT and not notify:
@@ -461,17 +501,22 @@ class AgentHub:
             traceback.print_exc()
             await self._fail(a, f"could not start: {e}")
 
-    async def _deliver(self, a: Agent, text: str, sender: str) -> str | None:
-        """Send a new user message into a helper's session. Returns an error string or None."""
-        if a.status in ("stopped", "error"):
+    async def _deliver(self, a: Agent, text: str, sender: str, shown: str | None = None) -> str | None:
+        """Send a new user message into a helper's session. Returns an error string or None.
+        The user (R4) may also reach stopped/failed agents, as long as there's a session to resume."""
+        if a.status in ("stopped", "error") and not (sender == USER and a.session_id):
             return f"{a.name} is {a.status}."
         if a.status == "waiting_approval":
             return f"{a.name} hasn't started yet (waiting for approval)."
         try:
             async with a.lock:
                 client = await self._connect(a)
-                a.status, a.turn_from = "running", sender
-                a.log("in", text, **{"from": self._name_of(sender)})
+                a.status, a.turn_from, a.ended = "running", sender, None
+                if sender == USER:
+                    a.log("user", shown or text)
+                    a.activity = "Reading your message…"
+                else:
+                    a.log("in", text, **{"from": self._name_of(sender)})
                 self._emit()
                 await client.query(text)
         except Exception as e:
@@ -505,7 +550,14 @@ class AgentHub:
             if msg.is_error and msg.subtype != "success":
                 await self._fail(a, f"stopped: {msg.subtype} {msg.result or ''}".strip())
                 return
-            a.result = (msg.result or a.last_text or "").strip() or "(no output)"
+            out = (msg.result or a.last_text or "").strip() or "(no output)"
+            if a.turn_from == USER and a.reported:
+                a.log("user_reply", out)       # R4: a reply to the user's direct message
+                a.status, a.activity, a.ended = "done", "Replied to you", time.time()
+                self._emit()
+                asyncio.get_running_loop().create_task(self._close_if_done(a))
+                return
+            a.result = out
             await self._turn_done(a)
             return
         if not isinstance(msg, AssistantMessage):
@@ -516,7 +568,7 @@ class AgentHub:
                 label = _label(block.name, block.input)
                 a.activity = ("Subagent: " if sub else "") + label
                 if not sub:
-                    a.log("tool", label)
+                    a.log("tool", label, detail=_detail(block.name, block.input))
             elif isinstance(block, TextBlock) and block.text.strip() and not sub:
                 a.last_text = block.text.strip()
                 a.activity = a.last_text.splitlines()[0][:160]
@@ -532,6 +584,7 @@ class AgentHub:
             return
         a.status = "done"
         a.activity = "Finished"
+        a.ended = time.time()
         a.log("result", a.result)
         if not a.reported or a.turn_from == a.parent:
             a.reported = True
@@ -575,7 +628,7 @@ class AgentHub:
     async def _fail(self, a: Agent, why: str):
         if a.status in ("stopped", "error"):
             return
-        a.status, a.activity = "error", why[:160]
+        a.status, a.activity, a.ended = "error", why[:160], time.time()
         a.result = a.result or f"Failed: {why}"
         a.log("error", why)
         self._emit()
@@ -589,7 +642,7 @@ class AgentHub:
         for c in self._children(aid):
             await self._stop(c.id, by)
         was_active = a.status in ACTIVE
-        a.status, a.activity = "stopped", f"Stopped by {by}"
+        a.status, a.activity, a.ended = "stopped", f"Stopped by {by}", time.time()
         a.log("stopped", f"Stopped by {by}")
         self._emit()
         if a.client:
