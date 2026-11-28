@@ -22,6 +22,7 @@ WIZARD = "--wizard" in sys.argv
 data = Path(tempfile.mkdtemp(prefix="voice-agent-ui-test-"))
 os.environ["VOICE_AGENT_DATA_DIR"] = str(data)
 os.environ["VOICE_AGENT_TEST_MUTE"] = "1"
+os.environ["VOICE_AGENT_CLAUDE_PROJECTS"] = str(data / "claude-projects")   # R7 never touches ~/.claude
 if WIZARD:
     # no truthy setup_completed -> the wizard opens; cwd is a temp folder (never the live workspace)
     start_ws = Path(tempfile.mkdtemp(prefix="voice-agent-ui-test-ws0-"))
@@ -156,9 +157,12 @@ def main():
         print("AGENT VIEW:", opened, av, "direct_agent while open:", direct_open, "after:", engine.direct_agent, flush=True)
         engine.hub.agents.pop("z1", None)
         time.sleep(1)
+        wsc = workspace_change_checks(win, engine)
+        print("WORKSPACE CHANGE:", json.dumps(wsc), flush=True)
         lib = library_checks(win)
         print("LIBRARY:", json.dumps(lib), flush=True)
         result["fail"] = [k for k, v in lib.items() if v is not True]
+        result["fail"] += [f"ws_change.{k}" for k, v in wsc.items() if v is not True]
         try:   # R1, R3 and R4 checks count too
             ui = json.loads(result["r"])
             if ui.get("hidden") is not True:
@@ -198,6 +202,31 @@ def main():
         os._exit(1)
     print("UI SMOKE OK", flush=True)
     os._exit(0)
+
+
+def workspace_change_checks(win, engine):
+    """R7: the change-folder dialog offers copy / move / fresh / cancel with the restart warning, and
+    picking Copy carries the setup and switches the orchestrator to the new folder."""
+    js = win.evaluate_js
+    out = {}
+    new = data / "workspace-2"
+    js(f"changeWorkspaceTo({json.dumps(str(new))})")
+    time.sleep(1)
+    out["dialog_open"] = js('document.getElementById("ws-change").open')
+    out["four_choices"] = js('[...document.querySelectorAll("#wsc-btns button")].map(b => b.dataset.mode).join(",")') == "copy,move,fresh,cancel"
+    out["restart_warning"] = "restarts in the new folder" in js('document.querySelector("#ws-change .wsc-warn").textContent')
+    js('document.querySelector("#wsc-btns [data-mode=cancel]").click()')
+    time.sleep(0.5)
+    out["cancel_keeps_folder"] = engine.settings["cwd"] == str(ws) and not new.exists()
+    js(f"changeWorkspaceTo({json.dumps(str(new))})")
+    time.sleep(1)
+    js('document.querySelector("#wsc-btns [data-mode=copy]").click()')
+    time.sleep(1.5)
+    out["copied"] = (new / "CLAUDE.md").is_file() and (new / ".claude/agents/coder.md").is_file() and (ws / "CLAUDE.md").is_file()
+    out["switched"] = engine.settings["cwd"] == str(new) and js("S.settings.cwd") == str(new)
+    engine.update_settings({"cwd": str(ws)})        # back, for the checks that follow
+    time.sleep(1)
+    return out
 
 
 def library_checks(win):

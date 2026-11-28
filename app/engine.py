@@ -28,6 +28,7 @@ from app_tools import build_app_server
 from orchestrator import AgentHub
 from workspace import DEFAULT_WORKSPACE, LEGACY_WORKSPACE
 import setup_wizard
+import workspace
 from voice import AppVoice
 
 DATA_DIR = Path(os.environ.get("VOICE_AGENT_DATA_DIR") or Path.home() / "Library" / "Application Support" / "Voice Agent Dev")
@@ -289,6 +290,49 @@ class Engine:
             # rebuild with the new settings, same conversation (if busy, the next turn does it)
             self._call(self._ensure_client())
         return self.settings
+
+    # ------------------------------------------------------------ R7: changing the workspace folder
+
+    def workspace_choice(self, path) -> dict:
+        """What changing the workspace to `path` involves: does the new folder lack CLAUDE.md or
+        .claude/ (then the user picks copy / move / fresh / cancel), and is there a setup to carry?"""
+        new = Path(str(path or "")).expanduser()
+        old = Path(self.settings.get("cwd") or Path.home()).expanduser()
+        try:
+            same = new.resolve() == old.resolve()
+        except OSError:
+            same = False
+        return {"path": str(new), "from": str(old), "same": same, "exists": new.exists(),
+                "needs_choice": not same and workspace.needs_setup(new),
+                "old_has_setup": workspace.has_setup(old), "busy": self.busy,
+                "agents": sum(a.status in ("waiting_approval", "running", "idle") for a in self.hub.agents.values())}
+
+    def change_workspace(self, path, mode: str | None = None) -> dict:
+        """Switch the orchestrator to another folder. If the folder has no CLAUDE.md or .claude/ and no
+        mode is given, returns needs_choice (the caller asks the user). Modes: copy / move / fresh /
+        cancel. The orchestrator session restarts in the new folder (a new chat; helpers stop)."""
+        if not str(path or "").strip() or not Path(str(path)).expanduser().is_absolute():
+            return {"ok": False, "error": "Use a full folder path."}
+        info = self.workspace_choice(path)
+        if info["same"]:
+            return {"ok": True, "unchanged": True, **info}
+        if mode == "cancel":
+            return {"ok": False, "cancelled": True, **info}
+        res = {}
+        if info["needs_choice"]:
+            if mode not in workspace.CHOICES:
+                return {"ok": False, **info}
+            if mode in ("copy", "move") and not info["old_has_setup"]:
+                mode = "fresh"           # nothing to carry over: start from the template instead
+            try:
+                res = workspace.change_workspace(info["from"], info["path"], mode)
+            except Exception as e:
+                return {"ok": False, "error": str(e), **info}
+        elif not Path(info["path"]).is_dir():
+            return {"ok": False, "error": "That folder doesn't exist.", **info}
+        self.update_settings({"cwd": info["path"]})     # a new chat in the new folder
+        self.emit({"type": "settings", "settings": self.settings})
+        return {"ok": True, **info, **res, "needs_choice": False, "settings": self.settings}
 
     def list_chats(self) -> list[dict]:
         out = []

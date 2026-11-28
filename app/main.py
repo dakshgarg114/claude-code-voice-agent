@@ -178,13 +178,19 @@ class Api:
         return self._phone.info() if self._phone else {}
 
     def choose_folder(self):
+        """Pick a folder (R7: nothing changes yet; the UI then asks workspace_choice/change_workspace)."""
         start = self._engine.settings.get("cwd") or str(Path.home())
         picked = self._window.create_file_dialog(webview.FileDialog.FOLDER, directory=start)
         if not picked:
             return None
-        folder = picked[0] if isinstance(picked, (list, tuple)) else picked
-        self._engine.update_settings({"cwd": folder})
-        return folder
+        return picked[0] if isinstance(picked, (list, tuple)) else picked
+
+    # R7: changing the workspace folder (copy / move / fresh / cancel)
+    def workspace_choice(self, path):
+        return self._engine.workspace_choice(path)
+
+    def change_workspace(self, path, mode=None):
+        return self._engine.change_workspace(path, mode)
 
     # R6: first-run setup wizard (app/setup_wizard.py, ui/wizard.js). Mac only: these are NOT in
     # web_server.ALLOWED, so the phone can't call them.
@@ -204,8 +210,8 @@ class Api:
             return None
         return picked[0] if isinstance(picked, (list, tuple)) else picked
 
-    def wizard_init_workspace(self, path):
-        return self._wiz().init_workspace(path)
+    def wizard_init_workspace(self, path, mode=None):
+        return self._wiz().init_workspace(path, mode)
 
     def wizard_download(self, model_id):
         return self._wiz().download(model_id)

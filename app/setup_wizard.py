@@ -364,15 +364,29 @@ class SetupWizard:
             "recommended": dict(RECOMMENDED),
         }
 
-    def init_workspace(self, path) -> dict:
+    def init_workspace(self, path, mode: str | None = None) -> dict:
         path = str(path or "").strip()
         if not path:
             return {"error": "Choose a folder first."}
         p = Path(path).expanduser()
         if not p.is_absolute():
             return {"error": "Use a full path, like ~/Desktop/Orchestrator."}
+        old = self.engine.settings.get("cwd")
+        # R7: moving away from a folder that has a setup, to one without: ask copy / move / fresh
+        offer = bool(old) and Path(old).expanduser().resolve() != p.resolve() and \
+            workspace.has_setup(old) and workspace.needs_setup(p)
+        if offer and mode is None:
+            return {"needs_choice": True, "path": str(p), "from": old, "old_has_setup": True}
+        if mode == "cancel":
+            return {"cancelled": True}
         try:
-            res = workspace.init_workspace(p)
+            if offer and mode in ("copy", "move"):
+                created_folder = not p.exists()
+                r = workspace.change_workspace(old, p, mode)
+                res = {"path": r["path"], "created_folder": created_folder, "created": r["created"],
+                       "kept": r["kept"], "moved": r["moved"], "git": False}
+            else:
+                res = workspace.init_workspace(p)
         except Exception as e:
             return {"error": f"Couldn't set up that folder: {e}"}
         if self.engine.settings.get("cwd") != res["path"]:

@@ -105,6 +105,107 @@ def ensure_workspace(path: Path = DEFAULT_WORKSPACE, template: Path = TEMPLATE_D
     return True
 
 
+# ---------------------------------------------------------------- R7: changing the workspace folder
+
+import os  # noqa: E402
+import re  # noqa: E402
+
+SETUP_ITEMS = ("CLAUDE.md", ".claude/agents", ".claude/skills")   # what copy/move carry across
+CHOICES = ("copy", "move", "fresh")
+
+
+def projects_root() -> Path:
+    """Claude Code keeps per-folder project data (sessions, memory) in ~/.claude/projects/<slug>/.
+    VOICE_AGENT_CLAUDE_PROJECTS overrides it (tests use a temp folder)."""
+    return Path(os.environ.get("VOICE_AGENT_CLAUDE_PROJECTS") or Path.home() / ".claude" / "projects")
+
+
+def project_slug(path) -> str:
+    """Claude Code's project folder name for a working directory: every non-alphanumeric -> '-'."""
+    return re.sub(r"[^A-Za-z0-9]", "-", str(Path(path).expanduser().resolve()))
+
+
+def memory_dir(path) -> Path:
+    return projects_root() / project_slug(path) / "memory"
+
+
+def needs_setup(path) -> bool:
+    """True if the folder has no CLAUDE.md or no .claude/ (a missing folder counts too)."""
+    p = Path(path).expanduser()
+    return not (p / "CLAUDE.md").is_file() or not (p / ".claude").is_dir()
+
+
+def has_setup(path) -> bool:
+    """True if the folder has a CLAUDE.md or .claude/agents or .claude/skills worth carrying over."""
+    p = Path(path).expanduser()
+    return any((p / item).exists() for item in SETUP_ITEMS)
+
+
+def _copy_missing(src: Path, dst: Path, rel: str, created: list, kept: list):
+    """Copy src -> dst file by file, never overwriting (recorded relative to the workspace)."""
+    if src.is_dir():
+        for f in sorted(src.rglob("*")):
+            if f.is_file() and not (set(f.relative_to(src).parts) & _IGNORE):
+                _copy_missing(f, dst / f.relative_to(src), f"{rel}/{f.relative_to(src)}", created, kept)
+        return
+    if dst.exists():
+        kept.append(rel)
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+    created.append(rel)
+
+
+def change_workspace(old, new, mode: str, template: Path = TEMPLATE_DIR) -> dict:
+    """Prepare `new` as the workspace, carrying the setup over from `old`.
+
+    mode "copy": copy CLAUDE.md, .claude/agents, .claude/skills and the Claude Code project memory
+                 (~/.claude/projects/<slug>/memory) into the new folder, never overwriting anything.
+    mode "move": the same, then remove what was carried from the old folder. Items the new folder
+                 already had are left in BOTH places (nothing is ever lost).
+    mode "fresh": fill the new folder from the template (init_workspace), old folder untouched.
+    Returns {"path", "mode", "created": [...], "kept": [...], "moved": [...], "memory": bool}.
+    """
+    if mode not in CHOICES:
+        raise ValueError(f"mode must be one of {CHOICES}")
+    old, new = Path(old).expanduser(), Path(new).expanduser()
+    if new.exists() and not new.is_dir():
+        raise NotADirectoryError(f"not a folder: {new}")
+    if mode == "fresh":
+        res = init_workspace(new, template)
+        return {"path": str(new), "mode": mode, "created": res["created"], "kept": res["kept"],
+                "moved": [], "memory": False}
+    if old.resolve() == new.resolve():
+        raise ValueError("That's already the workspace folder.")
+    created_folder = not new.exists()
+    new.mkdir(parents=True, exist_ok=True)
+    created, kept, moved = [], [], []
+    pairs = [(old / item, new / item, item) for item in SETUP_ITEMS]
+    mem_src, mem_dst = memory_dir(old), memory_dir(new)
+    pairs.append((mem_src, mem_dst, "memory"))
+    for src, dst, rel in pairs:
+        if not src.exists():
+            continue
+        before = len(kept)
+        if mode == "move" and not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(dst))
+            moved.append(rel)
+            continue
+        _copy_missing(src, dst, rel, created, kept)
+        if mode == "move" and len(kept) == before:
+            # everything was copied: remove the old copy (files only from what we carried)
+            if src.is_dir():
+                shutil.rmtree(src)
+            else:
+                src.unlink()
+            moved.append(rel)
+    if created_folder:
+        _git_init(new)
+    return {"path": str(new), "mode": mode, "created": created, "kept": kept, "moved": moved,
+            "memory": mem_src.is_dir() or mem_dst.is_dir()}
+
+
 if __name__ == "__main__":
     target = Path(sys.argv[1]).expanduser() if len(sys.argv) > 1 else DEFAULT_WORKSPACE
     created = ensure_workspace(target)

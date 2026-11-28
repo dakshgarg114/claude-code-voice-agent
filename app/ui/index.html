@@ -403,7 +403,7 @@ input[type=range] { accent-color: var(--accent); width: 130px; }
   </div>
   <div class="dlg-body">
     <div class="field">
-      <div class="label"><b>Project folder</b><span class="folder-path" id="set-folder"></span></div>
+      <div class="label"><b>Workspace folder</b><span class="folder-path" id="set-folder"></span></div>
       <button class="btn" id="set-folder-btn">Choose…</button>
     </div>
     <div class="field">
@@ -470,6 +470,28 @@ input[type=range] { accent-color: var(--accent); width: 130px; }
       <button class="btn" id="set-wizard-btn">Run setup again</button>
     </div>
   </div>
+</dialog>
+
+<!-- R7: changing the workspace folder -->
+<dialog id="ws-change">
+  <style>
+    #ws-change { border: 1px solid var(--border); border-radius: 16px; padding: 20px 22px; max-width: 470px; background: var(--surface); color: var(--text-2); box-shadow: 0 20px 60px rgba(0,0,0,.18); }
+    #ws-change::backdrop { background: rgba(0,0,0,.25); }
+    #ws-change h3 { margin: 0 0 8px; font-size: 16px; }
+    #ws-change p { margin: 0 0 10px; font-size: 13px; line-height: 1.45; }
+    #ws-change .wsc-path { font: 12px ui-monospace, Menlo, monospace; word-break: break-all; color: var(--text-3); }
+    #ws-change .wsc-warn { background: var(--accent-soft); border-radius: 10px; padding: 8px 10px; font-size: 12.5px; }
+    #ws-change .wsc-btns { display: flex; flex-direction: column; gap: 7px; margin-top: 12px; }
+    #ws-change .wsc-btns button { text-align: left; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg, transparent); color: var(--text-2); cursor: pointer; font-size: 13px; }
+    #ws-change .wsc-btns button small { display: block; color: var(--text-3); font-size: 11.5px; margin-top: 2px; }
+    #ws-change .wsc-btns button:hover { border-color: var(--text-3); }
+    #ws-change .wsc-btns button[data-mode=cancel] { text-align: center; }
+  </style>
+  <h3 id="wsc-title">Change the workspace folder</h3>
+  <p id="wsc-text"></p>
+  <p class="wsc-path" id="wsc-path"></p>
+  <p class="wsc-warn">⚠ The orchestrator session restarts in the new folder: a new chat starts there and running helper agents are stopped. Your current chats stay in the sidebar.</p>
+  <div class="wsc-btns" id="wsc-btns"></div>
 </dialog>
 
 <script src="agents.js"></script>
@@ -964,9 +986,44 @@ $("chat-title").ondblclick = async () => {
 };
 $("chat-title").title = "Double-click to rename";
 $("toggle-sidebar").onclick = () => app.classList.toggle("collapsed");
+// R7: ask how to change the workspace. info = workspace_choice() result. Resolves to a mode
+// ("copy" / "move" / "fresh" / "switch") or null (cancelled).
+function askWorkspaceChange(info) {
+  const d = $("ws-change");
+  return new Promise((resolve) => {
+    const opts = info.needs_choice
+      ? [["copy", "Copy the current setup", "CLAUDE.md, agents, skills and Claude's memory are copied; the old folder keeps its copy."],
+         ["move", "Move it", "The same things move to the new folder (anything it already has stays in both)."],
+         ["fresh", "Start fresh from the template", "A new CLAUDE.md, agents and skills from the app's template."]]
+          .filter(([m]) => info.old_has_setup || m === "fresh")
+      : [["switch", "Switch to this folder", "It already has a CLAUDE.md and .claude/ folder, which will be used as they are."]];
+    $("wsc-text").textContent = info.needs_choice
+      ? "This folder has no orchestrator setup yet (CLAUDE.md, .claude/). What should happen?"
+      : "Use this folder as the workspace?";
+    $("wsc-path").textContent = (info.from ? info.from + "  →  " : "") + info.path;
+    $("wsc-btns").innerHTML = opts.map(([m, t, sub]) => `<button data-mode="${m}">${esc(t)}<small>${esc(sub)}</small></button>`).join("") +
+      `<button data-mode="cancel">Cancel</button>`;
+    const done = (mode) => { d.close(); resolve(mode === "cancel" ? null : mode); };
+    $("wsc-btns").onclick = (e) => { const b = e.target.closest("button"); if (b) done(b.dataset.mode); };
+    d.oncancel = (e) => { e.preventDefault(); done("cancel"); };
+    d.showModal();
+  });
+}
+window.askWorkspaceChange = askWorkspaceChange;
+
+async function changeWorkspaceTo(path) {
+  const info = await api.workspace_choice(path);
+  if (!info || info.same) return;
+  const mode = await askWorkspaceChange(info);
+  if (!mode) return;
+  const r = await api.change_workspace(path, mode === "switch" ? null : mode);
+  if (r && r.ok && r.settings) { S.settings = r.settings; renderFolder(); fillSettings(); }
+  else if (r && r.error) renderMessage({ role: "assistant", kind: "error", text: "Couldn't change the workspace: " + r.error });
+}
+
 async function chooseFolder() {
   const f = await api.choose_folder();
-  if (f) { S.settings.cwd = f; renderFolder(); fillSettings(); }
+  if (f) await changeWorkspaceTo(f);
 }
 $("folder-btn").onclick = chooseFolder;
 $("folder-chip").onclick = chooseFolder;

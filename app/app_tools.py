@@ -300,6 +300,49 @@ def build_app_server(engine):
         engine.defer(lambda: engine.replay(idx))
         return _ok("Replaying it after this reply. Don't speak again in this reply.")
 
+    # ---------------------------------------------------------------- R7: workspace folder
+    WS_OPTIONS = [("Copy the current setup", "copy"), ("Move it", "move"),
+                  ("Start fresh from the template", "fresh"), ("Cancel", "cancel")]
+
+    @add
+    @tool("change_workspace_folder", "Change the workspace folder the orchestrator (you) runs in. `path` "
+          "is a full folder path (~ allowed). If the new folder has no CLAUDE.md or .claude/, the user "
+          "picks in a popup (by voice or click): copy the current setup, move it, start fresh from the "
+          "template, or cancel; pass `mode` (copy/move/fresh) only if the user already said which. Your "
+          "session restarts in the new folder after this reply (a new chat; helper agents stop), so say "
+          "that first.", {"type": "object", "properties": {
+              "path": {"type": "string"}, "mode": {"type": "string", "enum": ["copy", "move", "fresh"]}},
+              "required": ["path"]})
+    async def change_workspace_folder(args):
+        import os
+        path = os.path.expanduser((args.get("path") or "").strip())
+        if not os.path.isabs(path):
+            return _err("Give a full folder path, like ~/Desktop/Orchestrator.")
+        info = engine.workspace_choice(path)
+        if info["same"]:
+            return _ok("That's already the workspace folder.")
+        mode = args.get("mode")
+        warn = "The orchestrator session restarts in the new folder (a new chat starts there)."
+        if info["needs_choice"] and mode not in ("copy", "move", "fresh"):
+            labels = [l for l, m in WS_OPTIONS if info["old_has_setup"] or m in ("fresh", "cancel")]
+            q = (f"{path} has no orchestrator setup yet (CLAUDE.md, .claude/). What should I do? {warn}")
+            ans = await engine._open_prompt({"kind": "question", "questions": [{
+                "question": q, "header": "Workspace", "multiSelect": False,
+                "options": [{"label": l, "description": ""} for l in labels]}]})
+            label = (ans or {}).get(q) if isinstance(ans, dict) else None
+            mode = dict(WS_OPTIONS).get(label)
+            if mode in (None, "cancel"):
+                return _ok("The user cancelled; the workspace folder is unchanged.")
+        elif not info["needs_choice"]:
+            ok = await engine._open_prompt({"kind": "permission", "tool": "change_workspace",
+                                            "label": "Change the workspace folder",
+                                            "detail": f"Switch the orchestrator to {path}? {warn}"})
+            if ok is not True:
+                return _ok("The user didn't confirm; the workspace folder is unchanged.")
+        engine.defer(lambda: engine.change_workspace(path, mode))
+        return _ok(f"Switching the workspace to {path} ({mode or 'existing setup'}) when this reply "
+                   f"finishes. {warn}")
+
     for extra in getattr(engine, "extra_app_tools", lambda: [])():
         tools.append(extra)
 

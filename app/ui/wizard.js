@@ -202,7 +202,13 @@
       busy = true; render();
       let res;
       try { res = await api.wizard_init_workspace(path); } catch (e) { res = { error: String(e) }; }
+      if (res && res.needs_choice && window.askWorkspaceChange) {   // R7: copy / move / fresh / cancel
+        const mode = await window.askWorkspaceChange(res);
+        if (!mode) { busy = false; wsMsg = "Cancelled: the workspace folder is unchanged."; wsErr = false; render(); return; }
+        try { res = await api.wizard_init_workspace(path, mode); } catch (e) { res = { error: String(e) }; }
+      }
       busy = false;
+      if (res.cancelled) { wsMsg = "Cancelled."; render(); return; }
       if (res.error) { wsMsg = res.error; wsErr = true; render(); return; }
       wsErr = false;
       wsMsg = (res.created_folder ? "Created the folder. " : "") +
