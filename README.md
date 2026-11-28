@@ -114,18 +114,26 @@ out of git (see `.gitignore`).
 
 ## Settings
 
-<!-- The lead fills in the details for each setting. -->
-
 - **Full access**: Claude, and every helper agent it starts, may use any tool without asking. When off, the read-only tools are always allowed, the per-tool toggles (Edit files, Create files, Run commands) allow more, and anything else opens a permission popup.
 - **Permission popups** (always on): a card above the input box for tool permissions, helper-agent approvals and Claude's multiple-choice questions. Answer by clicking, or by voice: "yes", "no", "go ahead", "option two", "the second one", or the option's name. Unanswered cards count as "no" after 5 minutes.
 - **Barge-in** (off by default): talking over Claude stops its speech at once and interrupts the turn. The mic hears Claude's own voice too, so only a confident voice clearly louder than the echo counts (best with headphones). Off = half duplex: the mic is ignored while Claude speaks.
 - **Smart end of turn** (off by default): at each pause, what you said so far is transcribed; if it ends in a filler or conjunction ("and", "um", "so", "because", "can you"...), the app waits about 3 s instead of the "Pause to send" time.
 - **Keep my recordings**: every utterance is saved as FLAC in `~/Library/Application Support/Voice Agent Dev/recordings/<chat>/`, with a play button on your message. Don't record / forever (default) / 1, 7, 30 or 90 days.
 - **Custom vocabulary**: `vocabulary.json` in the data folder maps mis-hearings to the right words ("cloud code" -> "Claude Code", "tail scale" -> "Tailscale"...), applied to every transcript (whole words, any case). Edit it from Settings, or just correct Claude out loud: it adds entries itself.
-- **Project / workspace folder**: where the orchestrator runs (default `~/Desktop/Orchestrator`, created by the setup wizard or `setup.sh` from `workspace-template/`). The sidebar's Files tab edits its CLAUDE.md, `.claude/agents/` and `.claude/skills/`.
+- **Workspace folder**: where the orchestrator runs (default `~/Desktop/Orchestrator`, created by the setup wizard or `setup.sh` from `workspace-template/`). Change it in Settings, with the sidebar's folder button, in the wizard or by voice ("change the workspace to ..."). If the new folder has no `CLAUDE.md` or `.claude/`, you pick: **Copy the current setup**, **Move it**, **Start fresh from the template** or **Cancel**. Copy and move carry `CLAUDE.md`, `.claude/agents`, `.claude/skills` and Claude Code's project memory (`~/.claude/projects/<path-slug>/memory/`), never overwriting anything. The orchestrator session restarts in the new folder (a new chat; helpers stop).
+- **Voice / Typing mode** (toggle in the top bar, or say "switch to typing mode"): voice mode is mic + short spoken replies; typing mode turns the mic and speech off and Claude writes full replies (markdown). Saved in the settings (`mode`).
+- **Source folder** (`source_dir`, settings file only): the app tells the orchestrator where its own source code is (this repo, detected at runtime) along with its data dir, log, settings and models ("About this app" in its system prompt). Set this only if the detection is wrong.
 - **Live transcription** (on): your words appear while you speak.
 - **Phone access** (off) and **Allow LAN / Tailscale** (off): serve the app to a phone browser; the settings show the link with its token (`phone_enabled`, `phone_lan`, `phone_port` 8765, `phone_token`). See Phone / Tailscale below.
-- **Voice control**: you can ask Claude to rename, switch, start or delete chats, change these settings, turn the mic off, open sidebar panels or replay a message.
+- **Voice control**: you can ask Claude to rename, switch, start or delete chats, change these settings, turn the mic off, open sidebar panels, replay a message, switch voice/typing mode, change the workspace, or create, disable and delete agent types and skills.
+
+## Helper agents
+
+- The orchestrator hands long work to helper agents (`mcp__app__spawn_agent`); every new helper needs your OK (popup, by voice or click). Helpers can start their own helpers (max depth and count in the settings).
+- **Results are quiet by default.** When a helper finishes or fails, its result goes to the orchestrator in the background: nothing appears in the chat and nothing is spoken. Ask "status" or "what did the clock agent say" to hear it. Say "tell me when it's done" when you start a task and the orchestrator sets `notify_when_done`, so that result is spoken as soon as it arrives.
+- **Agents panel** (right sidebar): a live tree with connector lines and collapsible parents. Colours, each with a label: green pulsing = working, yellow = done or waiting for its helpers, red = failed, blue = needs your approval.
+- **Agent view**: click an agent for a full-window transcript: its task, live activity (tool calls on one line, click to expand), helpers it started, and the result. Type at the bottom (or just talk, while the view is open) to message that agent directly, even after it finished; the main chat isn't touched, but the orchestrator can see the exchange when asked. Esc closes it.
+- **Agents & Skills panel**: lists the workspace's agent types (`.claude/agents/`) and skills (`.claude/skills/`). New agent / New skill forms, view and edit, duplicate, disable/enable (moved to `disabled/`), delete (to the Trash), and **Start agent** to run a helper of that type with a task you type.
 
 ## Phone / Tailscale
 
@@ -189,7 +197,9 @@ Use `tailscale serve`, not `tailscale funnel`. Funnel exposes the server to the 
 
 ```
 voice_agent.py         CLI and core (STT, VAD, Agent SDK session)
-app/                   desktop app (pywebview): main.py, engine.py, ui/, workspace.py, app tools
+app/                   desktop app (pywebview): main.py, engine.py, orchestrator.py (helper agents),
+                       app_tools.py, app_info.py, library.py (agents & skills), setup_wizard.py,
+                       workspace.py, ui/ (index.html, agents.js, library.js, wizard.js)
 tts/                   kokoro-tts MCP server
 workspace-template/    template for the orchestrator workspace (CLAUDE.md, agents, skills)
 docs/                  design notes (e.g. docs/remote-control.md)

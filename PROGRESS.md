@@ -116,3 +116,33 @@ One line per item, so it can be read aloud. Status: todo / in progress / done / 
 - R7: Copy/Move are only offered when the current folder has a setup to carry (otherwise just Fresh/Cancel). Tests point `VOICE_AGENT_CLAUDE_PROJECTS` at a temp folder so ~/.claude/projects is never touched.
 - The build stopped once on the 5-hour usage limit (around 21:00 to 00:30); work resumed from the uncommitted state.
 - R5 and R6 were built in parallel by subagents in git worktrees under `build/` (git-ignored) and merged into main in plan order after R1 to R4.
+
+## Round 2 tests (all passing at the end)
+| Test | What it covers |
+|---|---|
+| `tests/orchestrator_test.py` | R1 approve (result hidden and silent, then "what did the calc agent say?" answered out loud), notify (notify_when_done -> spoken), deny, limit; R4 direct (typed and spoken direct messages to a finished helper, main chat untouched); R5 start_type (Start agent on the researcher type) |
+| `tests/app_info_test.py` | R2 About-this-app block (paths, commands, models, source_dir override, helper block) + haiku names its source folder |
+| `tests/ui_smoke_test.py` | hidden webview: R1 hidden messages, R3 tree (nesting, labels, pulse, collapse count), R4 agent view (header, task first, tool expand, spawn link, user bubble, result, Esc, mic routing), R5 Agents & Skills panel, R6 "Run setup again", R7 change-folder dialog (cancel, copy, switch), R8 mode toggle; exits non-zero on any failure |
+| `tests/ui_smoke_test.py --wizard` | R6 wizard driven step by step (stubbed downloads, mic status and voice test; no mic, no audio) |
+| `tests/library_test.py` | R5 library: list, create, no overwrite, duplicate, disable/enable, delete to a fake Trash, path escapes, app tools, phone can't write |
+| `tests/wizard_test.py` | R6 workspace init without overwriting, model status/download (stubbed), migration rule |
+| `tests/workspace_change_test.py [--live]` | R7 copy / move / fresh / cancel incl. Claude memory (temp projects root), engine and wizard paths; `--live`: by voice with the popup |
+| `tests/mode_test.py` | R8 typing/voice mode with the real engine (mic stubbed): no mic or speech in typing mode, spoken in voice mode, mode note, voice command |
+| Round 1 tests | `test_units`, `offline_test`, `listener_test`, `device_follow_test`, `engine_test`, `popup_test`, `replay_test`, `voice_input_test`, `app_control_test`, `phone_test` still pass |
+
+All silent (muted TTS, no mic, throwaway data dirs, temp workspaces); the live ones use claude-haiku-5-5 and cost a few cents. The running Voice Agent Dev app, its data and `~/claude-orchestrator` were never touched.
+
+## How to test round 2 (for you)
+1. Quit Voice Agent Dev, then in the repo run `./build_app.sh` and open `dist/Voice Agent Dev.app`. Your settings already point at a workspace, so the wizard won't appear; nothing in your settings or folders was changed.
+2. Say "start a helper agent to find the three biggest files in my Downloads folder" and approve it. When it finishes, nothing should show in the chat and nothing should be spoken. Then ask "what did the helper say?" and you should hear the answer.
+3. Say "start a helper to count the files on my Desktop, and tell me when it's done": this time you should hear the result as soon as it's ready.
+4. Open the right sidebar's **Agents** tab: you should see a tree with lines, coloured dots and labels (green pulsing = working, yellow = done, red = failed, blue = needs approval). Collapse a parent with the little arrow.
+5. Click an agent: a full-window view shows its task, its tool calls (click one to expand) and the result. Type "which one is the biggest?" at the bottom; it replies in that view only. With the mic on you can also just talk to it while the view is open. Esc closes it.
+6. Open **Agents & Skills**: browse agent types and skills, make a new skill with the form, disable it and enable it again, and use **Start agent** on "researcher" with a small task. Say "create a skill that summarises my unread notes" to try the voice tool.
+7. Ask "where is your source code, and where's your log file?": the orchestrator should know.
+8. Settings > **Run setup again** shows the wizard (close it with the X). To see a true first run, launch from source with a throwaway data dir: `VOICE_AGENT_DATA_DIR=/tmp/va-firstrun .venv/bin/python app/main.py`.
+9. Settings > Workspace folder > Choose… an empty folder: you get Copy / Move / Start fresh / Cancel and the restart warning. Choose Cancel unless you really want to switch (Copy is safe; it leaves your current folder as it is).
+10. Click **Typing** in the top bar: the mic button disappears, and replies come in full written form with no voice. Click **Voice** (or type "switch to voice mode") to go back.
+
+## Round 2 spoken summary
+All eight round 2 items are built, tested and committed: helper results now arrive quietly unless you ask to be told, the agents panel is a coloured tree with a full-screen chat for each agent, there's an Agents and Skills manager, a setup wizard, a safer way to change the workspace folder, and a voice or typing mode switch. To try it, quit the app, run build app, and open the new build.
