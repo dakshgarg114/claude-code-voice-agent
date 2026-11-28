@@ -11,7 +11,10 @@ description: Turn a spoken request into a well-scoped task for a helper agent an
    general helper if none fits.
 3. Write the task for the helper: the goal, the folder to work in, constraints (don't push, don't
    delete), what to return, and when to stop.
-4. Call `mcp__app__spawn_agent` with that task and a one-line reason. The app asks the user to
-   approve. Tell the user aloud in one sentence what you're delegating and why.
-5. Carry on with the conversation. When the helper reports back, summarise the result aloud in a
-   sentence or two.
+4. Call `mcp__app__spawn_agent` with that task, a one-line reason and, if one fits, `agent_type`.
+   If the user asked to be told when it's done ("tell me when it's done", "let me know"), also set
+   `notify_when_done: true`. The app asks the user to approve. Tell the user aloud in one sentence
+   what you're delegating and why.
+5. Carry on with the conversation. The helper's result reaches you silently in the background: don't
+   announce it. Report it only when the user asks, or right away (out loud, a sentence or two) if you
+   set `notify_when_done`.

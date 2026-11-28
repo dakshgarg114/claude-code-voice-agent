@@ -97,13 +97,16 @@ One line per item, so it can be read aloud. Status: todo / in progress / done / 
 
 | Item | Status | What changed / how verified |
 |---|---|---|
-| R1. Background result routing + quiet orchestrator | in progress | |
+| R1. Background result routing + quiet orchestrator | done | Helper results, failures, stops and helper-to-orchestrator messages now go through `Engine.send_background()`: a silent background turn (the trigger and the reply are stored with `hidden: true` and never rendered; speak and AskUserQuestion are refused in that turn; the status pill doesn't show "thinking"). If the user talks first, pending updates ride along as hidden context on their message. `mcp__app__spawn_agent` has optional `notify_when_done` (only then the result is a turn answered out loud, trigger still hidden) and `agent_type`. Sub-agent failures go to their parent agent as before, then up silently. `get_agent_result` now includes the task and direct exchanges. Template CLAUDE.md, delegate-task and status-report skills updated. Verified: `tests/orchestrator_test.py` (approve: result hidden, nothing shown or spoken, then "what did the calc agent say?" answered 391 out loud; notify: spoke 391; deny; limit), UI smoke test (hidden messages don't render). |
 | R2. Orchestrator knows its own app | todo | |
 | R3. Agent tree with status colours | todo | |
 | R4. Full-screen agent chat view + direct messages | todo | |
 | R5. Agents & Skills panel (replaces Files) | in progress | |
 | R6. Desktop workspace + first-run setup wizard | in progress | |
 | R7. Changing the workspace folder | todo | |
+| R8. Voice mode / typing mode switch (added mid-build) | todo | |
 
 ## Round 2 decisions / notes
+- R1: silent delivery uses a real (hidden) orchestrator turn rather than only buffering, so the orchestrator can react to a helper's message (e.g. answer it with message_agent) without the user seeing or hearing anything. The background hint is scoped to that one turn so the next user turn is spoken normally.
+- The build stopped once on the 5-hour usage limit (around 21:00 to 00:30); work resumed from the uncommitted state.
 - R5 and R6 were built in parallel by subagents in git worktrees under `build/` (git-ignored) and merged into main in plan order after R1 to R4.

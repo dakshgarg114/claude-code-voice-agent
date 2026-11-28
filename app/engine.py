@@ -106,6 +106,9 @@ class Engine:
         self.first_speak = None
         self.turn_start_idx = 0
         self.interrupted = False
+        # R1: "user" (normal), "notify" (a helper result the user asked to hear about: answered out
+        # loud, trigger hidden) or "background" (helper results/messages: hidden and silent)
+        self.turn_mode = "user"
         self.after_turn: list = []          # actions deferred until the current reply finishes
         self.remote = {"enabled": False, "url": None, "error": None, "available": None}
         self._last_total_cost = 0.0
@@ -128,7 +131,7 @@ class Engine:
             "chat": self.chat,
             "models_ready": self.models_ready,
             "listening": self.listening,
-            "busy": self.busy,
+            "busy": self._shown_busy(),
             "prompts": [p["data"] for p in self.prompts.values()],
             "usage": self.chat.get("usage") or {},
             "remote": self.remote,
@@ -139,6 +142,16 @@ class Engine:
         text = (text or "").strip()
         if text:
             self.loop.call_soon_threadsafe(self.turns.put_nowait, (text, via, audio))
+
+    def send_background(self, text: str, notify: bool = False):
+        """R1: deliver a helper result / failure / message to the orchestrator without showing it in
+        the chat. notify=False: a silent background turn (nothing rendered, speech refused).
+        notify=True (the user asked to be told): the orchestrator answers out loud; the trigger
+        message itself stays hidden."""
+        self.send_text(text, via="agent" if notify else "background")
+
+    def _shown_busy(self) -> bool:
+        return self.busy and self.turn_mode != "background"
 
     def recording_data_url(self, rel: str) -> str | None:
         """A user's recorded utterance as a data: URL the page can play."""
@@ -418,7 +431,7 @@ class Engine:
     def _push_state(self, force=False):
         if self.speaking():
             state = "speaking"
-        elif self.busy:
+        elif self._shown_busy():
             state = "thinking"
         elif not self.models_ready:
             state = "loading"
@@ -439,7 +452,7 @@ class Engine:
                       "loading": "Loading…"}[state]
         self._state = state
         self.emit({"type": "status", "state": state, "detail": detail,
-                   "listening": self.listening, "busy": self.busy})
+                   "listening": self.listening, "busy": self._shown_busy()})
 
     # ------------------------------------------------------------ Claude
 
@@ -490,6 +503,11 @@ class Engine:
         popup the user answers by click or voice. AskUserQuestion always becomes a popup."""
         from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
+        if self.turn_mode == "background" and not getattr(ctx, "agent_id", None) and (
+                name.startswith("mcp__kokoro-tts__") or name == "AskUserQuestion"):
+            return PermissionResultDeny(message="This is a background update from a helper agent. Stay "
+                                        "silent: don't speak or ask the user anything now. Report it "
+                                        "only when the user asks.")
         if name == "AskUserQuestion":
             questions = tool_input.get("questions") or []
             answers = await self._open_prompt({"kind": "question", "questions": questions})
@@ -606,34 +624,50 @@ class Engine:
                                    "audio": audios})
                 if self._answer_prompt_by_voice(text):
                     continue
-            if via == "agent" and self.busy:        # items 9/11: agent reports wait, never interrupt
+            if via in BACKGROUND_VIAS and self.busy:   # agent reports wait, never interrupt
                 self.loop.create_task(self._requeue_when_idle(text, via, audio))
                 continue
-            while not self.turns.empty():          # merge anything said at the same moment
-                more, more_via, more_audio = self.turns.get_nowait()
-                text += " " + more
-                if via == "agent":
-                    via = more_via
-                if more_audio:
-                    audios.append(more_audio)
-            await self._run_turn(text, via, audios)
+            items = [(text, via, audio)]
+            while not self.turns.empty():          # merge anything that arrived at the same moment
+                items.append(self.turns.get_nowait())
+            user = [i for i in items if i[1] not in BACKGROUND_VIAS]
+            bg = [i for i in items if i[1] in BACKGROUND_VIAS]
+            audios = [a for i in user for a in ([i[2]] if i[2] else [])]
+            if user:
+                # the user is talking: background updates ride along as hidden context
+                context = "\n".join(i[0] for i in bg)
+                await self._run_turn(" ".join(i[0] for i in user), user[-1][1], audios, context=context)
+            else:
+                mode = "notify" if any(i[1] == "agent" for i in bg) else "background"
+                await self._run_turn("\n".join(i[0] for i in bg), "agent", [], mode=mode)
 
     async def _requeue_when_idle(self, text, via, audio):
         await self.turn_idle.wait()
         await asyncio.sleep(0.3)
         self.turns.put_nowait((text, via, audio))
 
-    async def _run_turn(self, text: str, via: str, audios: list | None = None):
+    async def _run_turn(self, text: str, via: str, audios: list | None = None, context: str = "",
+                        mode: str = "user"):
         """Send a user message. Doesn't wait for the reply: the reader handles everything that comes
         back, and the ResultMessage ends the turn. A message sent while Claude is still working
         interrupts the current turn first, then Claude continues with the new input (same session,
         so the earlier context is kept)."""
-        if not self.chat["messages"]:
+        hidden = mode != "user"
+        if not hidden and not any(m.get("role") == "user" and not m.get("hidden")
+                                  for m in self.chat["messages"]):
             self.chat["title"] = text[:60] + ("…" if len(text) > 60 else "")
-        self._add_message({"role": "user", "text": text, "via": via, "audio": audios or []})
+        if context:   # R1: background updates that arrived with this message (stored, never shown)
+            self._add_message({"role": "user", "text": context, "via": "agent", "hidden": True,
+                               "background": True})
+        self._add_message({"role": "user", "text": text, "via": via, "audio": audios or [],
+                           **({"hidden": True, "background": mode == "background"} if hidden else {})})
+        query = text
+        if context:
+            query = (f"[Background updates from helper agents since your last reply. Don't mention them "
+                     f"unless the user asks about them:\n{context}]\n\n{text}")
         try:
             client = await self._ensure_client()
-            for pid in list(self.prompts) if via != "agent" else []:   # a new message dismisses popups
+            for pid in list(self.prompts) if not hidden else []:   # a new message dismisses popups
                 self._resolve_prompt(pid, None)
             if self.busy:
                 Path(self.stop_file).touch()          # stop any speech from the old turn
@@ -642,15 +676,16 @@ class Engine:
                     await asyncio.wait_for(self.turn_idle.wait(), 5)
                 except asyncio.TimeoutError:
                     self._end_turn()
-            self._begin_turn()
-            await client.query(text)
+            self._begin_turn(mode)
+            await client.query(query)
         except Exception as e:
             traceback.print_exc()
             self._add_message({"role": "assistant", "kind": "error", "text": str(e)})
             await self._close_client()
             self._end_turn()
 
-    def _begin_turn(self):
+    def _begin_turn(self, mode: str = "user"):
+        self.turn_mode = mode
         self.turn_start_idx = len(self.chat["messages"])
         self.busy = True
         self.turn_idle.clear()
@@ -660,13 +695,14 @@ class Engine:
 
     def _end_turn(self):
         took = time.perf_counter() - self.turn_t0 if self.turn_t0 else 0
+        mode, self.turn_mode = self.turn_mode, "user"
         self.busy = False
         self.turn_idle.set()
         self._save_chat()
         if self.after_turn:
             fns, self.after_turn = self.after_turn, []
             self._call(self._run_deferred(fns))
-        self.emit({"type": "turn_done", "took": round(took, 1),
+        self.emit({"type": "turn_done", "took": round(took, 1), "mode": mode,
                    "spoke_after": round(self.first_speak, 1) if self.first_speak else None,
                    "chats": self.list_chats()})
         self._push_state(force=True)
@@ -912,6 +948,8 @@ class Engine:
 
     def _add_message(self, m: dict):
         m = {**m, "t": _now()}
+        if self.busy and self.turn_mode == "background" and m.get("role") == "assistant":
+            m["hidden"] = m["background"] = True     # R1: a silent background turn shows nothing
         if m.get("role") == "assistant" and m.get("kind") in ("text", "speech"):
             self._mark_repeats(m)
         self.chat["messages"].append(m)
@@ -952,6 +990,7 @@ class Engine:
         tmp.replace(path)
 
 
+BACKGROUND_VIAS = ("agent", "background")   # R1: turns that come from helper agents, not the user
 APP_TOOLS: set[str] = set()   # in-process app tools (filled in by later items)
 
 

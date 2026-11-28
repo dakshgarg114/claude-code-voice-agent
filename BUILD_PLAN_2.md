@@ -127,6 +127,20 @@ Repo: `/Users/daksh/Desktop/Research/claude-voice-agent`. Key files: `app/engine
   Claude Code project memory dir (`~/.claude/projects/<path-slug>/memory/`) across.
 - Warn clearly that the orchestrator session restarts in the new folder.
 
+### R8. Voice mode / typing mode switch (added by the user mid-build)
+- A clear toggle in the main window (and a voice command plus app tool, e.g. "switch to typing mode")
+  that switches between:
+  - **Voice mode** (today's behaviour): mic listening, spoken replies, with short written lines only
+    for things that can't be spoken.
+  - **Typing mode**: mic off, no speech (the speak tool isn't used or is muted), and the user types in
+    the input box. Claude answers with normal full written replies (markdown is fine), because the
+    voice-mode prompt rules don't apply. Tell the session about the mode switch, e.g. by injecting a
+    short system note when it changes, so it changes its reply style at once.
+- The mode persists in the settings. Switching back to voice mode turns the mic back on (if mic-on is
+  enabled) and restores the voice prompt rules.
+- Tests: the toggle renders, the mode is saved, and in typing mode the mic isn't started and no speak
+  calls play.
+
 ## Finish
 - Update the README (new default workspace, wizard, Agents & Skills panel, notification rule).
 - In PROGRESS.md Round 2: a test list, a "How to test (for you)" guide, and a 2-3 sentence spoken summary.

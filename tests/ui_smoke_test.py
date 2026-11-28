@@ -32,6 +32,10 @@ CHECK = r"""
                        window.__engine({type: "message", chat_id: S.chat.id, index: 1, message: {role: "assistant", kind: "speech", text: "Hi! How can I help?"}});
                        window.__engine({type: "message", chat_id: S.chat.id, index: 2, message: {role: "assistant", kind: "text", text: "dup", dup: true}});
                        return document.querySelectorAll(".bubble").length + "/" + document.querySelectorAll(".speech button.spk").length + "/" + document.querySelectorAll(".play-rec").length; });
+  t("hidden", () => { const n = document.querySelectorAll(".bubble").length;
+                      window.__engine({type: "message", chat_id: S.chat.id, index: 3, message: {role: "user", text: "[agent calc finished] 391", via: "agent", hidden: true, background: true}});
+                      window.__engine({type: "message", chat_id: S.chat.id, index: 4, message: {role: "assistant", kind: "text", text: "noted 391", hidden: true, background: true}});
+                      return document.querySelectorAll(".bubble").length === n && !document.getElementById("messages").textContent.includes("391"); });
   t("partial", () => { window.__engine({type: "partial", gen: 1, text: "live words"}); return document.getElementById("partial-bubble").textContent.includes("live words"); });
   t("prompt", () => { window.__engine({type: "prompt", prompt: {id: "p1", kind: "permission", tool: "Bash", detail: "ls -la"}});
                       window.__engine({type: "prompt", prompt: {id: "p2", kind: "question", questions: [{question: "Colour?", options: [{label: "Red"}, {label: "Blue"}]}]}});

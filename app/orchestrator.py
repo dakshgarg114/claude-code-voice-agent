@@ -11,8 +11,9 @@ Tools (same set for every agent, bound to the calling agent):
   helpers:              mcp__hub__spawn_agent ... (an in-process SDK MCP server "hub" per helper)
 
 When a helper finishes (a turn ends and it has no active children) its result goes to its parent
-automatically; for the root that is engine.send_text("[agent X finished] ...", via="agent"), which the
-engine queues until the orchestrator is idle, and the orchestrator tells the user.
+automatically. For the root (R1) that is engine.send_background(...): a silent background turn the
+orchestrator receives as context (nothing shown, nothing spoken), queued until it is idle. Only when
+the spawn asked for notify_when_done=true is it a turn the orchestrator answers out loud.
 """
 
 import asyncio
@@ -36,6 +37,10 @@ def _err(text: str) -> dict:
     return {"content": [{"type": "text", "text": text}], "is_error": True}
 
 
+def _truthy(v) -> bool:
+    return v is True or str(v).strip().lower() in ("1", "true", "yes", "on")
+
+
 def _label(name: str, inp: dict) -> str:
     if name.startswith(("mcp__hub__", "mcp__app__")):
         short = name.split("__", 2)[2]
@@ -51,10 +56,43 @@ def _label(name: str, inp: dict) -> str:
         return name
 
 
+def _parse_agent_file(text: str) -> tuple[dict, str]:
+    """(frontmatter dict, body) of a .claude/agents/<name>.md file (simple `key: value` lines)."""
+    meta, body = {}, text
+    if text.startswith("---"):
+        end = text.find("\n---", 3)
+        if end != -1:
+            for line in text[3:end].splitlines():
+                k, sep, v = line.partition(":")
+                if sep and k.strip():
+                    meta[k.strip().lower()] = v.strip().strip('"\'')
+            body = text[end + 4:].lstrip("\n")
+    return meta, body
+
+
+def load_agent_type(cwd, name: str) -> dict | None:
+    """An agent type from <cwd>/.claude/agents/ (or ~/.claude/agents/): name, description, tools, prompt."""
+    from pathlib import Path
+
+    slug = (name or "").strip()
+    if not slug or "/" in slug or slug.startswith("."):
+        return None
+    for base in (Path(cwd).expanduser() / ".claude" / "agents", Path.home() / ".claude" / "agents"):
+        f = base / f"{slug}.md"
+        if f.is_file():
+            meta, body = _parse_agent_file(f.read_text())
+            tools = [t.strip() for t in (meta.get("tools") or "").split(",") if t.strip()]
+            return {"name": meta.get("name") or slug, "description": meta.get("description", ""),
+                    "tools": tools, "prompt": body.strip(), "model": meta.get("model")}
+    return None
+
+
 class Agent:
-    def __init__(self, aid, name, parent, depth, task, why):
+    def __init__(self, aid, name, parent, depth, task, why, agent_type=None, notify=False):
         self.id, self.name, self.parent, self.depth = aid, name, parent, depth
         self.task, self.why = task, why
+        self.agent_type = agent_type      # R5: a .claude/agents/ type, or None for a general helper
+        self.notify = bool(notify)        # R1: the user asked to be told when it's done
         self.status = "waiting_approval"
         self.activity = "Waiting for your approval"
         self.result = None
@@ -75,7 +113,7 @@ class Agent:
 
     def public(self) -> dict:
         return {"id": self.id, "name": self.name, "parent": self.parent, "depth": self.depth,
-                "status": self.status, "activity": self.activity, "task": self.task, "why": self.why,
+                "agent_type": self.agent_type, "notify": self.notify, "status": self.status, "activity": self.activity, "task": self.task, "why": self.why,
                 "result": self.result, "messages": self.messages[-20:], "created": self.created,
                 "cost": round(self.cost, 4)}
 
@@ -93,6 +131,26 @@ class AgentHub:
 
     def root_tools(self):
         return self._make_tools(ROOT)
+
+    def spawn_from_ui(self, agent_type: str, task: str, name: str | None = None) -> dict:
+        """R5: the user pressed "Start agent" on an agent type. No approval popup (the user asked);
+        the result reaches the orchestrator silently, like any other helper."""
+        if not (task or "").strip():
+            return {"ok": False, "error": "Give the agent a task."}
+        if agent_type and not load_agent_type(self.engine.chat["cwd"], agent_type):
+            return {"ok": False, "error": f"No agent type {agent_type!r} in this workspace."}
+        fut = asyncio.run_coroutine_threadsafe(
+            self._spawn(ROOT, name or agent_type or "helper", task, "Started by the user",
+                        agent_type=agent_type or None, approved=True), self.engine.loop)
+        try:
+            r = fut.result(timeout=20)
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+        text = r["content"][0]["text"]
+        if r.get("is_error"):
+            return {"ok": False, "error": text}
+        m = re.search(r"helper (a\d+) ", text)
+        return {"ok": True, "id": m.group(1) if m else None, "message": text}
 
     def stop_from_ui(self, agent_id: str) -> bool:
         if agent_id not in self.agents:
@@ -159,18 +217,38 @@ class AgentHub:
         hub = self
         prefix = "mcp__app__" if caller == ROOT else "mcp__hub__"
 
+        props = {"name": {"type": "string", "description": "Short name, e.g. 'clock' or 'coder'."},
+                 "task": {"type": "string", "description": "The full, standalone task."},
+                 "why": {"type": "string", "description": "One line shown in the approval popup."},
+                 "agent_type": {"type": "string", "description": "Optional: an agent type from "
+                                ".claude/agents/ (e.g. researcher, coder, reviewer). Its instructions "
+                                "and tool list are used. Omit for a general helper."}}
+        if caller == ROOT:
+            props["notify_when_done"] = {
+                "type": "boolean", "description": "Default false. Set true ONLY when the user asked to be "
+                "told when it's done ('tell me when it's done', 'let me know'). Then its result comes to "
+                "you as a turn you answer out loud. Otherwise results arrive silently in the background "
+                "and you report them only when the user asks."}
+        result_note = (
+            "Its result (or failure) is delivered to you silently in the background: nothing is shown or "
+            "spoken, and you must not announce it. Report it only when the user asks (status, 'what did "
+            "the X agent say'), using list_agents / get_agent_result if needed."
+            if caller == ROOT else
+            "When it finishes, its result arrives automatically as a message starting with "
+            "'[agent <name> finished'.")
+
         @tool("spawn_agent",
               "Start a helper agent: its own Claude Code session that works on `task` in the background, "
               "shown to the user in the app's agent view. Use this (not the built-in Agent/Task tool) "
               "whenever the user asks for a helper agent or a long task should run in the background, "
               "in the same folder. The user must approve it first (popup or voice), so give a one-line "
-              "`why`. Returns the new agent's id at once; do not poll or wait. When the helper finishes, "
-              "its result arrives automatically as a message starting with '[agent <name> finished'. "
-              "Write `task` so it stands alone: goal, folder, constraints, what to return.",
-              {"name": str, "task": str, "why": str})
+              "`why`. Returns the new agent's id at once; do not poll or wait. " + result_note +
+              " Write `task` so it stands alone: goal, folder, constraints, what to return.",
+              {"type": "object", "properties": props, "required": ["name", "task", "why"]})
         async def spawn_agent(args):
             return await hub._spawn(caller, args.get("name") or "helper", args.get("task") or "",
-                                    args.get("why") or "")
+                                    args.get("why") or "", agent_type=args.get("agent_type") or None,
+                                    notify=caller == ROOT and _truthy(args.get("notify_when_done")))
 
         @tool("message_agent",
               "Send a message to another agent: to='parent', or the id or name of one of your children "
@@ -198,7 +276,12 @@ class AgentHub:
             if not a:
                 return _err(f"No agent {args.get('id')!r}.")
             body = a.result or (f"(no result yet; latest: {a.last_text[:500]})" if a.last_text else "(no result yet)")
-            return _ok(f"{a.id} '{a.name}' status={a.status}\n{body}")
+            direct = [m for m in a.messages if m.get("kind") in ("user", "user_reply")]
+            if direct:
+                body += "\n\nDirect exchanges with the user (in the agent view):\n" + "\n".join(
+                    f"- {'user' if m['kind'] == 'user' else a.name}: {m['text'][:300]}" for m in direct[-10:])
+            kind = f" type={a.agent_type}" if a.agent_type else ""
+            return _ok(f"{a.id} '{a.name}'{kind} status={a.status}\ntask: {a.task[:300]}\n{body}")
 
         @tool("stop_agent", "Stop one of your helper agents (and its helpers) by id or name.", {"id": str})
         async def stop_agent(args):
@@ -213,7 +296,8 @@ class AgentHub:
         tools = [spawn_agent, message_agent, list_agents, get_agent_result, stop_agent]
         return tools
 
-    async def _spawn(self, caller: str, name: str, task: str, why: str):
+    async def _spawn(self, caller: str, name: str, task: str, why: str, agent_type: str | None = None,
+                     notify: bool = False, approved: bool = False):
         s = self.engine.settings
         max_depth = int(s.get("max_agent_depth", 3) or 0)
         max_agents = int(s.get("max_agents", 6) or 0)
@@ -221,6 +305,8 @@ class AgentHub:
             return _err("You are no longer running.")
         if not task.strip():
             return _err("Give the helper a task.")
+        if agent_type and not load_agent_type(self.engine.chat["cwd"], agent_type):
+            agent_type = None     # unknown type: fall back to a general helper rather than fail
         depth = self._depth_of(caller) + 1
         if depth > max_depth:
             return _err(f"Refused: the agent tree may be at most {max_depth} level(s) deep. Do the work "
@@ -230,13 +316,14 @@ class AgentHub:
             return _err(f"Refused: at most {max_agents} helper agent(s) may run at once and "
                         f"{len(active)} are active. Wait for one to finish or do the work yourself.")
         self.counter += 1
-        a = Agent(f"a{self.counter}", self._unique_name(name), caller, depth, task, why)
+        a = Agent(f"a{self.counter}", self._unique_name(name), caller, depth, task, why,
+                  agent_type=agent_type, notify=notify)
         self.agents[a.id] = a
         self._emit()
         who = self._name_of(caller)
-        ok = await self.engine._open_prompt({
+        ok = True if approved else await self.engine._open_prompt({
             "kind": "permission", "tool": "spawn_agent",
-            "label": f"Start helper agent '{a.name}'",
+            "label": f"Start helper agent '{a.name}'" + (f" ({agent_type})" if agent_type else ""),
             "detail": f"{who} wants a helper '{a.name}': {why or '(no reason given)'}\n\nTask: {task[:500]}",
             "agent": None if caller == ROOT else who})
         if self.agents.get(a.id) is not a or a.status == "stopped":
@@ -254,6 +341,9 @@ class AgentHub:
         a.turn_from = caller
         self._emit()
         asyncio.get_running_loop().create_task(self._start(a))
+        if caller == ROOT and not notify:
+            return _ok(f"Started helper {a.id} '{a.name}'. It works in the background. Its result will "
+                       f"reach you silently; don't announce it, report it only when the user asks.")
         return _ok(f"Started helper {a.id} '{a.name}'. It works in the background; its result will "
                    f"arrive as a message when it finishes. Don't wait for it.")
 
@@ -277,7 +367,9 @@ class AgentHub:
         if caller in self.agents:
             self.agents[caller].log("out", text, to=self._name_of(target))
         if target == ROOT:
-            self.engine.send_text(f"[message from agent {sender}] {text}", via="agent")
+            self.engine.send_background(
+                f"[background message from agent {sender}; nothing is shown to the user. Reply with "
+                f"message_agent if needed, don't speak] {text}")
             self._emit()
             return _ok("Delivered to the orchestrator.")
         err = await self._deliver(self.agents[target], f"[message from {sender}] {text}", caller)
@@ -301,6 +393,7 @@ class AgentHub:
             return await eng._can_use_tool(name, tool_input, SimpleNamespace(agent_id=a.name))
 
         max_depth = int(eng.settings.get("max_agent_depth", 3) or 0)
+        kind = load_agent_type(eng.chat["cwd"], a.agent_type) if a.agent_type else None
         prompt = (
             f"\n\n# You are a helper agent\n"
             f"You are helper agent '{a.name}' (id {a.id}), depth {a.depth} in a tree of agents run by a "
@@ -317,9 +410,20 @@ class AgentHub:
             f"Answer a question from another agent with message_agent.\n"
             f"Confirm nothing with the user; if something destructive or ambiguous comes up, stop and "
             f"say so in your result instead.")
+        if kind and kind["prompt"]:
+            prompt += f"\n\n# Your role: {kind['name']}\n{kind['prompt']}"
+        try:
+            from app_info import helper_block
+            prompt += "\n\n" + helper_block(eng)
+        except Exception:
+            pass
+        extra = {}
+        if kind and kind["tools"]:
+            extra["tools"] = kind["tools"]       # built-in tools only; the hub MCP tools stay available
         return ClaudeAgentOptions(
+            **extra,
             cwd=eng.chat["cwd"],
-            model=eng.settings.get("model"),
+            model=eng.settings.get("model") or (kind or {}).get("model"),
             system_prompt={"type": "preset", "preset": "claude_code", "append": prompt},
             mcp_servers={"hub": create_sdk_mcp_server("hub", tools=self._make_tools(a.id))},
             strict_mcp_config=True,          # no kokoro-tts: helpers never speak
@@ -437,9 +541,15 @@ class AgentHub:
 
     async def _report(self, a: Agent, text: str):
         if a.parent == ROOT:
-            hint = " - tell the user the result out loud with the speak tool, in a sentence"
             head, _, rest = text.partition("] ")
-            self.engine.send_text(f"{head}{hint}] {rest}", via="agent")
+            if a.notify:
+                hint = (" - the user asked to be told when it's done: tell them the result out loud with "
+                        "the speak tool, in a sentence or two")
+            else:
+                hint = (" - background update, not shown to the user: reply to this update without "
+                        "speaking and report it only when the user asks; when the user next talks to you, "
+                        "answer out loud as usual")
+            self.engine.send_background(f"{head}{hint}] {rest}", notify=a.notify)
         elif a.parent in self.agents:
             parent = self.agents[a.parent]
             asyncio.get_running_loop().create_task(self._deliver(parent, text, a.id))
@@ -489,4 +599,5 @@ class AgentHub:
                 pass
         await self._close(a)
         if was_active and by == "the user" and a.parent == ROOT:
-            self.engine.send_text(f"[agent {a.name} was stopped by the user]", via="agent")
+            self.engine.send_background(f"[agent {a.name} was stopped by the user - background update, "
+                                        f"stay silent]")
