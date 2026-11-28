@@ -1,0 +1,184 @@
+# Claude Voice Agent
+
+Talk to Claude Code out loud on your Mac. You speak, Claude Code does the work with its normal
+tools, and it answers in a natural voice. Everything except Claude itself runs locally on Apple
+Silicon: voice detection, speech-to-text and text-to-speech.
+
+## Architecture
+
+```
+mic ─▶ Silero VAD ─▶ Parakeet STT ─▶ Claude Agent SDK ─▶ kokoro-tts MCP server ─▶ speakers
+       (end of turn)  (parakeet-mlx)  (Claude Code session)  (Kokoro-82M on MLX)
+```
+
+- **Silero VAD** detects when you start and stop talking. The silence length is a setting.
+- **Parakeet** (`mlx-community/parakeet-tdt-0.6b-v2` via `parakeet-mlx`) turns your speech into text.
+  A user-editable vocabulary file corrects common mis-hearings.
+- **Claude Agent SDK** (`claude-agent-sdk`) runs one continuous Claude Code session. Every message is
+  read from a long-lived stream, so results that arrive between your turns (for example a helper
+  agent finishing) show up right away.
+- **kokoro-tts** (`tts/server.py`) is an MCP server that Claude calls to speak (`mcp__kokoro-tts__speak`).
+  It streams Kokoro-82M (`mlx-community/Kokoro-82M-bf16`) to the current macOS output device.
+- **App** (`app/`): a pywebview desktop window (`app/main.py`, `app/engine.py`, `app/ui/`). It shows the
+  chat and the agent tree and handles settings. In-process app tools (`mcp__app__*`) let Claude control
+  the app.
+- **CLI / core**: `voice_agent.py`.
+- **Orchestrator workspace**: the folder the session runs in. It holds `CLAUDE.md`, `.claude/agents/`
+  and `.claude/skills/`, created from `workspace-template/` (default `~/claude-orchestrator`).
+
+## Setup
+
+Requirements: an Apple Silicon Mac, macOS 13 or later, Python 3.12, and a signed-in
+[Claude Code](https://code.claude.com) (the Agent SDK bundles its own CLI and uses your login).
+
+```bash
+./setup.sh
+```
+
+`setup.sh` is safe to re-run, and it's quick when everything is already in place. It:
+
+1. finds Python 3.12 (`python3.12` on PATH, uv-managed Pythons, or `uv python find 3.12`) and creates
+   `.venv`. If none is found it prints install instructions.
+2. installs `requirements.txt` and the spaCy model `en_core_web_sm` 3.8.0 that Kokoro's phonemizer
+   needs.
+3. links `tts/.venv` to `.venv` so the TTS server uses the same environment.
+4. downloads Kokoro and Parakeet into the Hugging Face cache (`~/.cache/huggingface`) if they're
+   missing. Silero VAD ships inside the `silero_vad` package.
+5. creates the orchestrator workspace `~/claude-orchestrator` from `workspace-template/` and
+   git-inits it, but only if the folder doesn't exist. An existing folder is never touched.
+
+Options: `--workspace DIR` (another workspace location), `--no-workspace`, `--no-models`,
+`--force-pip`.
+
+## Running
+
+**Desktop app (from source):**
+
+```bash
+.venv/bin/python app/main.py
+```
+
+**Desktop app (.app bundle):**
+
+```bash
+./build_app.sh          # builds dist/Voice Agent Dev.app (does not launch it)
+open "dist/Voice Agent Dev.app"
+```
+
+The bundle runs the code in this folder with this folder's `.venv`, so keep the repo where it is.
+Code edits take effect on the next launch. macOS asks for microphone access on first use.
+
+**CLI:**
+
+```bash
+.venv/bin/python voice_agent.py                       # talk through the microphone
+.venv/bin/python voice_agent.py --text                # type instead of speaking
+.venv/bin/python voice_agent.py --text --mute-tts     # type, and don't play speech
+.venv/bin/python voice_agent.py --say "hello" "what time is it?" --mute-tts   # scripted test run
+```
+
+Other flags: `--cwd DIR`, `--silence SECONDS`, `--model NAME`, `--allow TOOL...`, `--full-access`,
+`--tts-dir DIR`. See `--help`.
+
+**Tests:** `tests/offline_test.py` and the other scripts in `tests/` run against the WAV files in
+`tests/`. They don't use the microphone. Set `KOKORO_MUTE=1` to keep the TTS server silent.
+
+## Where data lives
+
+| What | Where |
+|---|---|
+| Dev app chats, settings, vocabulary, voice recordings | `~/Library/Application Support/Voice Agent Dev/` (`chats/`, `settings.json`, `vocabulary.json`, `recordings/`) |
+| Dev app log | `~/Library/Logs/Voice Agent Dev.log` |
+| Models | `~/.cache/huggingface/hub/` |
+| Orchestrator workspace | `~/claude-orchestrator/` (changeable in settings) |
+| Python environment | `.venv/` in this repo |
+
+The dev app ("Voice Agent Dev", bundle id `local.research.voice-agent-dev`) is fully separate from the
+everyday "Voice Agent" app: own name, bundle id, data folder and log. The data folder can be overridden
+with `VOICE_AGENT_DATA_DIR`. `.venv`, recordings, build outputs, model caches and user data are kept
+out of git (see `.gitignore`).
+
+## Settings
+
+<!-- The lead fills in the details for each setting. -->
+
+- **Full access**: Claude, and every helper agent it starts, may use any tool without asking. When off, the read-only tools are always allowed, the per-tool toggles (Edit files, Create files, Run commands) allow more, and anything else opens a permission popup.
+- **Permission popups** (always on): a card above the input box for tool permissions, helper-agent approvals and Claude's multiple-choice questions. Answer by clicking, or by voice: "yes", "no", "go ahead", "option two", "the second one", or the option's name. Unanswered cards count as "no" after 5 minutes.
+- **Barge-in** (off by default): talking over Claude stops its speech at once and interrupts the turn. The mic hears Claude's own voice too, so only a confident voice clearly louder than the echo counts (best with headphones). Off = half duplex: the mic is ignored while Claude speaks.
+- **Smart end of turn** (off by default): at each pause, what you said so far is transcribed; if it ends in a filler or conjunction ("and", "um", "so", "because", "can you"...), the app waits about 3 s instead of the "Pause to send" time.
+- **Keep my recordings**: every utterance is saved as FLAC in `~/Library/Application Support/Voice Agent Dev/recordings/<chat>/`, with a play button on your message. Don't record / forever (default) / 1, 7, 30 or 90 days.
+- **Custom vocabulary**: `vocabulary.json` in the data folder maps mis-hearings to the right words ("cloud code" -> "Claude Code", "tail scale" -> "Tailscale"...), applied to every transcript (whole words, any case). Edit it from Settings, or just correct Claude out loud: it adds entries itself.
+- **Project / workspace folder**: where the orchestrator runs (default `~/claude-orchestrator`, created by `setup.sh` from `workspace-template/`). The sidebar's Files tab edits its CLAUDE.md, `.claude/agents/` and `.claude/skills/`.
+- **Live transcription** (on): your words appear while you speak.
+- **Phone access** (off) and **Allow LAN / Tailscale** (off): serve the app to a phone browser; the settings show the link with its token (`phone_enabled`, `phone_lan`, `phone_port` 8765, `phone_token`). See Phone / Tailscale below.
+- **Voice control**: you can ask Claude to rename, switch, start or delete chats, change these settings, turn the mic off, open sidebar panels or replay a message.
+
+## Phone / Tailscale
+
+The Mac can serve the app to your phone's browser. The phone sends microphone audio to the Mac (the
+Mac does speech-to-text, Claude and text-to-speech) and plays the voice the Mac streams back.
+
+**Security model.** This agent can control your whole Mac, so:
+
+- By default the phone server listens only on `127.0.0.1:8765` (`phone_port`). Nothing else on the
+  network can reach it.
+- LAN/Tailscale mode is opt-in (`phone_lan`), and every request must carry the auth token
+  (`phone_token`, shown in settings). Anyone with the token can control the agent. Treat it like a
+  password. To regenerate it, quit the app, delete `phone_token` from
+  `~/Library/Application Support/Voice Agent Dev/settings.json` and start the app again. The token is
+  required on localhost too: the first load uses `?token=`, after that an HttpOnly, SameSite=Strict
+  cookie. State-changing requests from another origin are refused.
+- The phone can't turn phone access/LAN on or off, change the token, or switch on Full access, and it
+  can't open Mac dialogs.
+- Phone browsers only allow microphone access over HTTPS. The simplest way to get HTTPS is Tailscale,
+  which also keeps the server off the public internet.
+
+**Setup with Tailscale (recommended):**
+
+1. Install Tailscale on the Mac: `brew install --cask tailscale` or the Mac App Store. Open it and log
+   in.
+2. Install Tailscale on the phone (App Store / Play Store) and log in with the same account.
+3. In the Tailscale admin console (https://login.tailscale.com/admin/dns), turn on **MagicDNS** and
+   **HTTPS Certificates**.
+4. In the app settings, turn on phone access (`phone_enabled`) and copy the token. If you use
+   `tailscale serve` (next step), the app can stay bound to `127.0.0.1`. Turn on `phone_lan` only if
+   you want the phone to connect to the Mac's port directly.
+5. On the Mac, publish the local server over HTTPS inside your tailnet only:
+
+   ```bash
+   tailscale serve --bg --https=443 http://127.0.0.1:8765
+   tailscale serve status      # shows the https://<mac-name>.<tailnet>.ts.net URL
+   ```
+
+   To stop serving it: `tailscale serve --https=443 off`.
+   (The app's server speaks plain HTTP itself; `tailscale serve` adds HTTPS with the tailnet's
+   certificate. Plain `http://<lan-ip>:8765` with `phone_lan` on works for the chat, but phone
+   browsers will refuse the microphone there.)
+6. On the phone, open `https://<mac-name>.<tailnet>.ts.net/?token=<your token>`, allow the
+   microphone, then use **Share > Add to Home Screen** for an app-like icon (it's a PWA).
+
+**Using it.** On the phone the mic button streams the phone's microphone (not the Mac's) to the Mac;
+your speech goes through the same speech recognition, vocabulary and recordings as on the Mac. Tap
+anywhere once so the browser allows sound: from then on, while the phone page is open, Claude's voice
+plays on the phone instead of the Mac speakers (stop/interrupt work as usual). Close the page and
+speech returns to the Mac.
+
+How it works (`app/web_server.py`): `/` serves the same `app/ui/index.html` plus `phone_bridge.js`,
+which replaces pywebview with `POST /rpc` (allowlisted methods only) and Server-Sent Events
+(`/events`). Mic audio is posted to `/audio/in` as 16 kHz float32. The TTS server sends audio to a
+local-only TCP port (`tts/remote_sink.py`, named in the file `KOKORO_SINK_FILE` while a phone listens),
+and the phone receives it over `/audio/out`.
+
+Use `tailscale serve`, not `tailscale funnel`. Funnel exposes the server to the public internet.
+
+## Repository layout
+
+```
+voice_agent.py         CLI and core (STT, VAD, Agent SDK session)
+app/                   desktop app (pywebview): main.py, engine.py, ui/, workspace.py, app tools
+tts/                   kokoro-tts MCP server
+workspace-template/    template for the orchestrator workspace (CLAUDE.md, agents, skills)
+docs/                  design notes (e.g. docs/remote-control.md)
+tests/                 offline tests and test WAVs
+setup.sh, build_app.sh, requirements.txt
+```

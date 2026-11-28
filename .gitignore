@@ -1,8 +1,32 @@
-.venv/
+# Python environments and caches (tts/.venv is a symlink to ../.venv, so no trailing slash)
+.venv
+venv/
 __pycache__/
 *.pyc
+.pytest_cache/
+
+# Build outputs, logs, scratch audio
+build/
 dist/
 *.log
-.DS_Store
+*.wav
+!tests/*.wav
+
+# Models and downloaded caches (models live in ~/.cache/huggingface, never in the repo)
+models/
+.cache/
+hf_cache/
+*.safetensors
+*.npz
+*.onnx
+
+# User data: recordings, chats, settings, local overrides
 recordings/
-build/
+data/
+user_data/
+*.local.json
+.env
+.env.*
+
+# macOS
+.DS_Store
