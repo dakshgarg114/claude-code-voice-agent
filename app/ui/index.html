@@ -134,6 +134,8 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: r
   background: var(--user-bubble); padding: 10px 15px; border-radius: 18px 18px 6px 18px; max-width: 80%;
   white-space: pre-wrap; word-wrap: break-word;
 }
+.play-rec { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; color: var(--text-3); }
+.play-rec:hover { background: var(--surface-2); color: var(--accent); }
 .via { display: flex; justify-content: flex-end; gap: 5px; align-items: center; font-size: 11.5px; color: var(--text-3); margin: 0 4px 4px; }
 
 .msg-assistant { margin: 14px 0 6px; display: flex; gap: 14px; }
@@ -368,6 +370,17 @@ input[type=range] { accent-color: var(--accent); width: 130px; }
       <input type="range" id="set-silence" min="0.5" max="2.5" step="0.1">
     </div>
     <div class="field">
+      <div class="label"><b>Keep my recordings</b><small>Each thing you say is saved as audio next to its transcript (play button on your message)</small></div>
+      <select id="set-keep" class="btn">
+        <option value="-1">Don't record</option><option value="0">Forever</option><option value="1">1 day</option>
+        <option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option>
+      </select>
+    </div>
+    <div class="field">
+      <div class="label"><b>Custom vocabulary</b><small id="set-vocab-label">Fixes for words speech recognition gets wrong. Claude adds entries when you correct it.</small></div>
+      <button class="btn" id="set-vocab-btn">Edit…</button>
+    </div>
+    <div class="field">
       <div class="label"><b>Full access</b><small>Claude (and the helpers it starts) may use every tool without asking. Off: tools outside the list below ask with a popup.</small></div>
       <label class="switch"><input type="checkbox" id="set-full"><span class="track"></span></label>
     </div>
@@ -401,6 +414,21 @@ const ICON = {
   send: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
   stop: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>',
 };
+
+ICON.play = '<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg>';
+let recAudio = null;
+async function playRecordings(list) {
+  if (recAudio) { recAudio.pause(); recAudio = null; api.set_ui_playing(false); return; }
+  for (const rel of list || []) {
+    const url = await api.get_recording(rel);
+    if (!url) continue;
+    api.set_ui_playing(true);   // the mic ignores it, like the assistant's own speech
+    recAudio = new Audio(url);
+    await new Promise((res) => { recAudio.onended = res; recAudio.onerror = res; recAudio.onpause = res; recAudio.play().catch(res); });
+  }
+  recAudio = null;
+  api.set_ui_playing(false);
+}
 
 const STATE_LABEL = {
   loading: "Loading…", idle: "Mic off", listening: "Listening", hearing: "Hearing you",
@@ -444,8 +472,11 @@ function renderMessage(m, idx) {
   if (m.role === "user") {
     removeTyping();
     const wrap = document.createElement("div");
-    wrap.innerHTML = (m.via === "voice" ? `<div class="via">${ICON.mic} spoken</div>` : "") +
+    const rec = (m.audio || []).length ? `<button class="play-rec" title="Play your recording">${ICON.play}</button>` : "";
+    wrap.innerHTML = (m.via === "voice" ? `<div class="via">${rec}${ICON.mic} ${m.answer ? "answered" : "spoken"}</div>` : "") +
       `<div class="msg-user"><div class="bubble">${esc(m.text)}</div></div>`;
+    const pb = wrap.querySelector(".play-rec");
+    if (pb) pb.onclick = () => playRecordings(m.audio);
     msgs.appendChild(wrap);
     lastGroup = null;
     return;
@@ -768,6 +799,7 @@ function fillSettings() {
   $("set-speak").checked = !s.mute;
   $("set-autolisten").checked = !!s.auto_listen;
   $("set-full").checked = !!s.full_access;
+  $("set-keep").value = s.record_voice === false ? "-1" : String(s.keep_recordings_days || 0);
   document.querySelectorAll(".tool-toggle").forEach((b) => b.disabled = !!s.full_access);
   $("set-silence").value = s.silence;
   $("set-silence-label").textContent = `${Number(s.silence).toFixed(1)} s of silence ends your turn`;
@@ -782,6 +814,11 @@ $("set-folder-btn").onclick = chooseFolder;
 $("set-speak").onchange = (e) => save({ mute: !e.target.checked });
 $("set-autolisten").onchange = (e) => save({ auto_listen: e.target.checked });
 $("set-full").onchange = (e) => save({ full_access: e.target.checked });
+$("set-keep").onchange = (e) => {
+  const v = Number(e.target.value);
+  save(v < 0 ? { record_voice: false } : { record_voice: true, keep_recordings_days: v });
+};
+$("set-vocab-btn").onclick = () => api.open_vocabulary();
 $("set-silence").oninput = (e) => { $("set-silence-label").textContent = `${Number(e.target.value).toFixed(1)} s of silence ends your turn`; };
 $("set-silence").onchange = (e) => save({ silence: Number(e.target.value) });
 document.querySelectorAll(".tool-toggle").forEach((b) => b.onclick = () => {

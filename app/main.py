@@ -45,6 +45,23 @@ class Api:
     def stop(self):
         self._engine.stop()
 
+    def open_vocabulary(self):
+        import subprocess
+
+        from engine import VOCAB_FILE
+        self._engine.vocab.load()
+        subprocess.Popen(["open", "-t", str(VOCAB_FILE)])
+        return str(VOCAB_FILE)
+
+    def get_vocabulary(self):
+        return self._engine.vocab.entries()
+
+    def get_recording(self, rel):
+        return self._engine.recording_data_url(rel)
+
+    def set_ui_playing(self, on):
+        self._engine.set_ui_playing(on)
+
     def replay(self, index):
         return self._engine.replay(index)
 

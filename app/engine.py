@@ -20,11 +20,16 @@ import numpy as np
 import voice_agent as va
 import fuzzy
 import intents
+import recordings
+import vocab
+from app_tools import build_app_server
 from voice import AppVoice
 
 DATA_DIR = Path(os.environ.get("VOICE_AGENT_DATA_DIR") or Path.home() / "Library" / "Application Support" / "Voice Agent Dev")
 CHATS_DIR = DATA_DIR / "chats"
 SETTINGS_FILE = DATA_DIR / "settings.json"
+REC_DIR = DATA_DIR / "recordings"          # item 16: <chat_id>/<time>-<id>.flac
+VOCAB_FILE = DATA_DIR / "vocabulary.json"  # item 17: mis-hearing -> correct word
 
 DEFAULT_SETTINGS = {
     "cwd": str(Path.home()),
@@ -35,6 +40,8 @@ DEFAULT_SETTINGS = {
     "auto_listen": True,    # turn the mic on when the app opens
     "full_access": False,   # run the agent with every permission (no popups except questions)
     "prompt_timeout": 300,  # seconds a permission popup waits before it counts as "no"
+    "record_voice": True,   # keep each spoken utterance as audio next to its transcript
+    "keep_recordings_days": 0,   # 0 = keep forever, N = delete recordings older than N days
 }
 
 
@@ -48,6 +55,9 @@ class Engine:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         CHATS_DIR.mkdir(parents=True, exist_ok=True)
         self.settings = {**DEFAULT_SETTINGS, **self._read_json(SETTINGS_FILE, {})}
+        self.vocab = vocab.Vocabulary(VOCAB_FILE)
+        self.vocab.load()
+        self.ui_playing = False     # the UI is playing a recording (mic ignores it, like speech)
 
         tmp = tempfile.gettempdir()
         self.state_file = os.path.join(tmp, f"voice-agent-dev-speaking-{os.getpid()}")
@@ -76,6 +86,7 @@ class Engine:
         self.turn_t0 = 0.0
         self.first_speak = None
         self.turn_start_idx = 0
+        self.interrupted = False
         self.prompts: dict[str, dict] = {}   # open popups: id -> {"data": ..., "future": ...}
 
     # ------------------------------------------------------------ public API (any thread)
@@ -94,10 +105,25 @@ class Engine:
             "prompts": [p["data"] for p in self.prompts.values()],
         }
 
-    def send_text(self, text: str, via: str = "text"):
+    def send_text(self, text: str, via: str = "text", audio: str | None = None):
         text = (text or "").strip()
         if text:
-            self.loop.call_soon_threadsafe(self.turns.put_nowait, (text, via))
+            self.loop.call_soon_threadsafe(self.turns.put_nowait, (text, via, audio))
+
+    def recording_data_url(self, rel: str) -> str | None:
+        """A user's recorded utterance as a data: URL the page can play."""
+        import base64
+
+        try:
+            path = recordings.path_for(REC_DIR, rel)
+            data = path.read_bytes()
+        except (ValueError, OSError):
+            return None
+        mime = "audio/flac" if path.suffix == ".flac" else "audio/wav"
+        return f"data:{mime};base64," + base64.b64encode(data).decode()
+
+    def set_ui_playing(self, on: bool):
+        self.ui_playing = bool(on)
 
     def set_listening(self, on: bool) -> bool:
         if not self.models_ready:
@@ -115,7 +141,7 @@ class Engine:
         self.loop.call_soon_threadsafe(self._resolve_prompt, prompt_id, answer)
 
     def speaking(self) -> bool:
-        return os.path.exists(self.state_file) or os.path.exists(self.voice_state_file)
+        return self.ui_playing or os.path.exists(self.state_file) or os.path.exists(self.voice_state_file)
 
     def stop_speech(self):
         Path(self.stop_file).touch()
@@ -162,6 +188,11 @@ class Engine:
         path = CHATS_DIR / f"{chat_id}.json"
         if path.exists():
             path.unlink()
+        import shutil
+
+        rec = REC_DIR / chat_id
+        if rec.is_dir() and rec.parent == REC_DIR:
+            shutil.rmtree(rec, ignore_errors=True)
         if self.chat["id"] == chat_id:
             self.new_chat()
         return self.list_chats()
@@ -171,6 +202,8 @@ class Engine:
         new_cwd = changes.get("cwd")
         self.settings.update(changes)
         self._write_json(SETTINGS_FILE, self.settings)
+        if "keep_recordings_days" in changes:
+            threading.Thread(target=self._cleanup_recordings, daemon=True).start()
         if "silence" in changes and self.listener:
             self.listener.silence_frames = int(float(changes["silence"]) / va.FRAME_S)
         if new_cwd and new_cwd != self.chat["cwd"]:
@@ -217,11 +250,20 @@ class Engine:
         self.loop.create_task(self._turn_worker())
         self.loop.create_task(self._watch_state())
         self.loop.run_in_executor(None, self._load_models)
+        self.loop.run_in_executor(None, self._cleanup_recordings)
         self.loop.create_task(self._ensure_client())   # warm up Claude + TTS so the first reply is fast
         self.loop.run_forever()
 
     def _call(self, coro):
         return asyncio.run_coroutine_threadsafe(coro, self.loop)
+
+    def _cleanup_recordings(self):
+        try:
+            n = recordings.cleanup(REC_DIR, int(self.settings.get("keep_recordings_days") or 0))
+            if n:
+                print(f"deleted {n} old recording(s)", flush=True)
+        except Exception:
+            traceback.print_exc()
 
     def _load_models(self):
         try:
@@ -246,11 +288,17 @@ class Engine:
         self.transcribing = True
         self._push_state()
         try:
-            text = self.stt.transcribe(audio)
+            text = self.vocab.apply(self.stt.transcribe(audio))   # item 17: fix known mis-hearings
         finally:
             self.transcribing = False
+        rel = None
+        if text and self.settings.get("record_voice", True):
+            try:
+                rel = recordings.save_utterance(REC_DIR / self.chat["id"], audio, root=REC_DIR)
+            except Exception:
+                traceback.print_exc()
         if text:
-            self.send_text(text, via="voice")
+            self.send_text(text, via="voice", audio=rel)
         else:
             self._push_state(force=True)
 
@@ -311,6 +359,12 @@ class Engine:
                                mute_tts=bool(self.settings["mute"]))
         opts = va.build_options(args, self.state_file, stop_file=self.stop_file,
                                 resume=self.chat.get("session_id"))
+        app_server, app_tool_names = build_app_server(self)
+        opts.mcp_servers = {**opts.mcp_servers, "app": app_server}
+        APP_TOOLS.clear()
+        APP_TOOLS.update(app_tool_names)
+        opts.system_prompt = {**opts.system_prompt,
+                              "append": opts.system_prompt["append"] + "\n" + vocab.vocab_prompt(VOCAB_FILE)}
         opts.can_use_tool = self._can_use_tool
         opts.allowed_tools = []   # every decision goes through _can_use_tool (popups, full access)
         client = ClaudeSDKClient(options=opts)
@@ -410,6 +464,7 @@ class Engine:
             self._end_turn()
 
     async def _interrupt(self):
+        self.interrupted = True   # the ResultMessage of an interrupted turn is not an error to show
         try:
             await self.client.interrupt()
         except Exception:
@@ -433,24 +488,28 @@ class Engine:
 
     async def _turn_worker(self):
         while True:
-            text, via = await self.turns.get()
+            text, via, audio = await self.turns.get()
+            audios = [audio] if audio else []
             if self.prompts and via == "voice":     # a popup is open: this is its answer
-                self._add_message({"role": "user", "text": text, "via": via, "answer": True})
+                self._add_message({"role": "user", "text": text, "via": via, "answer": True,
+                                   "audio": audios})
                 if self._answer_prompt_by_voice(text):
                     continue
             while not self.turns.empty():          # merge anything said at the same moment
-                more, _ = self.turns.get_nowait()
+                more, _, more_audio = self.turns.get_nowait()
                 text += " " + more
-            await self._run_turn(text, via)
+                if more_audio:
+                    audios.append(more_audio)
+            await self._run_turn(text, via, audios)
 
-    async def _run_turn(self, text: str, via: str):
+    async def _run_turn(self, text: str, via: str, audios: list | None = None):
         """Send a user message. Doesn't wait for the reply: the reader handles everything that comes
         back, and the ResultMessage ends the turn. A message sent while Claude is still working
         interrupts the current turn first, then Claude continues with the new input (same session,
         so the earlier context is kept)."""
         if not self.chat["messages"]:
             self.chat["title"] = text[:60] + ("…" if len(text) > 60 else "")
-        self._add_message({"role": "user", "text": text, "via": via})
+        self._add_message({"role": "user", "text": text, "via": via, "audio": audios or []})
         try:
             client = await self._ensure_client()
             for pid in list(self.prompts):            # a new message dismisses open popups
@@ -514,7 +573,8 @@ class Engine:
         if isinstance(msg, ResultMessage):
             if msg.session_id:
                 self.chat["session_id"] = msg.session_id
-            if msg.is_error and msg.subtype != "success":
+            interrupted, self.interrupted = self.interrupted, False
+            if msg.is_error and msg.subtype != "success" and not interrupted:
                 self._add_message({"role": "assistant", "kind": "error",
                                    "text": f"Claude stopped: {msg.subtype}"})
             self._on_result(msg)
