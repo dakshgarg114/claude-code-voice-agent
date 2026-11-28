@@ -6,6 +6,7 @@ No window, no mic, muted TTS, throwaway data dir (from engine_test), model claud
   approve: the orchestrator spawns a helper for "17*23", the popup is approved, the helper runs in its
            own session, and its result reaches the orchestrator silently (R1: hidden, nothing spoken).
   notify:  same with notify_when_done=true -> the orchestrator speaks the result.
+  start_type: R5: "Start agent" on the researcher type (no popup), result arrives silently.
   direct:  R4: then the user messages the finished helper directly (typed, then a fake spoken
            utterance while its view is open): its session resumes and answers; the main chat is untouched.
   deny:    the popup is answered "no" -> no agent is created.
@@ -167,6 +168,49 @@ def test_direct():
     return out or {"helper finished": False}
 
 
+def test_start_type():
+    """R5: "Start agent" on an agent type (no popup); the helper runs with that type's role and tools,
+    and its result reaches the orchestrator silently."""
+    print("\n=== start_type ===")
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    ws = Path(tempfile.mkdtemp(prefix="voice-agent-ws-")) / "ws"
+    shutil.copytree(Path(__file__).resolve().parent.parent / "workspace-template", ws)
+    out = {}
+    finished = threading.Event()
+
+    def on_event(eng, ev):
+        if ev["type"] == "turn_done" and ev.get("mode") == "user" and not out:
+            out["spawn"] = {}     # called from another thread, like the UI's pywebview thread
+            threading.Thread(target=lambda: out.update(spawn=eng.hub.spawn_from_ui(
+                "researcher", "What is 6*7? Reply with just the number.")), daemon=True).start()
+        if ev["type"] == "turn_done" and ev.get("mode") == "background":
+            finished.set()
+
+    orig_sleep = engine_test.time.sleep
+    engine_test.time = type("T", (), {"sleep": staticmethod(
+        lambda s: finished.wait(s) if s > 1 else orig_sleep(s)), "perf_counter": time.perf_counter})
+    try:
+        eng, events = engine_test.run(["Say just the word ready, in writing."], linger=120,
+                                      settings={"cwd": str(ws)}, on_event=on_event)
+    finally:
+        engine_test.time = time
+    trees = [e["tree"] for e in events if e["type"] == "agents" and e["tree"]]
+    child = next((a for t in reversed(trees) for a in t if a["status"] == "done"), None)
+    prompts = [e for e in events if e["type"] == "prompt"]
+    msgs = eng.chat["messages"]
+    return {
+        "spawn_from_ui ok": bool(out.get("spawn", {}).get("ok")),
+        "no approval popup": not prompts,
+        "agent has the type": bool(child and child.get("agent_type") == "researcher"),
+        "result 42": bool(child and "42" in (child.get("result") or "")),
+        "result reached orchestrator hidden": any(m.get("hidden") and "42" in m["text"] for m in msgs
+                                                  if m.get("role") == "user"),
+    }
+
+
 def test_deny():
     print("\n=== deny ===")
     eng, events = engine_test.run([ASK], answer=lambda p: False)
@@ -193,10 +237,11 @@ def test_limit():
 
 
 if __name__ == "__main__":
-    which = sys.argv[1:] or ["limit", "deny", "approve", "notify", "direct"]
+    which = sys.argv[1:] or ["limit", "deny", "approve", "notify", "direct", "start_type"]
     results = {}
     for name in which:
-        results[name] = {"approve": test_approve, "notify": test_notify, "direct": test_direct, "deny": test_deny,
+        results[name] = {"approve": test_approve, "notify": test_notify, "direct": test_direct,
+                         "start_type": test_start_type, "deny": test_deny,
                          "limit": test_limit}[name]()
     print("\n=== results ===")
     failed = 0

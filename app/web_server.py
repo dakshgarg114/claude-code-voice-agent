@@ -49,11 +49,13 @@ TTS_SR = 24000
 ALLOWED = {
     "get_state", "send_text", "set_listening", "stop", "new_chat", "open_chat", "delete_chat",
     "update_settings", "answer_prompt", "replay", "get_recording", "get_vocabulary", "stop_agent",
-    "get_agents", "get_agent", "message_agent", "set_direct_agent", "phone_info", "set_ui_playing", "rename_chat", "ws_list", "ws_read",
+    "get_agents", "get_agent", "message_agent", "set_direct_agent", "phone_info", "set_ui_playing",
+    "rename_chat", "ws_list", "ws_read", "lib_list", "lib_read",
 }
 # Deliberately NOT allowed: choose_folder, open_vocabulary, open_url (act on the Mac's screen),
-# set_remote_control (exposure stays a Mac-side decision), ws_write/ws_new (writing CLAUDE.md, agents,
-# skills and .claude/ files in the workspace could change what the agent is allowed to run).
+# set_remote_control (exposure stays a Mac-side decision), ws_write/ws_new and every lib_* method
+# except lib_list/lib_read (writing CLAUDE.md, agents, skills and .claude/ files in the workspace could
+# change what the agent is allowed to run; lib_start_agent spawns helpers).
 # settings the phone may not change (exposure, auth, and the permission switch stay on the Mac)
 PROTECTED_KEYS = ("phone_", "full_access")
 

@@ -18,6 +18,7 @@ the spawn asked for notify_when_done=true is it a turn the orchestrator answers 
 
 import asyncio
 import re
+import threading
 import time
 import traceback
 from types import SimpleNamespace
@@ -154,9 +155,12 @@ class AgentHub:
             return {"ok": False, "error": "Give the agent a task."}
         if agent_type and not load_agent_type(self.engine.chat["cwd"], agent_type):
             return {"ok": False, "error": f"No agent type {agent_type!r} in this workspace."}
-        fut = asyncio.run_coroutine_threadsafe(
-            self._spawn(ROOT, name or agent_type or "helper", task, "Started by the user",
-                        agent_type=agent_type or None, approved=True), self.engine.loop)
+        coro = self._spawn(ROOT, name or agent_type or "helper", task, "Started by the user",
+                           agent_type=agent_type or None, approved=True)
+        if threading.current_thread() is getattr(self.engine, "loop_thread", None):
+            asyncio.ensure_future(coro, loop=self.engine.loop)    # never block the engine's own loop
+            return {"ok": True, "id": None}
+        fut = asyncio.run_coroutine_threadsafe(coro, self.engine.loop)
         try:
             r = fut.result(timeout=20)
         except Exception as e:

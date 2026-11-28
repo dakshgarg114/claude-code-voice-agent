@@ -315,6 +315,7 @@ class Engine:
     # ------------------------------------------------------------ loop
 
     def _run_loop(self):
+        self.loop_thread = threading.current_thread()
         asyncio.set_event_loop(self.loop)
         self.turns = asyncio.Queue()
         self.client_lock = asyncio.Lock()
