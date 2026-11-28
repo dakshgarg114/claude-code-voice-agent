@@ -1,6 +1,6 @@
 # Progress
 
-Status line (one sentence, kept current): Phases 1, 3 and 4 done, plus replay, recordings and vocabulary; all items except packaging done; finishing setup, build and README.
+Status line (one sentence, kept current): All 22 items are done and committed, all tests pass, and the dev app builds as Voice Agent Dev; nothing is blocked.
 
 | Item | Status | Notes |
 |---|---|---|
@@ -47,3 +47,46 @@ Old = tts/server.py as copied from the live app; WAVs in build/tts_quality/. Tex
 - Default TTS dir is `tts/` in this repo; the TTS server runs with the repo's `.venv` python unless `tts/.venv` exists.
 - `.venv` created early (Python 3.12 + `requirements.txt`, the union of the two existing venvs, no version conflicts) so everything could be tested from the start; `setup.sh` (item 12) wraps this.
 - `tests/engine_test.py` drives the real Engine headlessly (temp data dir, muted TTS, no mic, haiku model).
+- Build order: items were committed in plan order except where parallel work made that impractical: item 3 was committed before items 2 and 4 finished (they waited on the TTS work), Phase 4 landed before the Phase 2 TTS commit, and some related items share a commit (1+14, 16+17, 5+6+7+20, 22+18+19+13+21, 9+11+15) because they live in the same code.
+- The build stopped once on the usage limit (about 17:00 to 19:30); the killed subagents were resumed afterwards. One intermediate commit (2d42d3c) picked up the orchestrator agent's in-progress engine import; the next commit (fcb59f3) added the module so HEAD always imports.
+- Full access uses one `can_use_tool` callback that allows everything rather than `permission_mode=bypassPermissions`, because bypass skips the callback and AskUserQuestion could then not be answered. The CLI's `--full-access` does use bypassPermissions.
+- Echo cancellation for barge-in: the macOS voice-processing I/O unit isn't reachable through sounddevice/PortAudio, so barge-in uses an echo-level gate (see item 7). Half duplex stays the default.
+- Phone app: no WebSocket library is installed (and installing packages beyond the pinned set was avoided), so it uses HTTP + Server-Sent Events, which also passes cleanly through `tailscale serve`.
+- Remote Control was not switched on during the build, because it would expose the session outside this Mac; only its availability was checked.
+- The app keeps a second, app-owned kokoro-tts process for replays (about 300 MB more memory, loaded on first replay).
+- All live tests used `claude-haiku-5-5`, muted TTS, no mic, and throwaway data dirs; the live app and its data were never touched.
+
+## Tests (all passing at the end)
+| Test | What it covers |
+|---|---|
+| `tests/test_units.py` | vocabulary, smart turn end, recordings, duplicate filter, yes/no and option parsing (12 groups) |
+| `tests/offline_test.py tests/two_part_question.wav` | VAD + Parakeet on a WAV (2 turns) |
+| `tests/listener_test.py` | live partials, smart end of turn, barge-in echo gate |
+| `tests/device_follow_test.py` | mic follows the default input (faked devices) |
+| `tests/tts_quality.py --device-check` / `--impl both --contention` | speech output follows the default output (faked); voice quality numbers |
+| `tests/engine_test.py "..."` | the real engine headlessly: continuous reader, duplicates |
+| `tests/popup_test.py` | permission popup, question popup answered by voice, full access |
+| `tests/replay_test.py` | replay through the app's own voice |
+| `tests/voice_input_test.py` | WAV as an utterance: vocabulary, saved recording, interrupt, Claude adding vocabulary |
+| `tests/app_control_test.py` | usage, rename/open panel/settings/new chat by voice, Remote Control availability |
+| `tests/orchestrator_test.py approve\|deny\|limit` | helper agents: approval, result reported and spoken, denial, limits |
+| `tests/phone_test.py` | phone server: token, binding, RPC allow list, events, mic in, voice out |
+| `tests/ui_smoke_test.py` | the real page in a hidden webview: every event type renders, no JS errors |
+
+Run them with `.venv/bin/python <test>` (they're silent: no speakers, no mic). The live ones cost a few cents of haiku usage.
+
+## How to test (for you)
+1. `./setup.sh` (quick if already set up), then `./build_app.sh` and open `dist/Voice Agent Dev.app`. It has its own data and log (`~/Library/Logs/Voice Agent Dev.log`), so the normal Voice Agent keeps working. Quit the normal app first if you don't want two assistants listening at once.
+2. Talk. Your words should appear live in a faded bubble. Speech should sound smooth, starting about half a second after Claude decides to speak. Switch to AirPods mid-sentence: the voice should move to them, and the mic too.
+3. Ask for something that needs a tool that isn't allowed, e.g. "create a file called test.txt on my desktop": a popup appears; say "yes". Ask "give me two options for dinner and let me pick": answer "option two". Then turn on Settings > Full access and repeat: no popup.
+4. Click the speaker icon on a reply (replays it) and the play icon on your own message (your recording).
+5. Say "cloud code" in a sentence: it should be written "Claude Code". Tell Claude "when I say 'jarvis' I mean 'Javis'": it adds a vocabulary entry.
+6. Settings: turn on Barge-in (with headphones) and talk over a long answer; turn on Smart end of turn and say "I want to... and" then pause for 2 s: it should wait.
+7. Say "rename this chat to test", "open the usage panel", "start a new chat", "turn smart end of turn off".
+8. Right sidebar (top-right button): Usage, Remote (try Remote Control and open the link on your phone), Files (edit ~/claude-orchestrator's CLAUDE.md, add an agent), Agents.
+9. "Start a helper agent to find the three biggest files in my Downloads folder": approve the popup by voice, watch it in the Agents tab, and hear the result.
+10. Phone: Settings > Phone access on, then follow README > Phone / Tailscale (install Tailscale, `tailscale serve`, open the link with the token, Add to Home Screen).
+11. Before publishing the repo: replace the two test WAVs (they contain a real voice).
+
+## Spoken summary
+All twenty-two items are built, committed and tested: smoother speech that follows your audio devices, popups you can answer by voice, live transcription, barge-in, voice control of the app, helper agents, and a phone web app. Open Voice Agent Dev from the dist folder to try it, and see the How to test list in PROGRESS.md.
