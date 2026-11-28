@@ -4,6 +4,7 @@ from the microphone. Nothing is played and the mic is not used.
   .venv/bin/python tests/offline_test.py tests/two_part_question.wav
 """
 
+import os
 import sys
 import time
 from pathlib import Path
@@ -11,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from voice_agent import FRAME, SR, Listener, Transcriber  # noqa: E402
 
@@ -43,6 +45,8 @@ def main(path: str, speaking_between: tuple[float, float] | None = None):
         feed_clock["t"] = i / SR
         lis.frames.put(audio[i:i + FRAME])
         time.sleep(0.002)  # let the VAD thread keep up
+    while not lis.frames.empty():  # wait for the VAD thread to finish the backlog
+        time.sleep(0.05)
     time.sleep(1.5)
 
     print(f"{len(results)} turn(s) detected")

@@ -27,6 +27,8 @@ warnings.filterwarnings("ignore")
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "tts"))
+from coreaudio import default_input_id, device_name, reinit_portaudio  # noqa: E402
 DEFAULT_TTS_DIR = HERE / "tts"
 STT_MODEL = "mlx-community/parakeet-tdt-0.6b-v2"
 
@@ -122,6 +124,9 @@ class Listener:
         self.level = 0.0        # mic loudness of the latest block, 0..1 (for a UI meter)
         self._thread = None
         self._reset_pending = False
+        self._dev_lock = threading.RLock()
+        self._dev_thread = None
+        self._dev_id = None     # CoreAudio id of the input the stream was opened on
 
     def _on_audio(self, data, *_):
         mono = data[:, 0].copy()
@@ -129,23 +134,62 @@ class Listener:
         self.frames.put(mono)
 
     def start(self):
-        import sounddevice as sd
-
-        if self.stream:
-            return
-        self.stream = sd.InputStream(samplerate=SR, channels=1, dtype="float32", blocksize=FRAME,
-                                     callback=self._on_audio)
-        self.stream.start()
+        with self._dev_lock:
+            if self.stream:
+                return
+            self._open_stream()
         if not self._thread:
             self._thread = threading.Thread(target=self._run, daemon=True)
             self._thread.start()
+        if not self._dev_thread:
+            self._dev_thread = threading.Thread(target=self._follow_default_device, daemon=True)
+            self._dev_thread.start()
+
+    def _open_stream(self):
+        """Open the mic on the CURRENT macOS default input. PortAudio caches the device list when it
+        initialises, so if the default changed since then, re-initialise it first (no streams are
+        open in this process at that point)."""
+        import sounddevice as sd
+
+        dev = default_input_id()
+        if dev is not None and dev != self._dev_id and self._dev_id is not None:
+            reinit_portaudio()
+        self._dev_id = dev
+        self.stream = sd.InputStream(samplerate=SR, channels=1, dtype="float32", blocksize=FRAME,
+                                     callback=self._on_audio)
+        self.stream.start()
+
+    def _close_stream(self):
+        if self.stream:
+            try:
+                self.stream.stop()
+                self.stream.close()
+            except Exception:
+                pass
+            self.stream = None
+
+    def _follow_default_device(self):
+        """Item 4: when the macOS default input changes (e.g. AirPods connect), move the mic to it."""
+        while True:
+            time.sleep(1.0)
+            dev = default_input_id()
+            if dev is None or dev == self._dev_id:
+                continue
+            with self._dev_lock:
+                if not self.stream:
+                    continue                 # reopened on the new default by the next start()
+                status(f"  mic: default input changed to {device_name(dev) or dev}")
+                self._close_stream()
+                try:
+                    self._open_stream()
+                except Exception as e:
+                    status(f"  mic: could not open the new input: {e}")
+                    self._dev_id = dev
 
     def stop(self):
         """Close the mic (the macOS mic indicator goes off) and drop any half-heard turn."""
-        if self.stream:
-            self.stream.stop()
-            self.stream.close()
-            self.stream = None
+        with self._dev_lock:
+            self._close_stream()
         self.level = 0.0
         while not self.frames.empty():  # drop audio captured before the mic was closed
             try:
