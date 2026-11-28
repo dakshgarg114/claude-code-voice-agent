@@ -23,6 +23,7 @@ import intents
 import recordings
 import turn_end
 import vocab
+import app_info
 from app_tools import build_app_server
 from orchestrator import AgentHub
 from workspace import DEFAULT_WORKSPACE
@@ -55,6 +56,7 @@ DEFAULT_SETTINGS = {
     "phone_token": None,         # auth token for the phone server (generated on first start)
     "max_agent_depth": 3,        # items 9/11: how deep the helper-agent tree may grow
     "max_agents": 6,             # items 9/11: helper agents active at once
+    "source_dir": None,          # R2: the app's source code folder (None = detected at runtime)
 }
 
 
@@ -482,7 +484,8 @@ class Engine:
         APP_TOOLS.clear()
         APP_TOOLS.update(app_tool_names)
         opts.system_prompt = {**opts.system_prompt,
-                              "append": opts.system_prompt["append"] + "\n" + vocab.vocab_prompt(VOCAB_FILE)}
+                              "append": opts.system_prompt["append"] + "\n" + vocab.vocab_prompt(VOCAB_FILE)
+                              + "\n" + app_info.about_block(self)}   # R2: the app it runs in
         opts.can_use_tool = self._can_use_tool
         opts.allowed_tools = []   # every decision goes through _can_use_tool (popups, full access)
         client = ClaudeSDKClient(options=opts)
