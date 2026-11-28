@@ -173,6 +173,9 @@ class Engine:
         if not self.models_ready or self.listener is None:
             return
         lst = self.listener
+        if lst.stream is not None:
+            # the user is talking through the phone: close the Mac mic so the two streams never mix
+            self.set_listening(False)
         if lst._thread is None:
             lst._thread = threading.Thread(target=lst._run, daemon=True, name="vad")
             lst._thread.start()
