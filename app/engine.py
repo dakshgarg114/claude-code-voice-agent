@@ -61,6 +61,23 @@ DEFAULT_SETTINGS = {
     "max_agent_depth": 3,        # items 9/11: how deep the helper-agent tree may grow
     "max_agents": 6,             # items 9/11: helper agents active at once
     "source_dir": None,          # R2: the app's source code folder (None = detected at runtime)
+    "mode": "voice",             # R8: "voice" (mic + spoken replies) or "typing" (no mic, written replies)
+}
+
+TYPING_PROMPT = """\
+# Typing mode
+The user is typing to you in a chat window and reading your replies on screen. Speech is off: don't
+use the mcp__kokoro-tts__ tools. Answer with normal written replies; markdown (headings, lists, code
+blocks, links) is fine and is rendered. Be as complete as the question needs.
+In the app, the user can also control the app itself through your mcp__app__ tools (chats, settings,
+panels, helper agents, voice/typing mode). Use them when asked.
+"""
+
+MODE_NOTES = {
+    "typing": "[App note: the user switched to typing mode. From now on don't speak (the speak tool is "
+              "off); reply in writing, markdown is fine.]",
+    "voice": "[App note: the user switched back to voice mode. From now on answer out loud with the "
+             "speak tool again, short and conversational, as the voice-mode rules say.]",
 }
 
 
@@ -125,6 +142,7 @@ class Engine:
         self.prompts: dict[str, dict] = {}   # open popups: id -> {"data": ..., "future": ...}
         self.hub = AgentHub(self)            # items 9/11: helper agents (own SDK sessions)
         self.direct_agent = None             # R4: while an agent view is open, speech goes to that agent
+        self.pending_note = None             # R8: told to Claude with the next message (mode switches)
 
     def extra_app_tools(self):
         """Extra in-process tools for the orchestrator (mcp__app__spawn_agent etc.)."""
@@ -407,7 +425,7 @@ class Engine:
             threading.Thread(target=self._partial_worker, daemon=True, name="partials").start()
             self.models_ready = True
             self.emit({"type": "models_ready"})
-            if self.settings.get("auto_listen") and self.settings.get("setup_completed"):
+            if self.settings.get("auto_listen") and self.settings.get("setup_completed") and not self.typing():
                 self.set_listening(True)   # R6: never while the setup wizard hasn't been completed
             self._push_state(force=True)
         except Exception as e:
@@ -545,7 +563,29 @@ class Engine:
     def _client_key(self):
         s = self.settings
         return (self.chat["id"], self.chat["cwd"], bool(s["mute"]), tuple(s["allow"]), s["model"],
-                bool(s.get("full_access")))
+                bool(s.get("full_access")), self.typing())
+
+    def typing(self) -> bool:
+        """R8: typing mode: no mic, no speech, written replies."""
+        return self.settings.get("mode") == "typing"
+
+    def set_mode(self, mode: str) -> dict:
+        """R8: switch between voice and typing mode (saved in the settings). The session is rebuilt with
+        that mode's prompt (same conversation), and Claude gets a short note with the next message."""
+        mode = "typing" if str(mode).strip().lower().startswith("typ") else "voice"
+        if mode != self.settings.get("mode"):
+            self.pending_note = MODE_NOTES[mode]
+        self.update_settings({"mode": mode})
+        if mode == "typing":
+            self.stop_speech()
+            if self.listening:
+                self.set_listening(False)
+        elif self.settings.get("auto_listen") and self.settings.get("setup_completed") and \
+                self.models_ready and not self.listening:
+            self.set_listening(True)
+        self.emit({"type": "settings", "settings": self.settings})
+        self._push_state(force=True)
+        return self.settings
 
     async def _ensure_client(self):
         async with self.client_lock:
@@ -560,7 +600,7 @@ class Engine:
 
         args = SimpleNamespace(cwd=self.chat["cwd"], model=self.settings["model"],
                                allow=list(self.settings["allow"]), tts_dir=str(va.DEFAULT_TTS_DIR),
-                               mute_tts=bool(self.settings["mute"]))
+                               mute_tts=bool(self.settings["mute"]) or self.typing())
         opts = va.build_options(args, self.state_file, stop_file=self.stop_file,
                                 resume=self.chat.get("session_id"), sink_file=self.sink_file)
         app_server, app_tool_names = build_app_server(self)
@@ -570,6 +610,8 @@ class Engine:
         opts.system_prompt = {**opts.system_prompt,
                               "append": opts.system_prompt["append"] + "\n" + vocab.vocab_prompt(VOCAB_FILE)
                               + "\n" + app_info.about_block(self)}   # R2: the app it runs in
+        if self.typing():   # R8: the voice-mode rules don't apply
+            opts.system_prompt["append"] = opts.system_prompt["append"].replace(va.VOICE_PROMPT, TYPING_PROMPT)
         opts.can_use_tool = self._can_use_tool
         opts.allowed_tools = []   # every decision goes through _can_use_tool (popups, full access)
         client = ClaudeSDKClient(options=opts)
@@ -590,6 +632,8 @@ class Engine:
         popup the user answers by click or voice. AskUserQuestion always becomes a popup."""
         from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
+        if self.typing() and not getattr(ctx, "agent_id", None) and name.startswith("mcp__kokoro-tts__"):
+            return PermissionResultDeny(message="Typing mode: speech is off. Reply in writing instead.")
         if self.turn_mode == "background" and not getattr(ctx, "agent_id", None) and (
                 name.startswith("mcp__kokoro-tts__") or name == "AskUserQuestion"):
             return PermissionResultDeny(message="This is a background update from a helper agent. Stay "
@@ -749,6 +793,8 @@ class Engine:
         self._add_message({"role": "user", "text": text, "via": via, "audio": audios or [],
                            **({"hidden": True, "background": mode == "background"} if hidden else {})})
         query = text
+        if self.pending_note and not hidden:     # R8: the mode just changed
+            query, self.pending_note = f"{self.pending_note}\n\n{query}", None
         if context:
             query = (f"[Background updates from helper agents since your last reply. Don't mention them "
                      f"unless the user asks about them:\n{context}]\n\n{text}")

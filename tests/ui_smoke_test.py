@@ -157,8 +157,9 @@ def main():
         print("AGENT VIEW:", opened, av, "direct_agent while open:", direct_open, "after:", engine.direct_agent, flush=True)
         engine.hub.agents.pop("z1", None)
         time.sleep(1)
-        wsc = workspace_change_checks(win, engine)
-        print("WORKSPACE CHANGE:", json.dumps(wsc), flush=True)
+        wsc = mode_checks(win, engine)       # R8 (auto_listen is off here, so the mic never opens)
+        wsc.update(workspace_change_checks(win, engine))
+        print("MODE + WORKSPACE CHANGE:", json.dumps(wsc), flush=True)
         lib = library_checks(win)
         print("LIBRARY:", json.dumps(lib), flush=True)
         result["fail"] = [k for k, v in lib.items() if v is not True]
@@ -202,6 +203,22 @@ def main():
         os._exit(1)
     print("UI SMOKE OK", flush=True)
     os._exit(0)
+
+
+def mode_checks(win, engine):
+    """R8: the voice/typing toggle renders, switching saves the mode, typing hides the mic button."""
+    js = win.evaluate_js
+    out = {"mode_toggle": js('[...document.querySelectorAll("#mode-toggle button")].map(b => b.dataset.mode + (b.classList.contains("on") ? "*" : "")).join(",")') == "voice*,typing"}
+    js('document.querySelector("#mode-toggle [data-mode=typing]").click()')
+    time.sleep(1)
+    saved = json.loads((data / "settings.json").read_text()).get("mode")
+    out["typing_saved"] = saved == "typing" and engine.settings["mode"] == "typing"
+    out["typing_ui"] = js('document.querySelector("#mode-toggle [data-mode=typing]").classList.contains("on") && getComputedStyle(document.getElementById("mic-btn")).display === "none" && document.getElementById("input").placeholder === "Type a message…"')
+    out["typing_mic_off"] = not engine.listening
+    js('document.querySelector("#mode-toggle [data-mode=voice]").click()')
+    time.sleep(1)
+    out["voice_back"] = engine.settings["mode"] == "voice" and js('getComputedStyle(document.getElementById("mic-btn")).display !== "none"')
+    return out
 
 
 def workspace_change_checks(win, engine):

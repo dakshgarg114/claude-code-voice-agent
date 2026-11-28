@@ -299,6 +299,11 @@ input[type=range] { accent-color: var(--accent); width: 130px; }
   .sidebar { position: absolute; z-index: 10; height: 100%; box-shadow: var(--shadow); }
   .column { padding: 0 16px; }
 }
+/* R8: voice / typing mode */
+.mode-toggle { display: inline-flex; border: 1px solid var(--border); border-radius: 99px; padding: 2px; background: var(--surface); margin-right: 6px; }
+.mode-toggle button { border: 0; background: transparent; color: var(--text-3); font-size: 12px; padding: 4px 10px; border-radius: 99px; cursor: pointer; }
+.mode-toggle button.on { background: var(--accent-soft); color: var(--text-2); font-weight: 600; }
+.typing-mode #mic-btn { display: none; }
 </style>
 </head>
 <body>
@@ -332,6 +337,8 @@ input[type=range] { accent-color: var(--accent); width: 130px; }
       </button>
       <div id="chat-title"></div>
       <div class="spacer"></div>
+      <div class="mode-toggle" id="mode-toggle" role="group" aria-label="Voice or typing mode" title="Voice mode: talk and hear replies. Typing mode: mic and speech off, full written replies.">
+        <button data-mode="voice">🎙 Voice</button><button data-mode="typing">⌨ Typing</button></div>
       <div class="pill" id="state-pill" data-state="loading"><span class="dot"></span><span id="state-label">Loading…</span></div>
       <button class="icon-btn" id="toggle-right" title="Usage, Remote Control, agents and skills">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/></svg>
@@ -700,6 +707,10 @@ function renderFolder() {
 
 function renderState() {
   const st = S.state;
+  const typing = (S.settings || {}).mode === "typing";   // R8
+  app.classList.toggle("typing-mode", typing);
+  document.querySelectorAll("#mode-toggle button").forEach((b) => b.classList.toggle("on", b.dataset.mode === (typing ? "typing" : "voice")));
+  $("input").placeholder = typing ? "Type a message…" : "Talk, or type a message…";
   app.dataset.state = st;
   $("state-pill").dataset.state = st;
   $("state-label").textContent = STATE_LABEL[st] || st;
@@ -717,7 +728,8 @@ function renderState() {
   const sub = !S.models_ready ? "Loading speech recognition…" :
     S.listening ? "I'm listening. Just start talking." : "Turn on the mic, or type below.";
   $("hero-sub").textContent = sub;
-  $("hint").textContent = S.listening
+  $("hint").textContent = typing ? "Typing mode: Enter to send · Shift+Enter for a new line · replies are written, not spoken"
+    : S.listening
     ? `Pause for ${Number(S.settings.silence || 1).toFixed(1)} s to send what you said · Esc stops Claude`
     : "Enter to send · Shift+Enter for a new line · Esc stops Claude";
   if (S.busy) showTyping(); else removeTyping();
@@ -969,6 +981,12 @@ function send() {
 $("send-btn").onclick = () => {
   if (S.busy || S.state === "speaking") api.stop(); else send();
 };
+// R8: voice / typing mode switch
+document.querySelectorAll("#mode-toggle button").forEach((b) => b.onclick = async () => {
+  if (((S.settings || {}).mode || "voice") === b.dataset.mode) return;
+  S.settings = await api.set_mode(b.dataset.mode);
+  renderState(); fillSettings();
+});
 $("mic-btn").onclick = async () => {
   S.listening = await api.set_listening(!S.listening);
   renderState();

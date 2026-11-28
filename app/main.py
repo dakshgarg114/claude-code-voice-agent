@@ -43,6 +43,10 @@ class Api:
     def set_listening(self, on):
         return self._engine.set_listening(bool(on))
 
+    def set_mode(self, mode):
+        """R8: "voice" or "typing"."""
+        return self._engine.set_mode(str(mode))
+
     def stop(self):
         self._engine.stop()
 

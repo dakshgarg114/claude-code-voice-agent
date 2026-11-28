@@ -49,7 +49,7 @@ TTS_SR = 24000
 ALLOWED = {
     "get_state", "send_text", "set_listening", "stop", "new_chat", "open_chat", "delete_chat",
     "update_settings", "answer_prompt", "replay", "get_recording", "get_vocabulary", "stop_agent",
-    "get_agents", "get_agent", "message_agent", "set_direct_agent", "phone_info", "set_ui_playing",
+    "set_mode", "get_agents", "get_agent", "message_agent", "set_direct_agent", "phone_info", "set_ui_playing",
     "rename_chat", "ws_list", "ws_read", "lib_list", "lib_read",
 }
 # Deliberately NOT allowed: choose_folder, open_vocabulary, open_url (act on the Mac's screen),

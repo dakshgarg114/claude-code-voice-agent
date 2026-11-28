@@ -132,6 +132,7 @@ def build_app_server(engine):
                  for k, (key, _) in SETTABLE.items()]
         lines.append(f"allowed_tools: {', '.join(st.get('allow') or []) or '(only safe read-only tools)'}")
         lines.append(f"workspace_folder: {st.get('cwd')}")
+        lines.append(f"mode: {st.get('mode', 'voice')} (change with set_mode)")
         return _ok("\n".join(lines))
 
     @add
@@ -299,6 +300,19 @@ def build_app_server(engine):
         idx = spoken[-n]
         engine.defer(lambda: engine.replay(idx))
         return _ok("Replaying it after this reply. Don't speak again in this reply.")
+
+    # ---------------------------------------------------------------- R8: voice / typing mode
+    @add
+    @tool("set_mode", "Switch the app between 'voice' mode (mic on, you answer out loud, short) and "
+          "'typing' mode (mic off, no speech, full written replies with markdown). Use when the user says "
+          "e.g. 'switch to typing mode' or 'back to voice mode'. Happens right after this reply, so "
+          "confirm in a few words first.", {"mode": str})
+    async def set_mode(args):
+        mode = "typing" if str(args.get("mode", "")).strip().lower().startswith("typ") else "voice"
+        if mode == engine.settings.get("mode", "voice"):
+            return _ok(f"Already in {mode} mode.")
+        engine.defer(lambda: engine.set_mode(mode))
+        return _ok(f"Switching to {mode} mode after this reply.")
 
     # ---------------------------------------------------------------- R7: workspace folder
     WS_OPTIONS = [("Copy the current setup", "copy"), ("Move it", "move"),
