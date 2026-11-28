@@ -1,0 +1,112 @@
+"""Smart end of turn (item 20).
+
+If the transcript so far looks unfinished ("... and um."), wait longer before ending the
+user's turn. Stdlib only.
+"""
+
+from __future__ import annotations
+
+import re
+
+EXTENDED_SILENCE_S = 3.0
+
+# Words that, when they are the last word, suggest the speaker isn't done.
+TRAILING_WORDS = {
+    # fillers
+    "uh", "um", "umm", "uhm", "erm", "er", "ah", "hmm", "mm",
+    # conjunctions / connectors
+    "and", "so", "like", "but", "because", "cause", "cuz", "or", "nor", "then", "if", "that",
+    "which", "who", "whose", "where", "when", "while", "although", "though", "unless",
+    "whether", "than", "plus",
+    # articles / determiners / pronoun subjects
+    "the", "a", "an", "my", "your", "our", "their", "his", "its", "i", "we",
+    # prepositions
+    "to", "of", "with", "for", "in", "on", "at", "from", "about", "into", "onto", "by",
+    "through", "over", "under", "between", "without", "via", "per", "as", "towards", "toward",
+    # auxiliaries / modals
+    "is", "are", "was", "were", "am", "be", "been", "being", "can", "could", "should",
+    "would", "will", "shall", "may", "might", "must", "do", "does", "did", "have", "has",
+    "had", "gonna", "wanna", "let's",
+}
+
+TRAILING_PHRASES = {
+    ("you", "know"), ("i", "mean"), ("kind", "of"), ("sort", "of"), ("and", "then"),
+    ("as", "well", "as"), ("such", "as"), ("in", "order", "to"), ("so", "that"),
+    ("or", "something"), ("let", "me", "see"), ("let", "me", "think"),
+}
+
+# Common complete endings that would otherwise trip the word list.
+COMPLETE_ENDINGS = {
+    ("think", "so"), ("hope", "so"), ("guess", "so"), ("believe", "so"), ("not", "so"),
+    ("do", "so"), ("said", "so"), ("even", "so"), ("and", "so", "on"),
+    ("like", "that"), ("about", "that"), ("do", "that"), ("did", "that"), ("is", "that"),
+    ("for", "that"), ("with", "that"), ("all", "that"), ("of", "that"), ("on", "that"),
+    ("to", "that"), ("try", "that"), ("change", "that"), ("fix", "that"), ("undo", "that"),
+    ("remove", "that"), ("delete", "that"), ("read", "that"), ("repeat", "that"),
+    ("say", "that"), ("see", "that"), ("know", "that"), ("love", "that"), ("like", "that"),
+    ("i", "do"), ("you", "do"), ("we", "do"), ("they", "do"), ("i", "did"), ("i", "can"),
+    ("you", "can"), ("i", "will"), ("you", "will"), ("i", "am"), ("i", "have"),
+    ("i", "would"), ("i", "could"), ("i", "should"), ("it", "is"), ("that", "is"),
+    ("there", "is"), ("here", "it", "is"), ("go", "ahead", "and", "do"), ("i", "was"),
+    ("it", "was"), ("you", "are"), ("we", "are"), ("they", "are"), ("it", "does"),
+    ("it", "did"), ("it", "will"), ("it", "can"), ("it", "has"), ("i", "had"),
+    ("me", "too"), ("what's", "that"), ("what", "is", "that"), ("what", "was", "that"),
+    ("who", "is", "that"), ("why", "is", "that"), ("how", "is", "that"), ("we", "have"),
+    ("you", "have"), ("they", "have"), ("i", "think", "so"), ("as", "well"), ("look", "into", "it"), ("turn", "it", "on"), ("log", "in"),
+    ("sign", "in"), ("come", "in"), ("check", "in"), ("plug", "in"), ("zoom", "in"),
+    ("turn", "on"), ("hold", "on"), ("go", "on"), ("carry", "on"), ("move", "on"),
+    ("come", "on"), ("switch", "on"), ("log", "on"), ("keep", "going"),
+}
+
+SHORT_COMPLETE = {
+    "yes", "yeah", "yep", "yup", "no", "nope", "nah", "ok", "okay", "thanks", "thank you",
+    "stop", "sure", "right", "correct", "done", "cancel", "go ahead", "do it", "please",
+    "never mind", "nevermind", "exactly", "great", "perfect", "cool", "alright", "all right",
+    "got it", "sounds good", "not now", "later", "wait", "pause", "continue", "next",
+}
+
+_WORD_RX = re.compile(r"[a-z0-9']+")
+
+
+def seems_unfinished(text: str) -> bool:
+    """True when the transcript so far looks like the speaker will keep going."""
+    if not text:
+        return False
+    t = text.strip().lower().replace("’", "'")
+    if not t:
+        return False
+    # Trailing closing quotes/brackets don't change the verdict.
+    t = t.rstrip("\"')]} ")
+    if not t:
+        return False
+    if t.endswith("?"):
+        return False
+    if t.endswith("...") or t.endswith("…") or t[-1] in ",-–—:;&+/":
+        return True
+    t = t.rstrip(".!;\"') ")
+    if not t:
+        return False
+    words = _WORD_RX.findall(t)
+    if not words:
+        return False
+    if " ".join(words) in SHORT_COMPLETE:
+        return False
+    for n in (4, 3, 2):
+        if len(words) >= n and tuple(words[-n:]) in COMPLETE_ENDINGS:
+            return False
+    for n in (3, 2):
+        if len(words) >= n and tuple(words[-n:]) in TRAILING_PHRASES:
+            return True
+    return words[-1] in TRAILING_WORDS
+
+
+class TurnEndPolicy:
+    def __init__(self, silence_s: float, smart: bool = True):
+        self.silence_s = float(silence_s)
+        self.smart = bool(smart)
+
+    def needed_silence(self, partial_text: str) -> float:
+        """Seconds of silence needed to end the turn given the transcript so far."""
+        if self.smart and seems_unfinished(partial_text):
+            return max(self.silence_s, EXTENDED_SILENCE_S)
+        return self.silence_s

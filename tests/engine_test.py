@@ -38,7 +38,11 @@ def run(lines, linger=0.0, model="claude-haiku-5-5", settings=None, on_event=Non
             return
         if ev["type"] == "message":
             m = ev["message"]
-            print(f"  [{m['role']}/{m.get('kind', '')}] {m['text'][:160]}", flush=True)
+            hid = " (hidden: repeats speech)" if m.get("dup") else ""
+            print(f"  [{m['role']}/{m.get('kind', '')}]{hid} {m['text'][:160]}", flush=True)
+        elif ev["type"] == "message_update":
+            m = ev["message"]
+            print(f"  [update #{ev['index']}] dup={m.get('dup')} {m['text'][:80]}", flush=True)
         elif ev["type"] == "prompt":
             print(f"  [prompt] {json.dumps(ev)[:300]}", flush=True)
             if answer:

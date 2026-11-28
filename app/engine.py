@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import numpy as np
 
 import voice_agent as va
+import fuzzy
 import intents
 
 DATA_DIR = Path(os.environ.get("VOICE_AGENT_DATA_DIR") or Path.home() / "Library" / "Application Support" / "Voice Agent Dev")
@@ -68,6 +69,7 @@ class Engine:
         self.turn_idle = None       # set while no turn is running
         self.turn_t0 = 0.0
         self.first_speak = None
+        self.turn_start_idx = 0
         self.prompts: dict[str, dict] = {}   # open popups: id -> {"data": ..., "future": ...}
 
     # ------------------------------------------------------------ public API (any thread)
@@ -434,6 +436,7 @@ class Engine:
             self._end_turn()
 
     def _begin_turn(self):
+        self.turn_start_idx = len(self.chat["messages"])
         self.busy = True
         self.turn_idle.clear()
         self.turn_t0 = time.perf_counter()
@@ -510,10 +513,27 @@ class Engine:
 
     def _add_message(self, m: dict):
         m = {**m, "t": _now()}
+        if m.get("role") == "assistant" and m.get("kind") in ("text", "speech"):
+            self._mark_repeats(m)
         self.chat["messages"].append(m)
         self.chat["updated"] = m["t"]
-        self.emit({"type": "message", "chat_id": self.chat["id"], "message": m})
+        self.emit({"type": "message", "chat_id": self.chat["id"], "message": m,
+                   "index": len(self.chat["messages"]) - 1})
         self._save_chat()
+
+    def _mark_repeats(self, new: dict):
+        """Item 10: hide a written line that only repeats what was spoken in the same turn."""
+        turn = self.chat["messages"][self.turn_start_idx:]
+        spoken = [x["text"] for x in turn if x.get("kind") == "speech"]
+        if new["kind"] == "text":
+            if spoken and fuzzy.is_repeat_of_any(new["text"], spoken):
+                new["dup"] = True
+            return
+        spoken.append(new["text"])
+        for i, x in enumerate(turn, start=self.turn_start_idx):
+            if x.get("kind") == "text" and not x.get("dup") and fuzzy.is_repeat_of_any(x["text"], spoken):
+                x["dup"] = True
+                self.emit({"type": "message_update", "chat_id": self.chat["id"], "index": i, "message": x})
 
     def _save_chat(self):
         if self.chat["messages"]:

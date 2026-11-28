@@ -463,6 +463,7 @@ function renderMessage(m) {
     el.className = "speech";
     el.innerHTML = `<span class="spk" title="Spoken aloud">${ICON.speaker}</span>${esc(m.text)}`;
   } else if (m.kind === "text") {
+    if (m.dup) return;   // only repeats the spoken text (item 10)
     el = document.createElement("div");
     el.className = "written";
     el.innerHTML = md(m.text);
@@ -673,6 +674,11 @@ window.__engine = (ev) => {
       renderMessage(ev.message);
       if (ev.message.role === "user") { S.busy = true; showTyping(); }
       scrollDown();
+      break;
+    case "message_update":
+      if (!S.chat || ev.chat_id !== S.chat.id) break;
+      S.chat.messages[ev.index] = ev.message;
+      renderChat();
       break;
     case "turn_done":
       S.busy = false; removeTyping();
