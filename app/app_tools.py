@@ -3,6 +3,8 @@ as mcp__app__<name>). Each tool calls back into the Engine."""
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
+import library
+
 
 def _ok(text: str) -> dict:
     return {"content": [{"type": "text", "text": text}]}
@@ -182,15 +184,107 @@ def build_app_server(engine):
         engine.defer(lambda: engine.set_listening(bool(args["on"])))
         return _ok(f"Mic will turn {'on' if args['on'] else 'off'} after this reply.")
 
+    PANEL_ALIASES = {"library": "agents_skills", "skills": "agents_skills", "files": "agents_skills",
+                     "agents_and_skills": "agents_skills", "agents_&_skills": "agents_skills"}
+
     @add
-    @tool("open_panel", "Open a panel of the app's right sidebar: usage, remote, files, agents; "
-          "or 'settings', or 'close' to hide the sidebar.", {"panel": str})
+    @tool("open_panel", "Open a panel of the app's right sidebar: usage, remote, agents_skills (the "
+          "Agents & Skills library: agent types and skills in the workspace), agents (running helper "
+          "agents); or 'settings', or 'close' to hide the sidebar.", {"panel": str})
     async def open_panel(args):
-        panel = args["panel"].strip().lower()
-        if panel not in ("usage", "remote", "files", "agents", "settings", "close"):
-            return _err("panel must be usage, remote, files, agents, settings or close.")
+        panel = args["panel"].strip().lower().replace(" ", "_").replace("-", "_")
+        panel = PANEL_ALIASES.get(panel, panel)
+        if panel not in ("usage", "remote", "agents_skills", "agents", "settings", "close"):
+            return _err("panel must be usage, remote, agents_skills, agents, settings or close.")
         engine.emit({"type": "ui", "action": "open_panel", "panel": panel})
         return _ok(f"Opened {panel}.")
+
+    # ---------------------------------------------------------------- agents & skills (R5)
+    def lib_changed():
+        engine.emit({"type": "library"})
+
+    @add
+    @tool("list_agent_types", "List the agent types defined in the workspace (.claude/agents/): "
+          "name, description, tools, and whether each is enabled.", {})
+    async def list_agent_types(_args):
+        items = library.list_items(engine._ws_root())["agents"]
+        return _ok("\n".join(f"{a['name']}{'' if a['enabled'] else ' (disabled)'}: {a['description']}"
+                             f" [tools: {', '.join(a['tools']) or 'all'}]" for a in items) or "(none)")
+
+    @add
+    @tool("list_skills", "List the skills defined in the workspace (.claude/skills/): name, "
+          "description, and whether each is enabled.", {})
+    async def list_skills(_args):
+        items = library.list_items(engine._ws_root())["skills"]
+        return _ok("\n".join(f"{s['name']}{'' if s['enabled'] else ' (disabled)'}: {s['description']}"
+                             for s in items) or "(none)")
+
+    @add
+    @tool("create_agent_type", "Create a new agent type (a subagent definition in the workspace's "
+          ".claude/agents/). name: short, becomes a lowercase-dashed id. description: what it does "
+          "and when to use it. instructions: its system prompt, in second person. tools: comma list "
+          "such as 'Read, Grep, Glob, Edit, Write, Bash, WebSearch, WebFetch' (empty = Read, Grep, "
+          "Glob; 'all' = every tool). Never overwrites an existing one.",
+          {"name": str, "description": str, "instructions": str, "tools": str})
+    async def create_agent_type(args):
+        try:
+            it = library.create_agent(engine._ws_root(), args.get("name", ""), args.get("description", ""),
+                                      args.get("instructions", ""), args.get("tools", ""))
+        except Exception as e:
+            return _err(str(e))
+        lib_changed()
+        return _ok(f"Created agent type '{it['id']}' ({it['path']}), tools: "
+                   f"{', '.join(it['tools']) or 'all'}.")
+
+    @add
+    @tool("create_skill", "Create a new skill in the workspace (.claude/skills/<name>/SKILL.md). "
+          "name: short, becomes a lowercase-dashed id. description: what it does and when to use it "
+          "(this is how it gets picked). instructions: the steps, in markdown. Never overwrites an "
+          "existing one.", {"name": str, "description": str, "instructions": str})
+    async def create_skill(args):
+        try:
+            it = library.create_skill(engine._ws_root(), args.get("name", ""), args.get("description", ""),
+                                      args.get("instructions", ""))
+        except Exception as e:
+            return _err(str(e))
+        lib_changed()
+        return _ok(f"Created skill '{it['id']}' ({it['path']}).")
+
+    @add
+    @tool("set_agent_or_skill_enabled", "Disable or re-enable an agent type or a skill. kind: "
+          "'agent' or 'skill'. Disabled ones stay in the library but aren't loaded.",
+          {"kind": str, "name": str, "enabled": bool})
+    async def set_agent_or_skill_enabled(args):
+        try:
+            root = engine._ws_root()
+            item_id = library.resolve(root, args["kind"], args["name"])
+            it = library.set_enabled(root, args["kind"], item_id, _bool(args["enabled"]))
+        except Exception as e:
+            return _err(str(e))
+        lib_changed()
+        return _ok(f"{it['kind'].title()} '{it['id']}' is now {'enabled' if it['enabled'] else 'disabled'}.")
+
+    @add
+    @tool("delete_agent_or_skill", "Delete an agent type or a skill (moved to the macOS Trash). "
+          "kind: 'agent' or 'skill'. The user must confirm in a popup.", {"kind": str, "name": str})
+    async def delete_agent_or_skill(args):
+        try:
+            root = engine._ws_root()
+            kind = library._kind(args["kind"])
+            item_id = library.resolve(root, kind, args["name"])
+        except Exception as e:
+            return _err(str(e))
+        ok = await engine._open_prompt({"kind": "permission", "tool": "delete_agent_or_skill",
+                                        "label": f"Delete {kind} “{item_id}”",
+                                        "detail": f"Move the {kind} “{item_id}” to the Trash?"})
+        if ok is not True:
+            return _ok("The user didn't confirm; nothing was deleted.")
+        try:
+            library.delete(root, kind, item_id)
+        except Exception as e:
+            return _err(str(e))
+        lib_changed()
+        return _ok(f"Moved the {kind} '{item_id}' to the Trash.")
 
     @add
     @tool("replay_message", "Play one of your earlier spoken replies again. which: 'last' (default), "

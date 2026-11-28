@@ -82,6 +82,53 @@ class Api:
     def ws_new(self, kind, name):
         return self._engine.ws_new(kind, name)
 
+    # Agents & Skills panel (round 2, R5); logic in library.py
+    def _lib(self, fn, *args):
+        import library
+        try:
+            res = getattr(library, fn)(self._engine._ws_root(), *args)
+            return {"ok": True, **res} if isinstance(res, dict) else {"ok": True}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def lib_list(self):
+        return self._lib("list_items")
+
+    def lib_read(self, kind, item_id):
+        return self._lib("read_item", kind, item_id)
+
+    def lib_save(self, kind, item_id, content):
+        return self._lib("write_item", kind, item_id, content)
+
+    def lib_create(self, kind, name, description, instructions, tools=None):
+        if str(kind).startswith("agent"):
+            return self._lib("create_agent", name, description, instructions, tools)
+        return self._lib("create_skill", name, description, instructions)
+
+    def lib_duplicate(self, kind, item_id):
+        return self._lib("duplicate", kind, item_id)
+
+    def lib_set_enabled(self, kind, item_id, enabled):
+        return self._lib("set_enabled", kind, item_id, bool(enabled))
+
+    def lib_delete(self, kind, item_id):
+        return self._lib("delete", kind, item_id)
+
+    def lib_start_agent(self, agent_type, task):
+        if not str(task or "").strip():
+            return {"ok": False, "error": "Say what the agent should do."}
+        fn = getattr(self._engine.hub, "spawn_from_ui", None)
+        if fn is None:
+            return {"ok": False, "error": "not available"}
+        try:
+            res = fn(str(agent_type), str(task).strip())
+            if hasattr(res, "__await__"):
+                import asyncio
+                res = asyncio.run_coroutine_threadsafe(res, self._engine.loop).result(timeout=60)
+            return res if isinstance(res, dict) else {"ok": bool(res)}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
     def rename_chat(self, chat_id, title):
         return self._engine.rename_chat(chat_id, title)
 
