@@ -41,6 +41,15 @@ MIN_SPEECH_S = 0.25         # ignore clicks / coughs shorter than this
 MAX_UTTERANCE_S = 60.0
 PRE_ROLL_S = 0.3            # audio kept from just before speech was detected
 ECHO_GUARD_S = 0.4          # keep ignoring the mic this long after Claude stops talking
+PARTIAL_EVERY_S = 0.4       # live transcription: re-transcribe the growing utterance this often
+# Barge-in (talking over Claude): while it speaks, the mic also hears its voice, so a stricter test
+# is used: confident VAD AND louder than the running echo level, for a quarter of a second.
+BARGE_PROB = 0.85
+BARGE_RATIO = 2.5           # mic level must be this many times the echo floor
+BARGE_MIN_RMS = 0.01
+BARGE_S = 0.25
+ECHO_WINDOW_S = 1.5         # echo level = 90th percentile of the mic level over this window...
+ECHO_WARMUP_S = 0.5         # ...and no barge-in until this much of Claude's voice has been heard
 
 # Tools Claude may use without asking. Anything else is refused (nobody can click "Allow" by voice).
 SAFE_TOOLS = {
@@ -107,7 +116,12 @@ class Transcriber:
 class Listener:
     """Captures the mic, runs Silero VAD, and emits one audio array per user turn."""
 
-    def __init__(self, on_utterance, silence_s: float, is_speaking, on_speech_start=None):
+    def __init__(self, on_utterance, silence_s: float, is_speaking, on_speech_start=None,
+                 on_partial=None, needed_silence=None, barge_in=False, on_barge_in=None):
+        """on_partial(audio): called every PARTIAL_EVERY_S with the utterance so far (live text).
+        needed_silence(audio) -> seconds: asked at each pause (smart end of turn); None = fixed.
+        barge_in: keep listening while Claude speaks and call on_barge_in() when the user talks
+        over it (echo-gated); off = half duplex (the mic is ignored while Claude speaks)."""
         import torch
         from silero_vad import load_silero_vad
 
@@ -127,6 +141,11 @@ class Listener:
         self._dev_lock = threading.RLock()
         self._dev_thread = None
         self._dev_id = None     # CoreAudio id of the input the stream was opened on
+        self.on_partial = on_partial
+        self.needed_silence = needed_silence
+        self.barge_in = barge_in
+        self.on_barge_in = on_barge_in or (lambda: None)
+        self.echo_floor = 0.0   # running mic level while Claude speaks (its voice through the mic)
 
     def _on_audio(self, data, *_):
         mono = data[:, 0].copy()
@@ -204,13 +223,25 @@ class Listener:
         in_speech, voiced, silent = False, 0, 0
         muted_until = 0.0
         pending = np.zeros(0, dtype=np.float32)
+        partial_frames = max(1, int(PARTIAL_EVERY_S / FRAME_S))
+        barge_frames = max(1, int(BARGE_S / FRAME_S))
+        barge_run = 0
+        echo_levels = collections.deque(maxlen=int(ECHO_WINDOW_S / FRAME_S))
+        warmup = int(ECHO_WARMUP_S / FRAME_S)
+        needed = None           # frames of silence this pause needs (smart end of turn)
 
         def reset():
-            nonlocal utter, in_speech, voiced, silent
-            utter, in_speech, voiced, silent = [], False, 0, 0
+            nonlocal utter, in_speech, voiced, silent, barge_run, needed
+            utter, in_speech, voiced, silent, barge_run, needed = [], False, 0, 0, 0, None
             self.hearing = False
             pre_roll.clear()
             self.vad.reset_states()
+
+        def begin(frames):
+            nonlocal utter, in_speech, voiced, silent, needed
+            in_speech, utter, voiced, silent, needed = True, frames, 1, 0, None
+            self.hearing = True
+            self.on_speech_start()
 
         while True:
             frame_in = self.frames.get()
@@ -224,10 +255,14 @@ class Listener:
             while len(pending) >= FRAME:
                 frame, pending = pending[:FRAME], pending[FRAME:]
 
-                # Half duplex: drop mic audio while Claude talks, plus a short echo tail.
+                now = time.monotonic()
                 if self.is_speaking():
-                    muted_until = time.monotonic() + ECHO_GUARD_S
-                if time.monotonic() < muted_until:
+                    muted_until = now + ECHO_GUARD_S
+                echo = now < muted_until
+                if not echo and echo_levels:
+                    echo_levels.clear()
+                if echo and not self.barge_in:
+                    # Half duplex: drop mic audio while Claude talks, plus a short echo tail.
                     if in_speech or pre_roll:
                         reset()
                     continue
@@ -235,20 +270,48 @@ class Listener:
                 prob = self.vad(self.torch.from_numpy(frame), SR).item()
                 if not in_speech:
                     pre_roll.append(frame)
+                    if echo:
+                        # Barge-in: Claude is talking. Only a confident voice clearly louder than
+                        # Claude's own echo counts, for BARGE_S in a row.
+                        rms = float(np.sqrt(np.mean(frame ** 2)))
+                        ready = len(echo_levels) >= warmup
+                        if ready:
+                            self.echo_floor = float(np.percentile(echo_levels, 90))
+                        loud = ready and rms > max(self.echo_floor * BARGE_RATIO, BARGE_MIN_RMS)
+                        if not (prob >= BARGE_PROB and loud):
+                            echo_levels.append(rms)   # the user's own voice doesn't raise the floor
+                        barge_run = barge_run + 1 if (prob >= BARGE_PROB and loud) else 0
+                        if barge_run >= barge_frames:
+                            barge_run = 0
+                            begin(list(pre_roll))
+                            muted_until = 0.0
+                            self.on_barge_in()
+                        continue
                     if prob >= START_PROB:
-                        in_speech, utter, voiced, silent = True, list(pre_roll), 1, 0
-                        self.hearing = True
-                        self.on_speech_start()
+                        begin(list(pre_roll))
                     continue
 
                 utter.append(frame)
                 if prob >= START_PROB:
                     voiced += 1
-                    silent = 0
+                    silent, needed = 0, None
                 elif prob < STOP_PROB:
                     silent += 1
 
+                if self.on_partial and len(utter) % partial_frames == 0 and silent == 0:
+                    self.on_partial(np.concatenate(utter))
+
                 too_long = len(utter) * FRAME_S >= MAX_UTTERANCE_S
+                if silent >= self.silence_frames and not too_long and self.needed_silence:
+                    if needed is None:  # first check at this pause: does it sound finished?
+                        keep = len(utter) - max(silent - int(0.2 / FRAME_S), 0)
+                        try:
+                            secs = float(self.needed_silence(np.concatenate(utter[:keep])))
+                        except Exception:
+                            secs = 0.0
+                        needed = max(self.silence_frames, int(secs / FRAME_S))
+                    if silent < needed:
+                        continue
                 if silent >= self.silence_frames or too_long:
                     if voiced * FRAME_S >= MIN_SPEECH_S:
                         # trim most of the trailing silence before sending

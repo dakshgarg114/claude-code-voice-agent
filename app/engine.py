@@ -21,6 +21,7 @@ import voice_agent as va
 import fuzzy
 import intents
 import recordings
+import turn_end
 import vocab
 from app_tools import build_app_server
 from voice import AppVoice
@@ -42,6 +43,9 @@ DEFAULT_SETTINGS = {
     "prompt_timeout": 300,  # seconds a permission popup waits before it counts as "no"
     "record_voice": True,   # keep each spoken utterance as audio next to its transcript
     "keep_recordings_days": 0,   # 0 = keep forever, N = delete recordings older than N days
+    "live_transcript": True,     # show your words while you speak
+    "barge_in": False,           # talking over Claude stops it (off = half duplex)
+    "smart_turn": False,         # wait ~3 s at a pause that sounds unfinished ("and", "um"...)
 }
 
 
@@ -58,6 +62,10 @@ class Engine:
         self.vocab = vocab.Vocabulary(VOCAB_FILE)
         self.vocab.load()
         self.ui_playing = False     # the UI is playing a recording (mic ignores it, like speech)
+        self.utt_gen = 0            # utterance counter, so stale live transcripts are dropped
+        self.final_gen = 0
+        self._partial_audio = None
+        self._partial_wake = threading.Event()
 
         tmp = tempfile.gettempdir()
         self.state_file = os.path.join(tmp, f"voice-agent-dev-speaking-{os.getpid()}")
@@ -204,6 +212,11 @@ class Engine:
         self._write_json(SETTINGS_FILE, self.settings)
         if "keep_recordings_days" in changes:
             threading.Thread(target=self._cleanup_recordings, daemon=True).start()
+        if self.listener:
+            if "barge_in" in changes:
+                self.listener.barge_in = bool(changes["barge_in"])
+            if "smart_turn" in changes:
+                self.listener.needed_silence = self._needed_silence if changes["smart_turn"] else None
         if "silence" in changes and self.listener:
             self.listener.silence_frames = int(float(changes["silence"]) / va.FRAME_S)
         if new_cwd and new_cwd != self.chat["cwd"]:
@@ -273,8 +286,13 @@ class Engine:
                 self._on_utterance,
                 float(self.settings["silence"]),
                 self.speaking,
-                on_speech_start=lambda: None,   # state is polled from listener.hearing
+                on_speech_start=self._on_speech_start,
+                on_partial=self._on_partial,
+                needed_silence=self._needed_silence if self.settings.get("smart_turn") else None,
+                barge_in=bool(self.settings.get("barge_in")),
+                on_barge_in=self._on_barge_in,
             )
+            threading.Thread(target=self._partial_worker, daemon=True, name="partials").start()
             self.models_ready = True
             self.emit({"type": "models_ready"})
             if self.settings.get("auto_listen"):
@@ -284,7 +302,50 @@ class Engine:
             traceback.print_exc()
             self.emit({"type": "error", "text": f"Speech recognition failed to load: {e}"})
 
+    # ------------------------------------------------------------ live transcription, turn end, barge-in
+
+    def _on_speech_start(self):
+        self.utt_gen += 1
+
+    def _on_partial(self, audio: np.ndarray):
+        """Item 5: called by the VAD thread with the utterance so far; transcribed on another thread
+        (only the newest audio is kept, so it never falls behind)."""
+        if self.settings.get("live_transcript", True):
+            self._partial_audio = (self.utt_gen, audio)
+            self._partial_wake.set()
+
+    def _partial_worker(self):
+        while True:
+            self._partial_wake.wait()
+            self._partial_wake.clear()
+            item, self._partial_audio = self._partial_audio, None
+            if not item or item[0] <= self.final_gen:
+                continue
+            gen, audio = item
+            try:
+                text = self.vocab.apply(self.stt.transcribe(audio))
+            except Exception:
+                continue
+            if text and gen > self.final_gen:
+                self.emit({"type": "partial", "gen": gen, "text": text})
+
+    def _needed_silence(self, audio: np.ndarray) -> float:
+        """Item 20: at a pause, transcribe what was said; if it sounds unfinished, wait longer."""
+        text = self.vocab.apply(self.stt.transcribe(audio))
+        if text:
+            self.emit({"type": "partial", "gen": self.utt_gen, "text": text})
+        policy = turn_end.TurnEndPolicy(float(self.settings["silence"]), smart=True)
+        return policy.needed_silence(text)
+
+    def _on_barge_in(self):
+        """Item 7: the user talked over Claude: stop speaking at once and interrupt the turn."""
+        self.stop_speech()
+        if self.busy and self.client:
+            self._call(self._interrupt())
+        self.emit({"type": "barge_in"})
+
     def _on_utterance(self, audio: np.ndarray):
+        self.final_gen = self.utt_gen
         self.transcribing = True
         self._push_state()
         try:

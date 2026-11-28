@@ -33,6 +33,10 @@ TRAILING_PHRASES = {
     ("you", "know"), ("i", "mean"), ("kind", "of"), ("sort", "of"), ("and", "then"),
     ("as", "well", "as"), ("such", "as"), ("in", "order", "to"), ("so", "that"),
     ("or", "something"), ("let", "me", "see"), ("let", "me", "think"),
+    # an auxiliary + "you"/"we"/"I" at the very end: "and can you", "could you", "should we"
+    ("can", "you"), ("could", "you"), ("would", "you"), ("will", "you"), ("do", "you"),
+    ("did", "you"), ("can", "we"), ("could", "we"), ("should", "we"), ("shall", "we"),
+    ("can", "i"), ("could", "i"), ("should", "i"), ("do", "we"), ("are", "you"),
 }
 
 # Common complete endings that would otherwise trip the word list.

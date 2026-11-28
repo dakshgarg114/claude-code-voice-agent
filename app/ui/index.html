@@ -136,6 +136,7 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: r
 }
 .play-rec { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; color: var(--text-3); }
 .play-rec:hover { background: var(--surface-2); color: var(--accent); }
+.msg-user.partial .bubble { opacity: .6; font-style: italic; }
 .via { display: flex; justify-content: flex-end; gap: 5px; align-items: center; font-size: 11.5px; color: var(--text-3); margin: 0 4px 4px; }
 
 .msg-assistant { margin: 14px 0 6px; display: flex; gap: 14px; }
@@ -230,7 +231,7 @@ dialog {
 dialog::backdrop { background: rgba(20, 18, 15, .35); }
 .dlg-head { display: flex; align-items: center; padding: 16px 18px 6px; }
 .dlg-head h2 { font: 500 17px/1.3 var(--sans); margin: 0; flex: 1; }
-.dlg-body { padding: 6px 18px 18px; }
+.dlg-body { padding: 6px 18px 18px; max-height: 72vh; overflow-y: auto; }
 .field { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--border); }
 .field:last-child { border-bottom: 0; }
 .field .label { flex: 1; min-width: 0; }
@@ -368,6 +369,18 @@ input[type=range] { accent-color: var(--accent); width: 130px; }
     <div class="field">
       <div class="label"><b>Pause to send</b><small id="set-silence-label">1.0 s of silence ends your turn</small></div>
       <input type="range" id="set-silence" min="0.5" max="2.5" step="0.1">
+    </div>
+    <div class="field">
+      <div class="label"><b>Live transcription</b><small>Show your words while you speak</small></div>
+      <label class="switch"><input type="checkbox" id="set-live"><span class="track"></span></label>
+    </div>
+    <div class="field">
+      <div class="label"><b>Smart end of turn</b><small>At a pause that sounds unfinished (“and…”, “um”), wait about 3 s before sending</small></div>
+      <label class="switch"><input type="checkbox" id="set-smart"><span class="track"></span></label>
+    </div>
+    <div class="field">
+      <div class="label"><b>Barge-in</b><small>Talking over Claude stops it. Best with headphones; off = the mic is ignored while Claude speaks</small></div>
+      <label class="switch"><input type="checkbox" id="set-barge"><span class="track"></span></label>
     </div>
     <div class="field">
       <div class="label"><b>Keep my recordings</b><small>Each thing you say is saved as audio next to its transcript (play button on your message)</small></div>
@@ -690,6 +703,9 @@ window.__engine = (ev) => {
   switch (ev.type) {
     case "status":
       S.state = ev.state; S.listening = ev.listening; S.busy = ev.busy;
+      if (!["hearing", "transcribing"].includes(ev.state) && $("partial-bubble")) {
+        setTimeout(() => { if (!["hearing", "transcribing"].includes(S.state) && $("partial-bubble")) $("partial-bubble").remove(); }, 1500);
+      }
       renderState();
       break;
     case "level":
@@ -700,6 +716,7 @@ window.__engine = (ev) => {
       break;
     case "message":
       if (!S.chat || ev.chat_id !== S.chat.id) break;
+      if (ev.message.role === "user" && $("partial-bubble")) $("partial-bubble").remove();
       S.chat.messages.push(ev.message);
       if (app.classList.contains("is-empty")) { app.classList.remove("is-empty"); }
       if (ev.message.role === "user") {
@@ -709,6 +726,19 @@ window.__engine = (ev) => {
       if (ev.message.role === "user") { S.busy = true; showTyping(); }
       scrollDown();
       break;
+    case "partial": {
+      let el = $("partial-bubble");
+      if (!el) {
+        el = document.createElement("div");
+        el.id = "partial-bubble";
+        el.innerHTML = `<div class="via">${ICON.mic} hearing you…</div><div class="msg-user partial"><div class="bubble"></div></div>`;
+        msgs.appendChild(el);
+        app.classList.remove("is-empty");
+      }
+      el.querySelector(".bubble").textContent = ev.text;
+      scrollDown();
+      break;
+    }
     case "message_update":
       if (!S.chat || ev.chat_id !== S.chat.id) break;
       S.chat.messages[ev.index] = ev.message;
@@ -799,6 +829,9 @@ function fillSettings() {
   $("set-speak").checked = !s.mute;
   $("set-autolisten").checked = !!s.auto_listen;
   $("set-full").checked = !!s.full_access;
+  $("set-live").checked = s.live_transcript !== false;
+  $("set-smart").checked = !!s.smart_turn;
+  $("set-barge").checked = !!s.barge_in;
   $("set-keep").value = s.record_voice === false ? "-1" : String(s.keep_recordings_days || 0);
   document.querySelectorAll(".tool-toggle").forEach((b) => b.disabled = !!s.full_access);
   $("set-silence").value = s.silence;
@@ -814,6 +847,9 @@ $("set-folder-btn").onclick = chooseFolder;
 $("set-speak").onchange = (e) => save({ mute: !e.target.checked });
 $("set-autolisten").onchange = (e) => save({ auto_listen: e.target.checked });
 $("set-full").onchange = (e) => save({ full_access: e.target.checked });
+$("set-live").onchange = (e) => save({ live_transcript: e.target.checked });
+$("set-smart").onchange = (e) => save({ smart_turn: e.target.checked });
+$("set-barge").onchange = (e) => save({ barge_in: e.target.checked });
 $("set-keep").onchange = (e) => {
   const v = Number(e.target.value);
   save(v < 0 ? { record_voice: false } : { record_voice: true, keep_recordings_days: v });
