@@ -7,11 +7,17 @@ cd "$(dirname "$0")/.."
 REPO="$(pwd)"
 CLAUDE_BIN="${CLAUDE_BIN:-$(ls /Users/daksh/Desktop/Research/voice-agent/.venv/lib/python3*/site-packages/claude_agent_sdk/_bundled/claude)}"
 mkdir -p build
+HOURS="${HOURS:-2}"
+DEADLINE="$(date -v+${HOURS}H '+%H:%M')"
 
 PROMPT="You are the builder for this repo ($REPO). Read BUILD_PLAN.md and follow it exactly, \
 including every ground rule. Work through all items in the given order, committing after each one and \
 keeping PROGRESS.md current. Do not stop to ask questions: nobody is watching this session. Make sensible \
-decisions, note them in PROGRESS.md, and keep going until every item is done or explicitly blocked."
+decisions, note them in PROGRESS.md, and keep going until every item is done or explicitly blocked. \
+TIME LIMIT: you have $HOURS hours. Hard deadline $DEADLINE local time (check with the date command). \
+Use subagents in parallel to go faster. Keep the app working after every commit. About 15 minutes before \
+the deadline, stop starting new items, make sure everything committed runs, and finish PROGRESS.md \
+(including the How to test guide and the spoken summary). The process is killed shortly after the deadline."
 
 /usr/bin/python3 - "$CLAUDE_BIN" "$REPO" "$PROMPT" <<'EOF'
 import subprocess, sys
@@ -24,3 +30,10 @@ p = subprocess.Popen(
 open(f"{repo}/build/builder.pid", "w").write(str(p.pid))
 print(f"builder started, pid {p.pid}")
 EOF
+
+# Watchdog: stop the builder's whole process group 10 minutes after the deadline.
+LIMIT=$(( HOURS * 3600 + 600 ))
+/usr/bin/python3 -c "import subprocess,sys; subprocess.Popen(['/bin/bash','-c',sys.argv[1]], \
+stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)" \
+  "sleep $LIMIT; kill -TERM -\$(cat '$REPO/build/builder.pid') 2>/dev/null"
+echo "deadline $DEADLINE, hard stop after $(( LIMIT / 60 )) minutes"
