@@ -3,6 +3,7 @@ as mcp__app__<name>). Each tool calls back into the Engine."""
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
+import aec
 import library
 
 
@@ -65,6 +66,7 @@ def build_app_server(engine):
         "live_transcription": ("live_transcript", _bool),
         "smart_end_of_turn": ("smart_turn", _bool),
         "barge_in": ("barge_in", _bool),
+        "aec_mode": ("aec_mode", aec.parse_mode),    # 4.9: auto / vpio / gate
         "record_my_voice": ("record_voice", _bool),
         "keep_recordings_days": ("keep_recordings_days", _keep_days),
         "full_access": ("full_access", _bool),
@@ -82,6 +84,7 @@ def build_app_server(engine):
                "silence": "pause_to_send_seconds", "smart_turn": "smart_end_of_turn",
                "live_transcript": "live_transcription", "auto_listen": "mic_on_at_launch",
                "record_voice": "record_my_voice", "auto_resume": "auto_resume_after_limit",
+               "echo_cancellation": "aec_mode", "aec": "aec_mode",
                "warm_up": "usage_warmup", "warmup": "usage_warmup", "warm_up_usage_window": "usage_warmup"}
     CONFIRM_ON = {
         "full_access": ("Turn on full access", "Let Claude (and the helpers it starts) use every tool "
@@ -162,7 +165,7 @@ def build_app_server(engine):
 
     @add
     @tool("change_setting", "Change an app setting. name is one of: " + ", ".join(SETTABLE) +
-          ". value is the new value (true/false, or a number). Turning full_access or phone_lan on needs "
+          ". value is the new value (true/false, a number, or auto/vpio/gate for aec_mode). Turning full_access or phone_lan on needs "
           "the user's confirmation in a popup. (Workspace folder: change_workspace_folder; voice/typing: "
           "set_mode; tool permissions: set_tool_allowed.)", {"name": str, "value": str})
     async def change_setting(args):

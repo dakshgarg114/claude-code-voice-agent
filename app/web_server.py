@@ -263,19 +263,14 @@ class PhoneServer:
                     return
 
     def _update_sink_file(self):
+        """Phone listening -> phone sink; else the echo-cancelling engine's sink (4.9); else none."""
+        import aec
+
         path = getattr(self.engine, "sink_file", None)
         if not path:
             return
-        try:
-            if self._audio and self.sink_port:
-                tmp = path + ".tmp"
-                with open(tmp, "w") as f:
-                    f.write(f"127.0.0.1:{self.sink_port}")
-                os.replace(tmp, path)
-            elif os.path.exists(path):
-                os.remove(path)
-        except OSError as e:
-            print(f"phone sink file: {e}", file=sys.stderr)
+        phone = self.sink_port if (self._audio and self.sink_port) else None
+        aec.write_sink_file(path, aec.sink_target(phone, getattr(self.engine, "aec_sink_port", None)))
 
     # ------------------------------------------------------------ the web app
 

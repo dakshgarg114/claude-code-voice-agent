@@ -50,6 +50,7 @@ BARGE_MIN_RMS = 0.01
 BARGE_S = 0.25
 ECHO_WINDOW_S = 1.5         # echo level = 90th percentile of the mic level over this window...
 ECHO_WARMUP_S = 0.5         # ...and no barge-in until this much of Claude's voice has been heard
+VPIO_BARGE_RATIO = 2.0      # 4.9: with voice-processing echo cancellation the echo is mostly removed
 
 # Tools Claude may use without asking. Anything else is refused (nobody can click "Allow" by voice).
 SAFE_TOOLS = {
@@ -116,15 +117,45 @@ class Transcriber:
 # ---------------------------------------------------------------- microphone + end-of-turn detection
 
 
+def _aec_module():
+    """app/aec.py (4.9), importable whether or not app/ is on sys.path."""
+    try:
+        import aec
+        return aec
+    except ImportError:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("aec", HERE / "app" / "aec.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["aec"] = mod
+        spec.loader.exec_module(mod)
+        return mod
+
+
+def _default_stream_factory(kind, callback):
+    """kind "vpio": AVAudioEngine with voice processing (app/aec.py); "sd": sounddevice."""
+    if kind == "vpio":
+        return _aec_module().VPIOInput(callback, samplerate=SR, blocksize=FRAME)
+    import sounddevice as sd
+
+    return sd.InputStream(samplerate=SR, channels=1, dtype="float32", blocksize=FRAME, callback=callback)
+
+
 class Listener:
     """Captures the mic, runs Silero VAD, and emits one audio array per user turn."""
 
     def __init__(self, on_utterance, silence_s: float, is_speaking, on_speech_start=None,
-                 on_partial=None, needed_silence=None, barge_in=False, on_barge_in=None):
+                 on_partial=None, needed_silence=None, barge_in=False, on_barge_in=None,
+                 aec_mode="off", stream_factory=None, on_aec_sink=None):
         """on_partial(audio): called every PARTIAL_EVERY_S with the utterance so far (live text).
         needed_silence(audio) -> seconds: asked at each pause (smart end of turn); None = fixed.
         barge_in: keep listening while Claude speaks and call on_barge_in() when the user talks
-        over it (echo-gated); off = half duplex (the mic is ignored while Claude speaks)."""
+        over it (echo-gated); off = half duplex (the mic is ignored while Claude speaks).
+        aec_mode (4.9, already resolved by app/aec.resolve_mode): "vpio" captures through Apple's
+        voice-processing echo canceller (falls back to the sounddevice stream + echo gate if that
+        fails), "gate" / "off" use the sounddevice stream. stream_factory(kind, callback) -> stream
+        (kind "vpio" or "sd") is a test hook. on_aec_sink(port | None): the vpio stream's playback
+        sink opened / closed (the app points the TTS at it)."""
         import torch
         from silero_vad import load_silero_vad
 
@@ -149,6 +180,11 @@ class Listener:
         self.barge_in = barge_in
         self.on_barge_in = on_barge_in or (lambda: None)
         self.echo_floor = 0.0   # running mic level while Claude speaks (its voice through the mic)
+        self.aec_mode = aec_mode or "off"
+        self.aec_active = "gate" if self.aec_mode == "vpio" else self.aec_mode   # until vpio opens
+        self.stream_factory = stream_factory
+        self.on_aec_sink = on_aec_sink
+        self._vpio_failed = False
 
     def _on_audio(self, data, *_):
         mono = data[:, 0].copy()
@@ -171,18 +207,67 @@ class Listener:
         """Open the mic on the CURRENT macOS default input. PortAudio caches the device list when it
         initialises, so if the default changed since then, re-initialise it first (no streams are
         open in this process at that point)."""
-        import sounddevice as sd
-
+        factory = getattr(self, "stream_factory", None) or _default_stream_factory
+        mode = getattr(self, "aec_mode", "off")
         dev = default_input_id()
+        if mode == "vpio" and not getattr(self, "_vpio_failed", False):
+            stream = None
+            try:   # 4.9: echo-cancelled capture; the TTS is routed through the same engine
+                stream = factory("vpio", self._on_audio)
+                stream.start()
+            except Exception as e:
+                print(f"barge-in echo cancellation: voice processing failed ({e}); using the echo gate",
+                      file=sys.stderr, flush=True)
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+                self._vpio_failed = True     # not retried until the mode changes
+            else:
+                self._dev_id, self.stream, self.aec_active = dev, stream, "vpio"
+                print("barge-in echo cancellation: vpio", file=sys.stderr, flush=True)
+                self._aec_sink(getattr(stream, "sink_port", None))
+                return
         if dev is not None and dev != self._dev_id and self._dev_id is not None:
             reinit_portaudio()
         self._dev_id = dev
-        self.stream = sd.InputStream(samplerate=SR, channels=1, dtype="float32", blocksize=FRAME,
-                                     callback=self._on_audio)
+        self.aec_active = "off" if mode == "off" else "gate"
+        self.stream = factory("sd", self._on_audio)
         self.stream.start()
+
+    def _aec_sink(self, port):
+        cb = getattr(self, "on_aec_sink", None)
+        if cb:
+            try:
+                cb(port)
+            except Exception as e:
+                print(f"aec sink callback: {e}", file=sys.stderr)
+
+    def set_aec_mode(self, mode: str):
+        """4.9: switch echo handling ("vpio" / "gate" / "off"). The open stream is reopened only
+        when the capture path changes (vpio <-> sounddevice), so gate <-> off never touches the mic."""
+        mode = mode or "off"
+        with self._dev_lock:
+            old = self.aec_mode
+            self.aec_mode, self._vpio_failed = mode, False
+            if (old == "vpio") == (mode == "vpio"):
+                if mode != "vpio":
+                    self.aec_active = "off" if mode == "off" else "gate"
+                return
+            if not self.stream:
+                self.aec_active = "gate" if mode == "vpio" else mode
+                return
+            self._close_stream()
+            try:
+                self._open_stream()
+            except Exception as e:
+                status(f"  mic: could not reopen: {e}")
 
     def _close_stream(self):
         if self.stream:
+            if getattr(self.stream, "sink_port", None):
+                self._aec_sink(None)         # TTS back to the speakers before the engine stops
             try:
                 self.stream.stop()
                 self.stream.close()
@@ -195,12 +280,16 @@ class Listener:
         while True:
             time.sleep(1.0)
             dev = default_input_id()
-            if dev is None or dev == self._dev_id:
+            failed = getattr(self.stream, "failed", False) is True   # 4.9: vpio engine lost its device
+            if not failed and (dev is None or dev == self._dev_id):
                 continue
             with self._dev_lock:
                 if not self.stream:
                     continue                 # reopened on the new default by the next start()
-                status(f"  mic: default input changed to {device_name(dev) or dev}")
+                if failed and (dev is None or dev == self._dev_id):
+                    status("  mic: audio configuration changed, reopening")
+                else:
+                    status(f"  mic: default input changed to {device_name(dev) or dev}")
                 self._close_stream()
                 try:
                     self._open_stream()
@@ -280,7 +369,8 @@ class Listener:
                         ready = len(echo_levels) >= warmup
                         if ready:
                             self.echo_floor = float(np.percentile(echo_levels, 90))
-                        loud = ready and rms > max(self.echo_floor * BARGE_RATIO, BARGE_MIN_RMS)
+                        ratio = VPIO_BARGE_RATIO if getattr(self, "aec_active", "") == "vpio" else BARGE_RATIO
+                        loud = ready and rms > max(self.echo_floor * ratio, BARGE_MIN_RMS)
                         if not (prob >= BARGE_PROB and loud):
                             echo_levels.append(rms)   # the user's own voice doesn't raise the floor
                         barge_run = barge_run + 1 if (prob >= BARGE_PROB and loud) else 0

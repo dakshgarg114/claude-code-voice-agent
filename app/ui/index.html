@@ -539,8 +539,14 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
       <label class="switch"><input type="checkbox" id="set-smart"><span class="track"></span></label>
     </div>
     <div class="field">
-      <div class="label"><b>Barge-in</b><small>Talking over Claude stops it. Best with headphones; off = the mic is ignored while Claude speaks</small></div>
+      <div class="label"><b>Barge-in</b><small>Talking over Claude stops it. Works on speakers too, with echo cancellation; off = the mic is ignored while Claude speaks</small></div>
       <label class="switch"><input type="checkbox" id="set-barge"><span class="track"></span></label>
+    </div>
+    <div class="field">
+      <div class="label"><b>Echo cancellation</b><small>How barge-in keeps Claude's own voice out of the mic. Auto uses macOS voice processing when available, else the echo gate</small></div>
+      <select id="set-aec" class="btn">
+        <option value="auto">Auto</option><option value="vpio">Voice processing</option><option value="gate">Echo gate</option>
+      </select>
     </div>
     <div class="field">
       <div class="label"><b>Keep my recordings</b><small>Each thing you say is saved as audio next to its transcript (play button on your message)</small></div>
@@ -1290,6 +1296,7 @@ function fillSettings() {
   $("set-live").checked = s.live_transcript !== false;
   $("set-smart").checked = !!s.smart_turn;
   $("set-barge").checked = !!s.barge_in;
+  $("set-aec").value = s.aec_mode || "auto";   // 4.9
   $("set-keep").value = s.record_voice === false ? "-1" : String(s.keep_recordings_days || 0);
   document.querySelectorAll(".tool-toggle").forEach((b) => b.disabled = !!s.full_access);
   $("set-silence").value = s.silence;
@@ -1318,6 +1325,7 @@ $("set-warmup").onchange = (e) => { save({ usage_warmup: e.target.checked }).the
 $("set-live").onchange = (e) => save({ live_transcript: e.target.checked });
 $("set-smart").onchange = (e) => save({ smart_turn: e.target.checked });
 $("set-barge").onchange = (e) => save({ barge_in: e.target.checked });
+$("set-aec").onchange = (e) => save({ aec_mode: e.target.value });   // 4.9
 $("set-keep").onchange = (e) => {
   const v = Number(e.target.value);
   save(v < 0 ? { record_voice: false } : { record_voice: true, keep_recordings_days: v });

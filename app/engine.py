@@ -7,6 +7,7 @@ methods (safe to call from any thread) and receives events through `emit(dict)`.
 import asyncio
 import json
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -18,6 +19,7 @@ from types import SimpleNamespace
 import numpy as np
 
 import voice_agent as va
+import aec
 import fuzzy
 import intents
 import recordings
@@ -58,6 +60,7 @@ DEFAULT_SETTINGS = {
     "keep_recordings_days": 0,   # 0 = keep forever, N = delete recordings older than N days
     "live_transcript": True,     # show your words while you speak
     "barge_in": False,           # talking over Claude stops it (off = half duplex)
+    "aec_mode": "auto",          # 4.9: barge-in echo handling: auto / vpio (voice processing) / gate
     "smart_turn": False,         # wait ~3 s at a pause that sounds unfinished ("and", "um"...)
     "phone_enabled": False,      # item 15: serve the app to a phone browser (app/web_server.py)
     "phone_lan": False,          # listen on all interfaces (LAN/Tailscale) instead of 127.0.0.1
@@ -131,6 +134,7 @@ class Engine:
         self.models_ready = False
         self.stt = None
         self.listener = None
+        self.aec_sink_port = None            # 4.9: the voice-processing engine's TTS sink (see aec.py)
         self.chat = self._new_chat_record()
         self._state = None
         self.transcribing = False
@@ -315,6 +319,8 @@ class Engine:
         if self.listener:
             if "barge_in" in changes:
                 self.listener.barge_in = bool(changes["barge_in"])
+            if "barge_in" in changes or "aec_mode" in changes:
+                self.listener.set_aec_mode(self._aec_mode())   # 4.9: reopens the mic only if needed
             if "smart_turn" in changes:
                 self.listener.needed_silence = self._needed_silence if changes["smart_turn"] else None
         if "silence" in changes and self.listener:
@@ -452,6 +458,8 @@ class Engine:
                 needed_silence=self._needed_silence if self.settings.get("smart_turn") else None,
                 barge_in=bool(self.settings.get("barge_in")),
                 on_barge_in=self._on_barge_in,
+                aec_mode=self._aec_mode(),
+                on_aec_sink=self._on_aec_sink,
             )
             threading.Thread(target=self._partial_worker, daemon=True, name="partials").start()
             self.models_ready = True
@@ -518,6 +526,21 @@ class Engine:
             self.emit({"type": "partial", "gen": self.utt_gen, "text": text})
         policy = turn_end.TurnEndPolicy(float(self.settings["silence"]), smart=True)
         return policy.needed_silence(text)
+
+    def _aec_mode(self) -> str:
+        """4.9: the resolved echo handling for the Listener ("off" while barge-in is off)."""
+        mode = aec.resolve_mode(self.settings.get("aec_mode", "auto"), bool(self.settings.get("barge_in")))
+        print(f"barge-in echo cancellation: {mode}", file=sys.stderr, flush=True)
+        return mode
+
+    def _on_aec_sink(self, port):
+        """4.9: the voice-processing engine's playback sink opened (port) or closed (None). Point the
+        TTS at it unless a phone is listening (aec.sink_target decides; PhoneServer shares it)."""
+        self.aec_sink_port = port
+        if self.phone is not None:
+            self.phone._update_sink_file()
+        else:
+            aec.write_sink_file(self.sink_file, aec.sink_target(None, port))
 
     def _on_barge_in(self):
         """Item 7: the user talked over Claude: stop speaking at once and interrupt the turn."""
