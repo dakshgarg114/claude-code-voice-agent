@@ -134,6 +134,8 @@ def probe(app: Path, mode: str, tag: str, real_home: bool = False) -> dict:
         return {}
     for k, v in rep["checks"].items():
         check(f"{tag}: {mode}: {k}", v, json.dumps(rep["info"])[:600] if not v else "")
+    if mode == "download":
+        print("  download info:", json.dumps({k: rep["info"].get(k) for k in ("first_attempt", "retry")}))
     return rep
 
 
