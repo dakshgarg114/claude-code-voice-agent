@@ -113,7 +113,10 @@ def subprocess_downloader(repo: str, on_progress, cache_dir=None, poll_s: float 
     env["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
     if cache_dir:
         env["HF_HUB_CACHE"] = str(cache_dir)
-    proc = subprocess.Popen([sys.executable, "-I", "-c", _DOWNLOAD_SCRIPT, repo], env=env,
+    # -I ignores PYTHONPYCACHEPREFIX: pass the prefix explicitly so the release app's bundled Python
+    # never writes __pycache__ into the (signed) bundle
+    pre = ["-X", f"pycache_prefix={sys.pycache_prefix}"] if getattr(sys, "pycache_prefix", None) else []
+    proc = subprocess.Popen([paths.python_exe(), "-I", *pre, "-c", _DOWNLOAD_SCRIPT, repo], env=env,
                             cwd=tempfile.gettempdir(), stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True)
     total = [None]

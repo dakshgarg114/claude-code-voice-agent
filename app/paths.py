@@ -50,6 +50,22 @@ DATA_DIR = Path(os.environ.get("VOICE_AGENT_DATA_DIR")
                 or Path.home() / "Library" / "Application Support" / APP_NAME)
 LOG_FILE = Path.home() / "Library" / "Logs" / f"{APP_NAME}.log"
 
+CACHE_DIR = Path.home() / "Library" / "Caches" / APP_NAME
+if IN_BUNDLE:
+    # Never write into the (signed) bundle: Python bytecode and numba's JIT cache (librosa) go to
+    # ~/Library/Caches/Voice Agent. Set here, the first app module imported, and inherited by children.
+    os.environ.setdefault("NUMBA_CACHE_DIR", str(CACHE_DIR / "numba"))
+    os.environ.setdefault("PYTHONPYCACHEPREFIX", str(CACHE_DIR / "pycache"))
+    if not sys.pycache_prefix:
+        sys.pycache_prefix = os.environ["PYTHONPYCACHEPREFIX"]
+    # The bundled Python's OpenSSL doesn't know the Mac's certificate store: point anything that uses
+    # the ssl module directly at certifi's bundle (httpx/requests use certifi already).
+    try:
+        import certifi
+        os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+    except ImportError:
+        pass
+
 UI_DIR = APP_DIR / "ui"
 ICON_PNG = APP_DIR / "icon.png"
 TTS_DIR = ROOT / "tts"

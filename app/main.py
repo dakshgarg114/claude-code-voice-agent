@@ -19,16 +19,7 @@ sys.path.insert(0, str(APP_DIR))
 os.environ.setdefault("HF_HUB_OFFLINE", "1")          # models are already downloaded
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
-import paths  # noqa: E402
-
-if paths.IN_BUNDLE:
-    # The bundled Python's OpenSSL doesn't know the Mac's certificate store: use certifi's bundle
-    # for anything that uses the ssl module directly (downloads use certifi already).
-    try:
-        import certifi
-        os.environ.setdefault("SSL_CERT_FILE", certifi.where())
-    except ImportError:
-        pass
+import paths  # noqa: E402,F401  (release: caches outside the bundle, SSL certificates)
 
 import webview  # noqa: E402
 
@@ -269,6 +260,11 @@ def _set_app_identity():
 def main():
     print(f"{paths.APP_NAME} {paths.APP_VERSION} starting: code {paths.ROOT}, python {sys.executable}, "
           f"data {paths.DATA_DIR}", file=sys.stderr, flush=True)
+    if os.environ.get("VOICE_AGENT_LAUNCH_CHECK") == "1":
+        # round 3 release check: the launcher found the bundled Python and everything imported; no window
+        print(f"LAUNCH CHECK OK {paths.APP_NAME} {paths.APP_VERSION} release={paths.RELEASE}",
+              file=sys.stderr, flush=True)
+        os._exit(0)
     api = Api()
     events: queue.Queue = queue.Queue()
     ready = threading.Event()
