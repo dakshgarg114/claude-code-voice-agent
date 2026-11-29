@@ -206,10 +206,63 @@ One line per item, so it can be read aloud. Status: todo / in progress / done / 
 | 4.6 Full agent tree | done | A **⤢ Full tree** button in the Agents panel opens a full-screen tree of every agent: the orchestrator, the app-spawned helpers and their children, plus the internal sub-agents helpers start themselves with the Task/Agent tool (built from their stream: the Task/Agent tool_use, messages with `parent_tool_use_id`, and the tool result or task notification), shown with a dashed card and an "internal" badge. Same status colours and labels as the sidebar, plus paused (hatched) and interrupted (hollow dot); a header counts helpers, internal sub-agents and active ones; it updates live. Clicking a node opens its chat view; for an internal sub-agent that's a read-only view of its prompt, messages and result from the parent's stream (`get_agent("<id>#<tool id>")`). Esc closes the agent view first, then the tree. Verified: `tests/ui_smoke_test.py` ROUND 4 checks (full tree nesting, internal node and badge, counts, open the internal view, read-only, Esc order; also the confirm popup, limit note, paused/interrupted states, usage window section and new settings) and `tests/detached_test.py sub` (internal sub-agent logging). |
 | 4.7 Scheduled tasks and reminders | done | New `app/schedules.py`: one-shot (`at`, ISO local time or minutes from now) and recurring (5-field cron in local time, with ranges, steps, lists, day and month names) reminders and tasks, stored in `<data dir>/schedules.json` (survive restarts), run only while the app is open (checked every 5 s). Voice/app tools: `schedule_reminder`, `schedule_task` (task, time, optional agent type, notify, name), `list_schedules`, `cancel_schedule`, `pause_schedule`; Claude resolves "at 5", "every weekday at 9", "tomorrow morning" into explicit times or cron, and the tools return the current local time so it can. A due reminder is a chat note ("⏰ Reminder: …"), spoken in voice mode; a due task spawns a helper (popup unless auto-approve is on; result quiet unless notify). Missed while the app was closed: reminders get a "Missed reminder (…)" note, tasks a popup "Run missed <task>?" (Run / Skip); recurring ones move on to their next time. New **Schedules** tab in the right sidebar: list (kind, text, "weekdays at 9am", next run), Pause/Resume, Edit (text, time or cron), Delete; also on the phone. Template CLAUDE.md mentions the tools. Verified: `tests/round4_test.py schedules` (30: cron maths and descriptions, add/edit/pause/resume/delete, persistence, due/missed, engine notes and spawns, missed popup + Run, app tools, phone allowlist), UI smoke `schedules_tab`, and `tests/schedules_live_test.py` (haiku: "remind me in 2 minutes to stretch" and "every weekday at 9 … tell me" became a reminder 2 min ahead and cron `0 9 * * 1-5` with notify; the due reminder became a chat note). |
 | 4.8 Phone: a real mobile UI | done | When the page is served to a phone (the phone bridge) or the viewport is 640 px or narrower, `<html>` gets a `phone` class and a phone-first layout (all CSS scoped to `.phone`, so the desktop is unchanged): full-width chat; a top bar with the menu (chats), the chat name, the status pill, a compact voice/typing switch and an agents button; a bottom input bar (rounded input, send, and a big 60 px round mic button) with safe-area insets; chats, agents (and the Usage/Remote/Agents & Skills/Schedules tabs) and settings open as full-screen sheets with a close button, the agent view and full tree are full-screen; no right sidebar; every control at least 44 px, delete buttons always visible (no hover-only controls), 16 px inputs (no iOS zoom). PWA: `viewport-fit=cover`, theme colours, status-bar style, manifest with standalone display, portrait, theme colour, 192/512 icons, and the service worker. Verified: new `tests/phone_ui_test.py` (hidden webview at 390x844: 46 checks across empty, long messages and code, popups, chats sheet, agents/usage/schedules/library/remote sheets, full tree, agent view and settings sheet: no horizontal scrolling, every control on screen and ≥44 px, mic/input/send at the bottom, no JS errors; and at 1200x800: no phone class, both sidebars and the composer unchanged, no errors), `tests/round4_test.py pwa` (manifest, page head, service worker), `tests/phone_test.py`, UI smoke. |
-| 4.9 Barge-in on speakers (echo cancellation) | todo | |
+| 4.9 Barge-in on speakers (echo cancellation) | done, needs user audio test | New `app/aec.py` and setting `aec_mode` (auto / vpio / gate, default auto; in Settings next to Barge-in as "Echo cancellation", and in `change_setting`). With barge-in on, the mic is captured through Apple's voice-processing I/O (AVAudioEngine input node with `setVoiceProcessingEnabled`, via PyObjC loading AVFoundation directly, minimal ducking of other audio), resampled to 16 kHz frames for the existing VAD. Because the TTS plays in the separate kokoro-tts process (macOS voice processing cancels what goes out through its own engine), Claude's speech is routed into the app through the existing TTS sink mechanism and played by an AVAudioPlayerNode on the same engine, so the echo canceller has it as the reference (`tts/server.py` unchanged; a phone that's listening still takes priority). The echo-level gate stays as the fallback (slightly relaxed while voice processing is active): any failure to start voice processing, or no audio within 2 s, falls back to the normal mic + gate with a log line; device changes reopen it. Barge-in off = exactly as before. The active mode is logged ("barge-in echo cancellation: vpio / gate / off"). The wizard's barge-in text no longer says headphones only. Verified offline only (no mic, no audio allowed): `tests/aec_test.py` (37: mode resolution, selector-only availability check, resampling 48/44.1 kHz to 16 kHz frames, Listener vpio path / fallback to gate / barge-in off unchanged, playback sink framing over a real socket with a fake player, sink arbitration with the phone, settings), plus listener, device-follow, phone, unit and round 4 tests. Built in parallel by a subagent in a git worktree (branch r4-aec) and cherry-picked. Manual test below. |
 | 4.10 Rename to CVA | todo | |
 
 ## Round 4 decisions / notes
 - 4.3: the runner is a small Python process using claude-agent-sdk (not the bare CLI) so permission callbacks and the hub tools keep working through the socket; the CLI is its child in the same detached session. Tests use `CVA_FAKE_CLAUDE` (tests/fake_claude.py) so most restart logic is checked offline without cost. `CVA_RUNNER_IDLE_EXIT` / `CVA_RUNNER_WAIT_APP` tune the runner's timeouts for tests.
 - 4.1: `auto_approve_helpers` is treated like a permission switch: the phone can't change it (added to `PROTECTED_KEYS`). Turning it on by voice needs no popup (the plan only asks for one for full access and phone LAN).
 - 4.4: the orchestrator's limit note is spoken in voice mode (the user is waiting for that reply); helper notes are spoken only if the user asked to be told about that helper. "Not now" leaves the agent paused; a direct message in its agent view resumes it.
+- 4.9: the venv has no pyobjc AVFoundation wrapper (and no new pip packages were allowed), so `aec.py` loads the system AVFoundation framework with `objc.loadBundle`, registers the block/NSError signatures by hand and reads PCM buffers through ctypes. None of this could run against a real audio engine here, so every call is wrapped and falls back to the echo gate; that's why the item needs your audio test.
+
+## 4.9 manual audio test (for you)
+**Setup**
+1. Unplug or disconnect headphones and AirPods, so the Mac's built-in speakers and mic are in use. Set the
+   volume to a normal listening level.
+2. Settings: turn **Barge-in** on and set **Echo cancellation** to **Auto**. (Or say "turn on barge-in"
+   and "set echo cancellation to auto".) Keep **Speak replies** on.
+3. Open the log in Terminal: `tail -f ~/Library/Logs/"CVA Dev.log"`. Before the 4.10 rename, the file
+   is `~/Library/Logs/"Voice Agent Dev.log"`.
+
+**Check which mode is active.** When you turn barge-in on, and every time the mic opens, the log shows
+one of these lines:
+- `barge-in echo cancellation: vpio`: Apple voice processing is active. Claude's speech now plays
+  through the app's own audio engine, so the echo canceller can remove it.
+- `barge-in echo cancellation: voice processing failed (...); using the echo gate`: voice processing
+  couldn't start, and the old echo-level gate is in use. Copy the reason in brackets into PROGRESS.md.
+- `barge-in echo cancellation: gate` or `off`: the mode the setting resolved to. `off` means barge-in
+  is off.
+
+**Test A: Claude doesn't interrupt itself.** Ask for a long answer, for example "Tell me a two minute
+story about a lighthouse keeper." Stay silent the whole time.
+- Expected: the story plays to the end without stopping. No "barge_in" event appears, and the chat
+  doesn't show Claude being interrupted. Its voice sounds normal. A little quieter or slightly
+  "phone-like" is acceptable with voice processing.
+- If it cuts itself off after a second or two, the echo cancellation isn't covering the playback.
+  Note it, then try Test D.
+
+**Test B: talking over Claude stops it.** Ask for another long answer. A few seconds in, say clearly
+at a normal volume: "Stop, what's the time?"
+- Expected: speech stops within about half a second. Your words appear as a new message, and Claude
+  answers the new question.
+- With voice processing, a normal speaking voice should be enough. With the old gate, you had to be
+  clearly louder than the speakers.
+
+**Test C: other audio and devices.**
+1. While a reply is playing, check that music or video in another app is only lightly ducked, not
+   muted.
+2. Mid-session, plug in headphones or connect AirPods. The log should show `mic: default input changed
+   ...` or `mic: audio configuration changed, reopening`, then `barge-in echo cancellation: vpio`
+   again. Speech then plays in the headphones.
+3. Turn barge-in off. The log shows `barge-in echo cancellation: off`, replies play exactly as before
+   (half duplex), and talking over Claude does nothing.
+
+**Test D: fallback if it misbehaves.** Use this if replies are distorted, too quiet, missing, or still
+cut themselves off.
+- Set **Echo cancellation** to **Echo gate** (or say "set echo cancellation to gate"). The log shows
+  `barge-in echo cancellation: gate`. Speech plays from the TTS server directly, as before 4.9, and
+  barge-in uses the old echo-level gate, which works best with headphones.
+- **Voice processing** forces voice processing. **Auto** uses voice processing when macOS supports it.
+
+**Notes for PROGRESS.md:** the macOS version, Mac model, whether Test A and Test B passed, and the log
+line from the check above.

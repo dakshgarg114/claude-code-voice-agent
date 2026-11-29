@@ -358,6 +358,9 @@ class _EnginePlayer:
         pass
 
 
+FIRST_AUDIO_TIMEOUT = 2.0      # seconds the voice-processing tap may take to deliver its first buffer
+
+
 class VPIOInput:
     """Mic capture through AVAudioEngine with voice processing (echo cancellation) on. Same surface
     as sounddevice.InputStream for the Listener: start(), stop(), close(), and
@@ -381,6 +384,7 @@ class VPIOInput:
         self.sink_port = None
         self.failed = False
         self.running = False
+        self.buffers = 0             # tap callbacks so far (the first-audio safety net)
         self._observer = None
         self._tap = None
         self._ns = None
@@ -452,6 +456,14 @@ class VPIOInput:
         except Exception as e:
             raise RuntimeError(f"voice processing: player start failed: {e}") from e
         self._watch_config(engine)
+        # safety net: if the tap delivers no audio, fail now (the Listener falls back to the echo gate)
+        # instead of leaving a deaf microphone
+        import time as _time
+        t0 = _time.monotonic()
+        while self.buffers == 0 and _time.monotonic() - t0 < FIRST_AUDIO_TIMEOUT:
+            _time.sleep(0.05)
+        if self.buffers == 0:
+            raise RuntimeError(f"voice processing: no audio within {FIRST_AUDIO_TIMEOUT:.0f} s")
         self.sink = PlaybackSink(self.player)
         self.sink_port = self.sink.start()
 
@@ -468,6 +480,7 @@ class VPIOInput:
             log(f"voice processing: can't watch for device changes ({e})")
 
     def _on_buffer(self, buffer):
+        self.buffers += 1
         n = int(buffer.frameLength())
         if n <= 0:
             return

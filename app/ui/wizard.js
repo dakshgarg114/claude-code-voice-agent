@@ -114,7 +114,7 @@
         <div class="wz-transcript" id="wz-transcript"></div>
         <div class="wz-msg" id="wz-voice-msg"></div>
         <div class="wz-row"><div class="grow"><b>Using headphones?</b>
-          <small>With headphones you can talk over Claude to stop it (barge-in). On speakers the mic would hear its voice.</small></div>
+          <small>You can talk over Claude to stop it (barge-in). It's most reliable with headphones; on speakers the app uses Apple's echo cancellation so the mic doesn't hear Claude's voice.</small></div>
           <span class="wz-seg"><button class="btn ${headphones === true ? "on" : ""}" data-act="hp-yes" id="wz-hp-yes">Yes</button>
           <button class="btn ${headphones === false ? "on" : ""}" data-act="hp-no" id="wz-hp-no">No</button></span></div>`;
       case 5: {
@@ -124,7 +124,7 @@
         return `<h2>Settings</h2><p>Recommended to start with. All of these can be changed later in Settings.</p>
           ${row("mute", "Speak replies", "Read Claude's answers aloud", true)}
           ${row("auto_listen", "Mic on at launch", "Start listening when the app opens")}
-          ${row("barge_in", "Barge-in", "Talking over Claude stops it (headphones)")}
+          ${row("barge_in", "Barge-in", "Talking over Claude stops it (echo cancellation on speakers)")}
           ${row("full_access", "Full access", "Claude may use every tool without asking")}
           ${row("auto_approve_helpers", "Auto-approve helper agents", "Start helper agents without asking first")}
           ${row("record_voice", "Keep my recordings", "Save each thing you say as audio")}
