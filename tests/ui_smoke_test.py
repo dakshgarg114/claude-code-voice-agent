@@ -139,6 +139,21 @@ R4_JS = r"""
       return [!!f.querySelector('li[data-id="r1"] > ul > li[data-id="r1#toolu_x1"]'), !!internal && internal.textContent.includes("internal"),
               internal && internal.querySelector(".ag-status").textContent, !!f.querySelector('li[data-id="r3"]'),
               f.querySelector(".ft-stats").textContent].join("|"); });
+  // 4.7: Schedules tab
+  t("schedules_tab", () => { window.__engine({type: "schedules", schedules: [
+        {id: "s1", kind: "reminder", text: "call Sam", at: Date.now() / 1000 + 3600, next: Date.now() / 1000 + 3600, when: "today 5pm", paused: false, done: false},
+        {id: "s2", kind: "task", text: "check my inbox", cron: "0 9 * * 1-5", next: Date.now() / 1000 + 86400, when: "weekdays at 9am", paused: true, done: false, notify: true}]});
+      openPanel("schedules");
+      const p = document.getElementById("schedules-panel");
+      const items = p.querySelectorAll(".sc-item");
+      const s2 = p.querySelector('[data-id="s2"]');
+      const ok = items.length === 2 && s2.classList.contains("paused") && s2.textContent.includes("Resume") && s2.textContent.includes("weekdays at 9am")
+        && p.querySelector('[data-id="s1"]').textContent.includes("Pause") && !!p.querySelector('[data-id="s1"] [data-a="delete"]');
+      p.querySelector('[data-id="s1"] [data-a="edit"]').click();
+      const editing = !!p.querySelector('[data-id="s1"] input[data-f="text"]') && !!p.querySelector('[data-id="s1"] input[type="datetime-local"]');
+      p.querySelector('[data-id="s1"] [data-a="cancel"]').click();
+      openPanel("agents");
+      return ok && editing; });
   t("internal_open", () => { document.querySelector('#full-tree [data-open="r1#toolu_x1"]').click(); return !!document.getElementById("agent-view"); });
   return JSON.stringify(out);
 })()

@@ -136,6 +136,27 @@ class Api:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
+    # 4.7: the Schedules tab
+    def _sched(self, fn, *args):
+        try:
+            r = fn(*args)
+            self._engine.schedules_changed()
+            return {"ok": True, "item": r if isinstance(r, dict) else None, "schedules": self._engine.schedules.public()}
+        except Exception as e:
+            return {"ok": False, "error": str(e), "schedules": self._engine.schedules.public()}
+
+    def sched_list(self):
+        return self._engine.schedules.public()
+
+    def sched_pause(self, sid, paused):
+        return self._sched(self._engine.schedules.set_paused, str(sid), bool(paused))
+
+    def sched_update(self, sid, changes):
+        return self._sched(self._engine.schedules.update, str(sid), dict(changes or {}))
+
+    def sched_delete(self, sid):
+        return self._sched(self._engine.schedules.remove, str(sid))
+
     def rename_chat(self, chat_id, title):
         return self._engine.rename_chat(chat_id, title)
 

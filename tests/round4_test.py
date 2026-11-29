@@ -386,6 +386,119 @@ def warmup():
     check("4.5 snapshot carries the window", "usage_window" in eng.snapshot())
 
 
+# ---------------------------------------------------------------- 4.7 schedules
+
+@group
+def schedules():
+    import schedules as sc
+    from datetime import datetime
+    fri = datetime(2026, 11, 27, 18, 0).timestamp()        # a Friday, 6pm local
+    nxt = sc.Cron("0 9 * * 1-5").next_after(fri)
+    check("4.7 cron: weekdays at 9 from Friday evening -> Monday 9:00",
+          datetime.fromtimestamp(nxt).strftime("%a %H:%M %d") == "Mon 09:00 30")
+    check("4.7 cron: */15", datetime.fromtimestamp(sc.Cron("*/15 * * * *").next_after(fri)).strftime("%H:%M") == "18:15")
+    check("4.7 cron: day names and months", datetime.fromtimestamp(sc.Cron("30 8 * dec sun").next_after(fri)).strftime("%a %d %H:%M") == "Sun 06 08:30")
+    check("4.7 cron: 1st of the month", datetime.fromtimestamp(sc.Cron("0 12 1 * *").next_after(fri)).strftime("%d %b") == "01 Dec")
+    bad = 0
+    for e in ("61 * * * *", "* * *", "x y z w v"):
+        try:
+            sc.Cron(e)
+        except ValueError:
+            bad += 1
+    check("4.7 cron: bad expressions are refused", bad == 3)
+    check("4.7 describe_cron", sc.describe_cron("0 9 * * 1-5") == "weekdays at 9am"
+          and sc.describe_cron("30 18 * * *") == "every day at 6:30pm" and sc.describe_cron("0 9 * * 1") == "every Monday at 9am",
+          sc.describe_cron("0 9 * * 1-5"))
+    check("4.7 parse_at ISO local", datetime.fromtimestamp(sc.parse_at("2026-11-29T17:00", fri)).strftime("%d %H:%M") == "29 17:00")
+
+    path = DATA / "sched-test.json"
+    st = sc.Schedules(path)
+    r = st.add("reminder", "call Sam", at="2026-11-27T19:00", now=fri)
+    t = st.add("task", "check my inbox", cron="0 9 * * 1-5", notify=True, name="inbox", now=fri)
+    m = st.add("reminder", "stretch", in_minutes=30, now=fri)
+    check("4.7 add: one-shot, recurring and relative", r["next"] == datetime(2026, 11, 27, 19).timestamp()
+          and t["next"] == nxt and m["next"] == fri + 1800)
+    try:
+        st.add("reminder", "too late", at="2026-11-27T10:00", now=fri)
+        past = False
+    except ValueError:
+        past = True
+    check("4.7 a time in the past is refused", past)
+    check("4.7 stored and loaded again (survives restarts)", len(sc.Schedules(path).items) == 3)
+    due = st.due(fri + 3600 + 1)
+    check("4.7 due", [i["id"] for i in due] == [r["id"], m["id"]])
+    st.advance(r, fri + 3601)
+    check("4.7 a one-shot is done after it runs", r["done"] and r["next"] is None and r["runs"] == 1)
+    st.advance(t, nxt + 5)
+    check("4.7 a recurring one moves to its next time", datetime.fromtimestamp(t["next"]).strftime("%a %H:%M") == "Tue 09:00")
+    st.set_paused("inbox", True)
+    check("4.7 pause (found by name) keeps it out of due", t["paused"] and t not in st.due(t["next"] + 10))
+    st.set_paused(t["id"], False, now=t["next"] + 86400 * 2)
+    check("4.7 resume skips the runs that passed while paused", t["next"] > t["last"] + 86400 * 2)
+    st.update("stretch", {"text": "stand up and stretch", "in_minutes": 5}, now=fri)
+    check("4.7 edit text and time", m["text"] == "stand up and stretch" and m["next"] == fri + 300)
+    check("4.7 missed = due well before now", [i["id"] for i in st.missed(fri + 300 + 500)] == [m["id"]])
+    st.remove("stand up")
+    check("4.7 delete", all(i["id"] != m["id"] for i in st.items))
+
+    # engine: due reminders and tasks, missed ones at launch, app tools
+    eng, events = loop_engine({"auto_approve_helpers": False})
+    eng.schedules = sc.Schedules(DATA / "sched-eng.json")
+    spawned = []
+
+    async def fake_spawn(caller, name, task, why, agent_type=None, notify=False, approved=False):
+        spawned.append((name, task, agent_type, notify, approved))
+    eng.hub._spawn = fake_spawn
+    tools = app_tools_for(eng)
+    r1 = run(tools["schedule_reminder"]({"text": "drink water", "in_minutes": 1}))
+    r2 = run(tools["schedule_task"]({"task": "summarise the news", "cron": "0 8 * * *", "name": "news", "notify": True}))
+    check("4.7 app tools schedule a reminder and a task", not r1.get("is_error") and not r2.get("is_error")
+          and len(eng.schedules.items) == 2, r1["content"][0]["text"][:90])
+    lst = run(tools["list_schedules"]({}))["content"][0]["text"]
+    check("4.7 list_schedules shows both and the current time", "drink water" in lst and "every day at 8am" in lst
+          and "Current local time" in lst)
+    run(tools["pause_schedule"]({"schedule": "news", "paused": True}))
+    check("4.7 pause_schedule", eng.schedules.get("news")["paused"])
+    run(tools["pause_schedule"]({"schedule": "news", "paused": False}))
+    rem = eng.schedules.get("drink water")
+    on_loop(eng, eng._schedule_tick, rem["next"] + 1)
+    notes = [m for m in eng.chat["messages"] if m.get("role") == "app" and m.get("kind") == "reminder"]
+    check("4.7 a due reminder becomes a chat note", notes and notes[-1]["text"] == "Reminder: drink water")
+    news = eng.schedules.get("news")
+    on_loop(eng, eng._schedule_tick, news["next"] + 1)
+    time.sleep(0.2)
+    check("4.7 a due task spawns a helper (popup unless auto-approve; notify kept)", spawned
+          and spawned[-1][:2] == ("news", "summarise the news") and spawned[-1][3] is True and spawned[-1][4] is False)
+    check("4.7 the Schedules tab gets updates", any(e.get("type") == "schedules" for e in events))
+    r3 = run(tools["cancel_schedule"]({"schedule": "news"}))
+    check("4.7 cancel_schedule", not r3.get("is_error") and not eng.schedules.get("news"))
+
+    eng2, _ = loop_engine()
+    eng2.schedules = sc.Schedules(DATA / "sched-missed.json")
+    old = time.time() - 3600
+    eng2.schedules.add("reminder", "old reminder", in_minutes=0, now=old)
+    eng2.schedules.add("task", "old task", cron="*/30 * * * *", name="sweeper", now=old - 1800)
+    spawned2 = []
+
+    async def fake_spawn2(caller, name, task, why, agent_type=None, notify=False, approved=False):
+        spawned2.append(name)
+    eng2.hub._spawn = fake_spawn2
+    on_loop(eng2, eng2._schedule_missed)
+    time.sleep(0.2)
+    notes = [m["text"] for m in eng2.chat["messages"] if m.get("role") == "app"]
+    pr = [p["data"] for p in eng2.prompts.values()]
+    check("4.7 missed reminder at launch: a note", any(n.startswith("Missed reminder") and "old reminder" in n for n in notes))
+    check("4.7 missed task at launch: 'Run missed <task>?' popup (Run / Skip)", pr and pr[0]["kind"] == "confirm"
+          and pr[0]["detail"].startswith("Run missed sweeper?") and pr[0]["yes"] == "Run" and pr[0]["no"] == "Skip")
+    check("4.7 the recurring missed task moves on to its next time", eng2.schedules.get("sweeper")["next"] > time.time())
+    eng2.answer_prompt(pr[0]["id"], True)
+    time.sleep(0.3)
+    check("4.7 answered Run: the missed task runs", spawned2 == ["sweeper"])
+    import web_server
+    check("4.7 the phone may list, pause, edit and delete schedules",
+          {"sched_list", "sched_pause", "sched_update", "sched_delete"} <= web_server.ALLOWED)
+
+
 # ---------------------------------------------------------------- main
 
 def main():

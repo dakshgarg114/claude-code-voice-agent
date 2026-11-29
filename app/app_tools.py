@@ -226,12 +226,12 @@ def build_app_server(engine):
     @add
     @tool("open_panel", "Open a panel of the app's right sidebar: usage, remote, agents_skills (the "
           "Agents & Skills library: agent types and skills in the workspace), agents (running helper "
-          "agents); or 'settings', or 'close' to hide the sidebar.", {"panel": str})
+          "agents), schedules (reminders and scheduled tasks); or 'settings', or 'close' to hide the sidebar.", {"panel": str})
     async def open_panel(args):
         panel = args["panel"].strip().lower().replace(" ", "_").replace("-", "_")
         panel = PANEL_ALIASES.get(panel, panel)
-        if panel not in ("usage", "remote", "agents_skills", "agents", "settings", "close"):
-            return _err("panel must be usage, remote, agents_skills, agents, settings or close.")
+        if panel not in ("usage", "remote", "agents_skills", "agents", "schedules", "settings", "close"):
+            return _err("panel must be usage, remote, agents_skills, agents, schedules, settings or close.")
         engine.emit({"type": "ui", "action": "open_panel", "panel": panel})
         return _ok(f"Opened {panel}.")
 
@@ -391,6 +391,92 @@ def build_app_server(engine):
         engine.defer(lambda: engine.change_workspace(path, mode))
         return _ok(f"Switching the workspace to {path} ({mode or 'existing setup'}) when this reply "
                    f"finishes. {warn}")
+
+    # ---------------------------------------------------------------- 4.7: schedules and reminders
+    WHEN_PROPS = {
+        "at": {"type": "string", "description": "One-shot time as ISO 8601 LOCAL time, e.g. 2026-11-29T17:00. "
+               "Resolve natural phrases yourself ('at 5' = the next 17:00, 'tomorrow morning' = tomorrow 09:00)."},
+        "in_minutes": {"type": "number", "description": "One-shot, relative: run this many minutes from now."},
+        "cron": {"type": "string", "description": "Recurring: a 5-field cron expression in local time "
+                 "(minute hour day-of-month month day-of-week), e.g. '0 9 * * 1-5' = every weekday at 9."},
+    }
+
+    def sched_changed():
+        fn = getattr(engine, "schedules_changed", None)
+        if fn:
+            fn()
+
+    def now_line():
+        import time as _t
+        return _t.strftime("Current local time: %A %Y-%m-%d %H:%M %Z.")
+
+    @add
+    @tool("schedule_reminder", "Set a reminder: at the time, the app shows it in the chat and says it out loud "
+          "(in voice mode). Give exactly one of at / in_minutes / cron. " + "Runs only while the app is open; "
+          "missed ones are shown at the next launch.",
+          {"type": "object", "properties": {"text": {"type": "string", "description": "What to remind the user of."},
+                                            **WHEN_PROPS}, "required": ["text"]})
+    async def schedule_reminder(args):
+        try:
+            it = engine.schedules.add("reminder", args.get("text"), at=args.get("at"), cron=args.get("cron"),
+                                      in_minutes=args.get("in_minutes"))
+        except Exception as e:
+            return _err(f"{e} {now_line()}")
+        sched_changed()
+        return _ok(f"Reminder set: {engine.schedules.line(it)}. {now_line()} Confirm the time to the user in words.")
+
+    @add
+    @tool("schedule_task", "Schedule a task: at the time, the app starts a helper agent with this task (the "
+          "user approves it in a popup unless auto-approve is on). Its result reaches you silently unless "
+          "notify=true. Give exactly one of at / in_minutes / cron. Runs only while the app is open; missed "
+          "ones are offered at the next launch.",
+          {"type": "object", "properties": {
+              "task": {"type": "string", "description": "The full, standalone task for the helper."},
+              "name": {"type": "string", "description": "Short name for the helper, e.g. 'inbox-check'."},
+              "agent_type": {"type": "string", "description": "Optional agent type from .claude/agents/."},
+              "notify": {"type": "boolean", "description": "True if the user wants to hear the result."},
+              **WHEN_PROPS}, "required": ["task"]})
+    async def schedule_task(args):
+        try:
+            it = engine.schedules.add("task", args.get("task"), at=args.get("at"), cron=args.get("cron"),
+                                      in_minutes=args.get("in_minutes"), agent_type=args.get("agent_type"),
+                                      notify=_bool(args.get("notify", False)), name=args.get("name"))
+        except Exception as e:
+            return _err(f"{e} {now_line()}")
+        sched_changed()
+        return _ok(f"Task scheduled: {engine.schedules.line(it)}. {now_line()} Confirm the time to the user in words.")
+
+    @add
+    @tool("list_schedules", "List the scheduled reminders and tasks (id, kind, text, when, next run, paused).", {})
+    async def list_schedules(_args):
+        items = [i for i in engine.schedules.items]
+        body = "\n".join(engine.schedules.line(i) for i in items) or "(no schedules)"
+        return _ok(f"{body}\n{now_line()}")
+
+    @add
+    @tool("cancel_schedule", "Delete a scheduled reminder or task by id (e.g. s3) or part of its text.",
+          {"schedule": str})
+    async def cancel_schedule(args):
+        try:
+            it = engine.schedules.remove(args.get("schedule") or "")
+        except Exception as e:
+            return _err(str(e))
+        sched_changed()
+        return _ok(f"Cancelled {it['id']}: {it['text'][:80]!r}.")
+
+    @add
+    @tool("pause_schedule", "Pause (paused=true) or resume (paused=false) a scheduled reminder or task by id or "
+          "part of its text.", {"type": "object", "properties": {"schedule": {"type": "string"},
+                                                                 "paused": {"type": "boolean"}},
+                                "required": ["schedule"]})
+    async def pause_schedule(args):
+        try:
+            it = engine.schedules.set_paused(args.get("schedule") or "", args.get("paused", True) is not False
+                                             and _bool(args.get("paused", True)))
+        except Exception as e:
+            return _err(str(e))
+        sched_changed()
+        return _ok(f"{it['id']} is now {'paused' if it['paused'] else 'active'}: {engine.schedules.line(it)}.")
 
     for extra in getattr(engine, "extra_app_tools", lambda: [])():
         tools.append(extra)

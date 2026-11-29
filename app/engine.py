@@ -27,6 +27,7 @@ import app_info
 from app_tools import build_app_server
 from orchestrator import AgentHub
 from workspace import DEFAULT_WORKSPACE, LEGACY_WORKSPACE
+import schedules
 import setup_wizard
 import usage
 import workspace
@@ -150,6 +151,7 @@ class Engine:
         self.agents_dir = AGENTS_DIR
         self.hub = AgentHub(self)
         self.usage_window = usage.UsageWindow(DATA_DIR / "usage_window.json")   # 4.4/4.5
+        self.schedules = schedules.Schedules(DATA_DIR / "schedules.json")       # 4.7
         self.orch_paused = None              # 4.4: {"reset", "text", "query", "mode"} after a limit stop
         self._limit_turn = None              # limit info seen in the current orchestrator turn
         self.last_query = ("", "user")       # the last message sent to the orchestrator, and its mode            # items 9/11: helper agents (own SDK sessions)
@@ -179,6 +181,7 @@ class Engine:
             "remote": self.remote,
             "agents": self.hub.tree(),
             "usage_window": self.usage_window.public(),
+            "schedules": self.schedules.public(),
             "orch_paused": self.orch_paused,
         }
 
@@ -992,13 +995,73 @@ class Engine:
 
     async def _usage_watch(self):
         """Every few seconds: anything paused by a usage limit whose reset time has passed (plus a minute)
-        is resumed (auto_resume_after_limit) or the user is asked once ("Resume <name>?")."""
+        is resumed (auto_resume_after_limit) or the user is asked once ("Resume <name>?"); 4.5 warm-up;
+        4.7 schedules that are due (missed ones from while the app was closed are asked about once)."""
+        try:
+            await self._schedule_missed()
+        except Exception:
+            traceback.print_exc()
         while True:
             try:
                 await self._usage_tick()
             except Exception:
                 traceback.print_exc()
+            try:
+                await self._schedule_tick()
+            except Exception:
+                traceback.print_exc()
             await asyncio.sleep(5)
+
+    # ------------------------------------------------------------ 4.7: schedules
+
+    def schedules_changed(self):
+        self.emit({"type": "schedules", "schedules": self.schedules.public()})
+
+    async def _schedule_tick(self, now: float | None = None):
+        now = time.time() if now is None else now
+        for item in self.schedules.due(now):
+            self.schedules.advance(item, now)
+            await self._run_schedule(item)
+        if getattr(self, "_sched_minute", None) != int(now // 60):   # refresh "next" labels each minute
+            self._sched_minute = int(now // 60)
+
+    async def _run_schedule(self, item: dict, missed: bool = False):
+        late = " (missed while the app was closed)" if missed else ""
+        if item["kind"] == "reminder":
+            self.note(f"Reminder: {item['text']}{late}", speak=True, kind="reminder")
+        else:
+            name = item.get("name") or "scheduled"
+            self.note(f"Scheduled task: {item['text'][:120]}{late}", kind="schedule")
+            self.loop.create_task(self.hub._spawn(
+                "root", name, item["text"], f"Scheduled task {item['id']} ({self.schedules.public_one(item)})",
+                agent_type=item.get("agent_type"), notify=bool(item.get("notify"))))
+        self.schedules_changed()
+
+    async def _schedule_missed(self):
+        """At launch: reminders that were due while the app was closed get a note; tasks get a popup
+        "Run missed <task>?" (Run / Skip). Recurring ones then move on to their next time."""
+        now = time.time()
+        for item in self.schedules.missed(now):
+            due = schedules.fmt_when(item["next"], now)
+            if item["kind"] == "reminder":
+                self.schedules.advance(item, now)
+                self.note(f"Missed reminder ({due}): {item['text']}", kind="reminder")
+                continue
+            self.schedules.advance(item, now, ran=False)
+            self.loop.create_task(self._ask_missed(item, due))
+        self.schedules_changed()
+
+    async def _ask_missed(self, item: dict, due: str):
+        ok = await self._open_prompt({"kind": "confirm", "tool": "run_missed_schedule", "agent": item["id"],
+                                      "title": "Missed scheduled task",
+                                      "detail": f"Run missed {item.get('name') or 'task'}? It was due {due} while the "
+                                                f"app was closed.\n\nTask: {item['text'][:300]}",
+                                      "yes": "Run", "no": "Skip", "timeout": 6 * 3600})
+        if ok is True:
+            item["last"] = time.time()
+            item["runs"] = int(item.get("runs") or 0) + 1
+            self.schedules.save()
+            await self._run_schedule(item, missed=True)
 
     async def _usage_tick(self, now: float | None = None):
         now = time.time() if now is None else now

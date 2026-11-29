@@ -281,7 +281,7 @@ input[type=range] { accent-color: var(--accent); width: 130px; }
 .rightbar { width: 320px; flex: none; background: var(--sidebar); border-left: 1px solid var(--border);
   display: flex; flex-direction: column; transition: margin-right .2s ease; min-height: 0; }
 .app:not(.right-open) .rightbar { margin-right: -321px; }
-.rtabs { display: flex; gap: 2px; padding: 12px 10px 8px; border-bottom: 1px solid var(--border); }
+.rtabs { display: flex; flex-wrap: wrap; gap: 2px; padding: 12px 10px 8px; border-bottom: 1px solid var(--border); }
 .rtab { flex: 1; font-size: 12.5px; padding: 6px 4px; border-radius: 8px; color: var(--text-2); }
 .rtab.on { background: rgba(127,120,105,.18); color: var(--text); font-weight: 500; }
 .rpanel { display: none; flex: 1; overflow-y: auto; padding: 14px 14px 18px; min-height: 0; }
@@ -303,6 +303,18 @@ input[type=range] { accent-color: var(--accent); width: 130px; }
   .sidebar { position: absolute; z-index: 10; height: 100%; box-shadow: var(--shadow); }
   .column { padding: 0 16px; }
 }
+/* 4.7: Schedules tab */
+.sc-item { border: 1px solid var(--border); background: var(--surface); border-radius: 10px; padding: 8px 10px; margin: 6px 0; font-size: 13px; }
+.sc-item.paused, .sc-item.done { opacity: .6; }
+.sc-top { display: flex; gap: 6px; align-items: baseline; }
+.sc-kind { font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-3); border: 1px solid var(--border); border-radius: 5px; padding: 0 4px; }
+.sc-text { flex: 1; color: var(--text); word-break: break-word; }
+.sc-when { color: var(--text-3); font-size: 12px; margin-top: 2px; }
+.sc-btns { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+.sc-btns button { border: 1px solid var(--border); border-radius: 7px; font-size: 12px; padding: 2px 9px; color: var(--text-2); }
+.sc-btns button.del { color: var(--danger); }
+.sc-edit { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.sc-edit input { border: 1px solid var(--border); border-radius: 7px; padding: 5px 8px; background: var(--bg); color: var(--text); font: inherit; font-size: 12.5px; }
 /* R8: voice / typing mode */
 .mode-toggle { display: inline-flex; border: 1px solid var(--border); border-radius: 99px; padding: 2px; background: var(--surface); margin-right: 6px; }
 .mode-toggle button { border: 0; background: transparent; color: var(--text-3); font-size: 12px; padding: 4px 10px; border-radius: 99px; cursor: pointer; }
@@ -390,6 +402,7 @@ input[type=range] { accent-color: var(--accent); width: 130px; }
       <button class="rtab" data-panel="remote">Remote</button>
       <button class="rtab" data-panel="agents_skills">Agents &amp; Skills</button>
       <button class="rtab" data-panel="agents">Agents</button>
+      <button class="rtab" data-panel="schedules">Schedules</button>
     </div>
     <section class="rpanel on" id="panel-usage"><div id="usage-body"></div></section>
     <section class="rpanel" id="panel-remote">
@@ -403,6 +416,11 @@ input[type=range] { accent-color: var(--accent); width: 130px; }
     <section class="rpanel" id="panel-agents">
       <h4>Agents</h4>
       <div id="agents-panel"><div class="usmall">No helper agents yet. Ask Claude to start one.</div></div>
+    </section>
+    <section class="rpanel" id="panel-schedules">
+      <h4>Reminders &amp; scheduled tasks</h4>
+      <div id="schedules-panel"></div>
+      <div class="usmall" style="margin-top:10px">Ask by voice: “remind me at 5 to call Sam”, “every weekday at 9, check my inbox and tell me”. They run only while the app is open; missed ones are offered at the next launch.</div>
     </section>
   </aside>
 </div>
@@ -902,7 +920,51 @@ function openPanel(name) {
   document.querySelectorAll(".rpanel").forEach((p) => p.classList.toggle("on", p.id === "panel-" + name));
   if (name === "agents_skills" && window.renderLibrary) renderLibrary($("library-panel"));
   if (name === "agents" && window.AGENTS && window.renderAgents) renderAgents($("agents-panel"), window.AGENTS);
+  if (name === "schedules") renderSchedules();
 }
+// 4.7: reminders and scheduled tasks (list, pause, edit, delete)
+let SCHED = [];
+let schedEditing = null;
+function toLocalInput(ts) {
+  if (!ts) return "";
+  const d = new Date(ts * 1000), p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function renderSchedules() {
+  const box = $("schedules-panel");
+  if (!box) return;
+  if (!SCHED.length) { box.innerHTML = `<div class="usmall">Nothing scheduled.</div>`; return; }
+  box.innerHTML = SCHED.map((i) => {
+    const state = i.paused ? "paused" : i.done ? "done" : "";
+    const next = i.paused ? "paused" : i.done ? "done" : i.next ? "next " + clock(i.next) : "—";
+    const edit = schedEditing === i.id ? `<div class="sc-edit">
+        <input data-f="text" value="${esc(i.text)}" placeholder="${i.kind === "task" ? "Task" : "Reminder"}">
+        ${i.cron ? `<input data-f="cron" value="${esc(i.cron)}" placeholder="cron: minute hour day month weekday">`
+                 : `<input data-f="at" type="datetime-local" value="${toLocalInput(i.at)}">`}
+        <div class="sc-btns"><button data-a="save">Save</button><button data-a="cancel">Cancel</button></div></div>` : "";
+    return `<div class="sc-item ${state}" data-id="${esc(i.id)}">
+      <div class="sc-top"><span class="sc-kind">${i.kind === "task" ? "task" : "reminder"}</span><span class="sc-text">${esc(i.text)}</span></div>
+      <div class="sc-when">${esc(i.when || "")} · ${esc(next)}${i.agent_type ? " · " + esc(i.agent_type) : ""}${i.notify ? " · tells you the result" : ""}</div>
+      ${edit || `<div class="sc-btns">${i.done ? "" : `<button data-a="pause">${i.paused ? "Resume" : "Pause"}</button>`}<button data-a="edit">Edit</button><button class="del" data-a="delete">Delete</button></div>`}
+    </div>`;
+  }).join("");
+}
+$("schedules-panel").onclick = async (e) => {
+  const b = e.target.closest("[data-a]"); if (!b) return;
+  const card = b.closest(".sc-item"), id = card.dataset.id, item = SCHED.find((x) => x.id === id) || {};
+  let r = null;
+  if (b.dataset.a === "pause") r = await api.sched_pause(id, !item.paused);
+  else if (b.dataset.a === "delete") { if (!confirm(`Delete “${item.text}”?`)) return; r = await api.sched_delete(id); }
+  else if (b.dataset.a === "edit") { schedEditing = id; renderSchedules(); return; }
+  else if (b.dataset.a === "cancel") { schedEditing = null; renderSchedules(); return; }
+  else if (b.dataset.a === "save") {
+    const ch = {};
+    card.querySelectorAll("[data-f]").forEach((inp) => { if (inp.value.trim()) ch[inp.dataset.f] = inp.value.trim(); });
+    r = await api.sched_update(id, ch);
+    if (r && r.ok) schedEditing = null;
+  }
+  if (r) { SCHED = r.schedules || SCHED; renderSchedules(); if (!r.ok) alert(r.error || "Couldn't change it."); }
+};
 function libraryOpen() { return window.renderLibrary && app.classList.contains("right-open") && $("panel-agents_skills").classList.contains("on"); }
 document.querySelectorAll(".rtab").forEach((t) => t.onclick = () => openPanel(t.dataset.panel));
 $("toggle-right").onclick = () => app.classList.contains("right-open") ? app.classList.remove("right-open") : openPanel(document.querySelector(".rtab.on").dataset.panel);
@@ -952,6 +1014,9 @@ window.__engine = (ev) => {
     }
     case "usage":
       if (S.chat && ev.chat_id === S.chat.id) { USAGE = ev.usage; S.chat.usage = ev.usage; renderUsage(); }
+      break;
+    case "schedules":
+      SCHED = ev.schedules || []; if (schedEditing === null) renderSchedules();
       break;
     case "usage_window":
       UWIN = ev.window || {}; renderUsage();
@@ -1177,7 +1242,7 @@ async function boot() {
   Object.assign(S, snap);
   if (!S.state || S.state === "loading") S.state = snap.models_ready ? (snap.listening ? "listening" : "idle") : "loading";
   PROMPTS = snap.prompts || [];
-  USAGE = snap.usage || {}; REMOTE = snap.remote || {}; UWIN = snap.usage_window || {};
+  USAGE = snap.usage || {}; REMOTE = snap.remote || {}; UWIN = snap.usage_window || {}; SCHED = snap.schedules || [];
   window.AGENTS = snap.agents || [];
   if (window.renderAgents && window.AGENTS.length) renderAgents($("agents-panel"), window.AGENTS);
   renderUsage(); renderRemote();
