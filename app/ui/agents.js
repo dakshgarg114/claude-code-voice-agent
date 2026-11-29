@@ -89,6 +89,7 @@
           <div class="ag-line1">
             <span class="ag-name">${esc(a.name)}</span>
             ${a.agent_type ? `<span class="ag-type">${esc(a.agent_type)}</span>` : ""}
+            ${a.model ? `<span class="ag-type ag-model" title="Model">${esc(a.model)}</span>` : ""}
             ${n && collapsed.has(a.id) ? `<span class="ag-count">${n} helper${n > 1 ? "s" : ""}</span>` : ""}
             <span class="ag-status ${esc(a.status)}">${esc(LABEL[a.status] || a.status)}</span>
           </div>
@@ -206,7 +207,7 @@
     const label = (window.AGENT_LABEL || {})[d.status] || d.status;
     const t = ((d.ended || Date.now() / 1000) - d.created);
     view.el.querySelector(".av-dot").className = `ag-dot av-dot ${d.status}`;
-    view.el.querySelector(".av-name").textContent = d.name + (d.agent_type ? ` (${d.agent_type})` : "");
+    view.el.querySelector(".av-name").textContent = d.name + (d.agent_type ? ` (${d.agent_type})` : "") + (d.model ? ` · ${d.model}` : "");
     view.el.querySelector(".av-sub").innerHTML =
       `<span class="ag-status ${esc(d.status)}">${esc(label)}</span> · ${view.internal ? `internal sub-agent of ${esc(d.parent_name || "")}` : `from ${esc(d.parent_name || "orchestrator")}`} · ${fmtElapsed(t)}`;
   }
@@ -383,6 +384,7 @@
         <span class="ag-dot ${esc(n.status)}"></span>
         <div class="ag-main"><div class="ag-line1"><span class="ag-name">${esc(n.name)}</span>
           ${n.agent_type ? `<span class="ag-type">${esc(n.agent_type)}</span>` : ""}
+          ${n.model ? `<span class="ag-type ag-model" title="Model">${esc(n.model)}</span>` : ""}
           ${n.internal ? `<span class="ag-badge">internal</span>` : ""}
           <span class="ag-status ${esc(n.status)}">${esc(label)}</span></div>
           <div class="ag-act">${esc(n.activity || "")}</div></div></div>`;

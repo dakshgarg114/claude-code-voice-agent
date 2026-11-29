@@ -38,7 +38,7 @@ def check(name, ok, detail=""):
 # ---------------------------------------------------------------- fakes
 
 import claude_agent_sdk as sdk  # noqa: E402
-from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock  # noqa: E402
+from claude_agent_sdk import AssistantMessage, ResultMessage, SystemMessage, TextBlock, ToolUseBlock  # noqa: E402
 
 _real_server = sdk.create_sdk_mcp_server
 
@@ -63,7 +63,11 @@ class FakeClient:
         self.queries = []
         self.task = None
         self.ctx_chat = None
+        self.models = []
         FakeClient.instances.append(self)
+
+    async def set_model(self, model=None):
+        self.models.append(model)
 
     async def connect(self):
         self.ctx_chat = ENGINE._cur().id      # the chat whose context the client was created in
@@ -74,6 +78,13 @@ class FakeClient:
 
     async def _respond(self, text):
         try:
+            if text.startswith("/compact"):
+                await self.q.put(SystemMessage(subtype="compact_boundary", data={"compact_metadata": {
+                    "trigger": "manual", "pre_tokens": 35220, "post_tokens": 6559}}))
+                await self.q.put(ResultMessage(subtype="success", duration_ms=5, duration_api_ms=5, is_error=False,
+                                               num_turns=1, session_id=f"sess-{id(self)}", total_cost_usd=0.0,
+                                               usage={}, result=""))
+                return
             words = text.split()
             if words and words[0].startswith("slow:"):
                 await asyncio.sleep(float(words[0][5:]))
@@ -112,7 +123,10 @@ class FakeClient:
         return {}
 
     async def get_server_info(self):
-        return {}
+        return {"commands": [{"name": "compact", "description": "Compact", "argumentHint": "[focus]", "builtin": True},
+                             {"name": "my-review", "description": "Review the diff (project)", "argumentHint": ""}],
+                "models": [{"value": "default", "displayName": "Default (recommended)", "resolvedModel": "claude-opus-5-5"},
+                           {"value": "sonnet", "displayName": "Sonnet 5.5", "resolvedModel": "claude-sonnet-5-5"}]}
 
 
 sdk.ClaudeSDKClient = FakeClient
@@ -264,6 +278,33 @@ def main():
     r = asyncio.run_coroutine_threadsafe(tools["chats_status"]({}), eng.loop).result(5)
     txt = r["content"][0]["text"]
     check("chats_status summarises the other chats", sa.chat["title"][:10] in txt, txt[:200])
+
+    # 5.6: model picker, slash commands, compaction notice
+    eng.open_chat(b_id)
+    wait_for(lambda: eng.cli_info.get("models"), 5)
+    check("5.6 the CLI's command and model lists reach the UI", any(c["name"] == "my-review" for c in eng.cli_info["commands"])
+          and any(e.get("type") == "cli_info" for e in EVENTS))
+    r = eng.set_chat_model("Sonnet")
+    check("5.6 the picker switches the live session in place (set_model, no restart)",
+          wait_for(lambda: sb.client.models == ["claude-sonnet-5-5"], 5) and not sb.client.closed
+          and sb.chat.get("model") == "sonnet" and r["label"] == "Sonnet 5.5", sb.client.models)
+    check("5.6 a 'Model: Sonnet 5.5' note in the chat", wait_for(lambda: any(m.get("text") == "Model: Sonnet 5.5"
+                                                                       for m in sb.chat["messages"]), 3))
+    nq = len(sb.client.queries)
+    eng.send_text("/model haiku")
+    check("5.6 /model is handled by the app (not sent to Claude)", wait_for(lambda: sb.chat.get("model") == "haiku", 5)
+          and len(sb.client.queries) == nq and sb.client.models[-1] == "claude-haiku-5-5")
+    eng.send_text("/compact keep the plan")
+    check("5.6 /compact goes to Claude Code as-is (no prefixes)", wait_for(lambda: len(sb.client.queries) > nq, 5)
+          and sb.client.queries[-1] == "/compact keep the plan", sb.client.queries[-1:])
+    check("5.6 compaction shows a notice with the token counts",
+          wait_for(lambda: any("compacted" in (m.get("text") or "") and "35.2k" in m["text"] for m in sb.chat["messages"]), 5))
+    eng.send_text("/cost")
+    check("5.6 /cost is sent as /usage", wait_for(lambda: sb.client.queries[-1] == "/usage", 5), sb.client.queries[-1:])
+    tools = app_tools.build_app_server(eng)[0]["tools"]
+    r = asyncio.run_coroutine_threadsafe(tools["switch_model"]({"model": "opus"}), eng.loop).result(5)
+    check("5.6 voice: switch_model ('switch to Opus')", sb.chat.get("model") == "opus" and "Opus" in r["content"][0]["text"])
+    eng.set_chat_model("default")
 
     # running-chats limit: idle background chats give up their process first
     eng.update_settings({"max_running_chats": 2})

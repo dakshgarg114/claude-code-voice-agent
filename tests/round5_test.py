@@ -449,10 +449,18 @@ def nested():
         r = await hub._spawn("root", "lead2", "again", "x")
         out["finished_name_renamed_explicitly"] = (not r.get("is_error") and "lead2-2" in r["content"][0]["text"]
                                                    and "was taken" in r["content"][0]["text"])
+        # 5.6: spawn_agent takes an optional model; the runner spec uses it; the tree shows it
+        r = await hub._spawn("root", "quick", "x", "x", model="Haiku")
+        q = next(a for a in hub.agents.values() if a.name == "quick")
+        hub.engine.chat = {"cwd": str(DATA), "id": "c1"}
+        spec = hub._spec(q, "hi")
+        out["model_on_helper"] = q.model == "haiku" and spec["model"] == "claude-haiku-5-5" and \
+            next(x for x in hub.tree() if x["id"] == q.id)["model"] == "haiku"
+        out["model_in_spawn_schema"] = "model" in next(t for t in hub._make_tools("root") if t.name == "spawn_agent").input_schema["properties"]
         return out
     out = run(go())
     for k, v in out.items():
-        check(f"5.5 {k.replace('_', ' ')}", v)
+        check(f"{'5.6' if k.startswith('model') else '5.5'} {k.replace('_', ' ')}", v)
 
 
 def main():

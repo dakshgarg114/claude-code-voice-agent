@@ -146,6 +146,26 @@ def build_app_server(engine):
         return _ok(f"Will open '{c['title']}' when this reply finishes.")
 
     @add
+    @tool("switch_model", "Switch the Claude model of this chat ('switch to Sonnet', 'use Haiku'): "
+          "model is opus, sonnet, haiku, fable or default. Takes effect from your next reply, in the same "
+          "conversation (no restart).", {"model": str})
+    async def switch_model(args):
+        if engine.parse_model(args.get("model") or "") is None:
+            return _err("Unknown model. Use opus, sonnet, haiku, fable or default.")
+        r = engine.set_chat_model(args["model"])
+        return _ok(f"This chat now uses {r['label']}.")
+
+    @add
+    @tool("compact_chat", "Compact this chat's conversation (like /compact): Claude Code summarises the "
+          "history to free context. Optional focus: what the summary should keep. Runs right after your "
+          "current reply, so say what you're doing first.",
+          {"type": "object", "properties": {"focus": {"type": "string"}}})
+    async def compact_chat(args):
+        focus = (args.get("focus") or "").strip()
+        engine.defer(lambda: engine.send_text("/compact" + (f" {focus}" if focus else "")))
+        return _ok("The conversation will be compacted when this reply finishes.")
+
+    @add
     @tool("chats_status", "What's happening in the user's other chats ('what's happening in my other "
           "chats?'): for each live chat, whether it is working, its current activity, unread replies, "
           "popups waiting for an answer, and its last reply. Summarise it in a sentence or two.", {})

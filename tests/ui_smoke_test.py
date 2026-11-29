@@ -253,6 +253,26 @@ R5_CHATS_JS = r"""
   out.agents_filtered = window.AGENTS.length === 1 && window.AGENTS[0].name === "mine";
   window.__engine({type: "agents", tree: []});
   window.__engine({type: "chats", chats: []});
+  // 5.6: model picker + slash commands
+  window.__engine({type: "cli_info", commands: [{name: "compact", description: "c", hint: "[focus]", builtin: true},
+                   {name: "config", description: "interactive", hint: "", builtin: true}, {name: "my-review", description: "Review the diff", hint: ""}],
+                   models: [{value: "default", label: "Default (recommended)"}, {value: "sonnet", label: "Sonnet 5.5"}, {value: "haiku", label: "Haiku 5.5"}]});
+  window.__engine({type: "chat_model", chat_id: cur, model: "sonnet", label: "Sonnet 5.5"});
+  out.model_chip = document.getElementById("model-chip-name").textContent === "Sonnet 5.5";
+  document.getElementById("model-chip").click();
+  const items = [...document.querySelectorAll("#model-menu [data-model]")];
+  out.model_menu = items.length === 3 && items.find((b) => b.dataset.model === "sonnet").classList.contains("on");
+  closeMenus();
+  input.value = "/"; input.dispatchEvent(new Event("input"));
+  const names = [...document.querySelectorAll("#slash-menu .pm-item b")].map((b) => b.firstChild.textContent);
+  out.slash_menu = document.getElementById("slash-menu").classList.contains("open") && names.includes("/compact")
+    && names.includes("/clear") && names.includes("/context") && names.includes("/usage") && names.includes("/model")
+    && names.includes("/my-review") && !names.includes("/config");
+  input.value = "/comp"; input.dispatchEvent(new Event("input"));
+  input.dispatchEvent(new KeyboardEvent("keydown", {key: "Tab", bubbles: true}));
+  out.slash_complete = input.value === "/compact ";
+  input.value = ""; input.dispatchEvent(new Event("input"));
+  out.slash_closed = !document.getElementById("slash-menu").classList.contains("open");
   document.querySelectorAll("#toasts .toast").forEach((t) => t.remove());
   return JSON.stringify(out);
 })()

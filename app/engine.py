@@ -1766,7 +1766,8 @@ class Engine:
                          "hint": c.get("argumentHint") or "", "builtin": bool(c.get("builtin"))})
         models = [{"value": m.get("value"), "label": m.get("displayName") or m.get("value"),
                    "resolved": m.get("resolvedModel"), "description": m.get("description") or ""}
-                  for m in info.get("models") or [] if m.get("value")]
+                  for m in info.get("models") or [] if m.get("value")
+                  and not str(m.get("value")).startswith("claude-")]   # the current aliases, not every old version
         if cmds:
             self.cli_info["commands"] = cmds
         if models:

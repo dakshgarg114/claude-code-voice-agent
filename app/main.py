@@ -202,6 +202,12 @@ class Api:
     def chats_overview(self):              # 5.4
         return self._engine.chats_overview()
 
+    def set_chat_model(self, model):       # 5.6: the model picker
+        return self._engine.set_chat_model(str(model or "default"))
+
+    def cli_info(self):                    # 5.6: slash commands + models for the composer
+        return self._engine.cli_info
+
     def update_settings(self, changes):
         res = self._engine.update_settings(changes or {})
         if self._phone and self._engine.phone is None and any(k.startswith("phone_") for k in (changes or {})):

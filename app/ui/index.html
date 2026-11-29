@@ -231,6 +231,19 @@ textarea::placeholder { color: var(--text-3); }
 }
 .chip-btn:hover { background: var(--surface-2); }
 .chip-btn span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* 5.6: model picker + slash commands */
+.composer { position: relative; }
+.pop-menu { position: absolute; left: 8px; bottom: calc(100% + 6px); min-width: 240px; max-width: min(460px, 92vw); max-height: 300px; overflow-y: auto;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 40px rgba(0,0,0,.16); padding: 5px; z-index: 40; display: none; }
+.pop-menu.open { display: block; }
+.pop-menu .pm-item { display: flex; flex-direction: column; gap: 1px; width: 100%; text-align: left; padding: 7px 10px; border-radius: 8px; font-size: 13.5px; color: var(--text); }
+.pop-menu .pm-item small { color: var(--text-3); font-size: 11.5px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pop-menu .pm-item.sel, .pop-menu .pm-item:hover { background: rgba(127, 120, 105, .14); }
+.pop-menu .pm-item .pm-hint { color: var(--text-3); font-weight: 400; margin-left: 4px; }
+.pop-menu .pm-item.on::after { content: "✓"; position: absolute; right: 14px; }
+.pop-menu .pm-item { position: relative; }
+.pop-menu .pm-head { font-size: 11px; color: var(--text-3); padding: 6px 10px 3px; text-transform: uppercase; letter-spacing: .04em; }
+.phone .pop-menu .pm-item { min-height: 44px; }
 #status-text { font-size: 12.5px; color: var(--text-3); white-space: nowrap; }
 .mic {
   width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; position: relative;
@@ -379,6 +392,9 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
 .phone .composer textarea { flex: 1; min-width: 0; font-size: 16px; padding: 10px 0; max-height: 120px; }
 .phone .composer-row { display: contents; }
 .phone #folder-chip, .phone .composer-row .spacer, .phone #status-text, .phone .hint { display: none; }
+.phone #model-chip { min-width: 44px; min-height: 44px; padding: 0; justify-content: center; border-radius: 22px; flex: none; }
+.phone #model-chip-name { display: none; }
+.phone .pop-menu { left: 0; right: 0; max-width: none; }
 .phone .send { width: 44px; height: 44px; order: 2; flex: none; }
 .phone .mic { width: 60px; height: 60px; order: 3; flex: none; background: var(--accent); color: var(--accent-text); border: 0; }
 .phone .mic svg { width: 26px; height: 26px; }
@@ -480,11 +496,17 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
       <div class="column">
         <div id="prompts"></div>
         <div class="composer">
+          <div class="pop-menu" id="model-menu"></div>
+          <div class="pop-menu" id="slash-menu"></div>
           <textarea id="input" rows="1" placeholder="Talk, or type a message…"></textarea>
           <div class="composer-row">
             <button class="chip-btn" id="folder-chip" title="Project folder">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
               <span id="folder-chip-name">Home</span>
+            </button>
+            <button class="chip-btn" id="model-chip" title="Claude model for this chat">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.6 5.6L20 11l-5.4 2.4L12 19l-2.6-5.6L4 11l5.4-2.4z"/></svg>
+              <span id="model-chip-name">Default</span>
             </button>
             <div class="spacer"></div>
             <span id="status-text"></span>
@@ -761,7 +783,7 @@ function renderMessage(m, idx) {
   if (m.role === "app") {   // 4.4/4.7: app notes (usage limits, reminders): always visible
     const n = document.createElement("div");
     n.className = "app-note" + (m.kind ? " " + m.kind : "");
-    n.innerHTML = `<span>${m.kind === "reminder" ? "⏰" : m.kind === "limit" ? "⏸" : "ℹ"}</span><span>${esc(m.text)}</span>`;
+    n.innerHTML = `<span>${m.kind === "reminder" ? "⏰" : m.kind === "limit" ? "⏸" : m.kind === "compact" ? "⇣" : "ℹ"}</span><span>${esc(m.text)}</span>`;
     const typing = msgs.querySelector(".typing");
     msgs.appendChild(n);
     lastGroup = null;
@@ -925,6 +947,9 @@ async function openChatById(id) {
 function applyChat(ev) {
   const switched = !S.chat || S.chat.id !== ev.chat.id;
   S.chat = ev.chat; if (ev.chats) S.chats = ev.chats;
+  const cm = S.chat.model || (S.settings && S.settings.model) || "default";   // 5.6
+  CHAT_MODEL = { model: cm, label: (modelList().find((x) => x.value === cm) || { label: cm === "default" ? "Default" : cm }).label, resolved: S.chat.last_model };
+  renderModelChip();
   if (CHAT_INFO[S.chat.id]) CHAT_INFO[S.chat.id].unread = 0;
   if (ev.prompts) { PROMPTS = ev.prompts; renderPrompts(); }
   if (typeof ev.busy === "boolean") S.busy = ev.busy;
@@ -1211,6 +1236,12 @@ window.__engine = (ev) => {
       else renderChats();
       break;
     }
+    case "cli_info":      // 5.6
+      CLI = { commands: ev.commands || [], models: ev.models || [] };
+      break;
+    case "chat_model":
+      if (S.chat && ev.chat_id === S.chat.id) { CHAT_MODEL = { model: ev.model, label: ev.label, resolved: ev.resolved || CHAT_MODEL.resolved }; renderModelChip(); }
+      break;
     case "toast":
       if (!S.chat || ev.chat_id !== S.chat.id) toast(ev);
       break;
@@ -1318,12 +1349,89 @@ function autosize() {
 }
 input.addEventListener("input", autosize);
 input.addEventListener("keydown", (e) => {
+  if (slashKey(e)) return;
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
     send();
   }
 });
+// ---------------------------------------------------------------- 5.6: model picker + slash commands
+let CLI = { commands: [], models: [] };
+let CHAT_MODEL = { model: "default", label: "Default" };
+const FALLBACK_MODELS = [
+  { value: "default", label: "Default", description: "Claude Code's recommended model" },
+  { value: "opus", label: "Opus 5.5", description: "For complex work and everyday tasks" },
+  { value: "sonnet", label: "Sonnet 5.5", description: "Fast and capable" },
+  { value: "haiku", label: "Haiku 5.5", description: "Fastest, cheapest" },
+  { value: "fable", label: "Fable 5.2", description: "" }];
+const SLASH_BUILTIN = [
+  { name: "compact", hint: "[focus]", description: "Summarise the conversation to free context" },
+  { name: "clear", hint: "", description: "Start fresh: Claude forgets this chat's history" },
+  { name: "context", hint: "", description: "Show what fills the context window" },
+  { name: "usage", hint: "", description: "Plan usage and what's using it (also /cost)" },
+  { name: "cost", hint: "", description: "Same as /usage" },
+  { name: "model", hint: "[name]", description: "Show or switch the model (opus, sonnet, haiku, fable)" }];
+function modelList() { return (CLI.models && CLI.models.length) ? CLI.models : FALLBACK_MODELS; }
+function renderModelChip() {
+  const res = CHAT_MODEL.resolved && CHAT_MODEL.model === "default" ? ` (${CHAT_MODEL.resolved.replace(/^claude-/, "").replace(/-(\d+)-(\d+)$/, " $1.$2")})` : "";
+  $("model-chip-name").textContent = (CHAT_MODEL.label || "Default") + res;
+}
+function closeMenus() { $("model-menu").classList.remove("open"); $("slash-menu").classList.remove("open"); }
+$("model-chip").onclick = (e) => {
+  e.stopPropagation();
+  const m = $("model-menu");
+  if (m.classList.contains("open")) { closeMenus(); return; }
+  closeMenus();
+  m.innerHTML = `<div class="pm-head">Model for this chat</div>` + modelList().map((x) =>
+    `<button class="pm-item${x.value === CHAT_MODEL.model ? " on" : ""}" data-model="${esc(x.value)}"><b>${esc(x.label)}</b>${x.description ? `<small>${esc(x.description)}</small>` : ""}</button>`).join("");
+  m.querySelectorAll("[data-model]").forEach((b) => b.onclick = async () => {
+    closeMenus();
+    const r = await api.set_chat_model(b.dataset.model);
+    if (r) { CHAT_MODEL = { ...CHAT_MODEL, model: r.model, label: r.label }; renderModelChip(); }
+  });
+  m.classList.add("open");
+};
+document.addEventListener("click", (e) => { if (!e.target.closest(".pop-menu") && !e.target.closest("#model-chip")) closeMenus(); });
+function slashCommands() {
+  const extra = (CLI.commands || []).filter((c) => !c.builtin && !SLASH_BUILTIN.some((b) => b.name === c.name));
+  return SLASH_BUILTIN.concat(extra);
+}
+let SLASH_SEL = 0, SLASH_ITEMS = [];
+function updateSlash() {
+  const v = input.value;
+  const menu = $("slash-menu");
+  const m = /^\/([\w:.-]*)$/.exec(v);
+  if (!m) { menu.classList.remove("open"); SLASH_ITEMS = []; return; }
+  const q = m[1].toLowerCase();
+  SLASH_ITEMS = slashCommands().filter((c) => c.name.toLowerCase().startsWith(q) || (q.length > 1 && c.name.toLowerCase().includes(q))).slice(0, 40);
+  if (!SLASH_ITEMS.length) { menu.classList.remove("open"); return; }
+  SLASH_SEL = Math.min(SLASH_SEL, SLASH_ITEMS.length - 1);
+  menu.innerHTML = SLASH_ITEMS.map((c, i) => `<button class="pm-item${i === SLASH_SEL ? " sel" : ""}" data-i="${i}"><b>/${esc(c.name)}<span class="pm-hint">${esc(c.hint || "")}</span></b>${c.description ? `<small>${esc(c.description)}</small>` : ""}</button>`).join("");
+  menu.querySelectorAll("[data-i]").forEach((b) => b.onmousedown = (e) => { e.preventDefault(); pickSlash(Number(b.dataset.i)); });
+  menu.classList.add("open");
+  const sel = menu.querySelector(".sel"); if (sel) sel.scrollIntoView({ block: "nearest" });
+}
+function pickSlash(i) {
+  const c = SLASH_ITEMS[i]; if (!c) return;
+  input.value = `/${c.name}` + (c.hint ? " " : "");
+  $("slash-menu").classList.remove("open");
+  input.focus(); autosize();
+  if (!c.hint) SLASH_ITEMS = [];
+}
+function slashKey(e) {   // arrows / Tab / Enter / Esc while the command list is open
+  if (!$("slash-menu").classList.contains("open") || !SLASH_ITEMS.length) return false;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault(); SLASH_SEL = (SLASH_SEL + (e.key === "ArrowDown" ? 1 : -1) + SLASH_ITEMS.length) % SLASH_ITEMS.length; updateSlash(); return true;
+  }
+  if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && input.value !== `/${SLASH_ITEMS[SLASH_SEL].name}`)) {
+    e.preventDefault(); pickSlash(SLASH_SEL); return true;
+  }
+  if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); $("slash-menu").classList.remove("open"); return true; }
+  return false;
+}
+input.addEventListener("input", () => { SLASH_SEL = 0; updateSlash(); });
 function send() {
+  closeMenus();
   const text = input.value.trim();
   if (!text || !api) return;
   input.value = "";
@@ -1490,6 +1598,7 @@ async function boot() {
   if (!S.state || S.state === "loading") S.state = snap.models_ready ? (snap.listening ? "listening" : "idle") : "loading";
   PROMPTS = snap.prompts || [];
   USAGE = snap.usage || {}; REMOTE = snap.remote || {}; UWIN = snap.usage_window || {}; SCHED = snap.schedules || [];
+  CLI = snap.cli_info || CLI; CHAT_MODEL = snap.chat_model || CHAT_MODEL; renderModelChip();   // 5.6
   window.ALL_AGENTS = snap.agents || [];
   window.AGENTS = chatAgents(window.ALL_AGENTS);
   (snap.chats || []).forEach((c) => { if ("busy" in c) CHAT_INFO[c.id] = c; });

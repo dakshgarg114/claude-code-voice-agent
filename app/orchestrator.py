@@ -527,7 +527,10 @@ class AgentHub:
                  "why": {"type": "string", "description": "One line shown in the approval popup."},
                  "agent_type": {"type": "string", "description": "Optional: an agent type from "
                                 ".claude/agents/ (e.g. researcher, coder, reviewer). Its instructions "
-                                "and tool list are used. Omit for a general helper."}}
+                                "and tool list are used. Omit for a general helper."},
+                 "model": {"type": "string", "description": "Optional Claude model for the helper: opus, "
+                           "sonnet, haiku or fable (or a full model id). Omit to use the default. Use it "
+                           "when the user asks for a model, e.g. haiku for quick, cheap jobs."}}
         if caller == ROOT:
             props["notify_when_done"] = {
                 "type": "boolean", "description": "Default false. Set true ONLY when the user asked to be "
@@ -553,7 +556,8 @@ class AgentHub:
         async def spawn_agent(args):
             return await hub._spawn(caller, args.get("name") or "helper", args.get("task") or "",
                                     args.get("why") or "", agent_type=args.get("agent_type") or None,
-                                    notify=caller == ROOT and _truthy(args.get("notify_when_done")))
+                                    notify=caller == ROOT and _truthy(args.get("notify_when_done")),
+                                    model=(args.get("model") or "").strip() or None)
 
         @tool("message_agent",
               "Send a message to another agent: to='parent', or the id or name of one of your children "
@@ -572,7 +576,7 @@ class AgentHub:
             for a in sorted(mine, key=lambda a: a.created):
                 me = " (you)" if a.id == caller else ""
                 lines.append(f"{'  ' * (a.depth - 1)}- {a.id} '{a.name}'{me} parent={hub._name_of(a.parent)} "
-                             f"status={a.status} activity={a.activity[:80]!r}")
+                             f"status={a.status} model={a.model or 'default'} activity={a.activity[:80]!r}")
             return _ok("\n".join(lines))
 
         @tool("get_agent_result", "Get a helper agent's status and result (or latest output) by id or "
@@ -642,7 +646,7 @@ class AgentHub:
                    f"Its result: {body[:RESULT_CHARS]}\nTell the user now, out loud, in a sentence or two.")
 
     async def _spawn(self, caller: str, name: str, task: str, why: str, agent_type: str | None = None,
-                     notify: bool = False, approved: bool = False):
+                     notify: bool = False, approved: bool = False, model: str | None = None):
         s = self.engine.settings
         max_depth = int(s.get("max_agent_depth", 3) or 0)
         max_agents = int(s.get("max_agents", 6) or 0)
@@ -672,6 +676,7 @@ class AgentHub:
         renamed = (f" The name '{wanted}' was taken by an earlier, finished helper, so this one is called "
                    f"'{a.name}'." if a.name != wanted else "")
         a.chat_id = self._chat_of(caller)
+        a.model = self._norm_model(model)
         self.agents[a.id] = a
         self._emit()
         who = self._name_of(caller)
@@ -682,7 +687,8 @@ class AgentHub:
             print(f"auto-approved helper {a.id} '{a.name}' for {who}", flush=True)
         ok = True if approved else await self._prompt(a, {
             "kind": "permission", "tool": "spawn_agent",
-            "label": f"Start helper agent '{a.name}'" + (f" ({agent_type})" if agent_type else ""),
+            "label": f"Start helper agent '{a.name}'" + (f" ({agent_type})" if agent_type else "")
+                     + (f" on {a.model}" if a.model else ""),
             "detail": f"{who} wants a helper '{a.name}': {why or '(no reason given)'}\n\nTask: {task[:500]}",
             "agent": None if caller == ROOT else who})
         if self.agents.get(a.id) is not a or a.status == "stopped":
@@ -768,6 +774,25 @@ class AgentHub:
             pass
         return prompt
 
+    def _norm_model(self, model):
+        if not model:
+            return None
+        m = str(model).strip().lower()
+        for key in ("opus", "sonnet", "haiku", "fable"):
+            if key in m and not m.startswith("claude-"):
+                return key
+        return None if m in ("default", "") else m
+
+    def _model_id(self, model):
+        """5.6: an alias (opus/sonnet/haiku/fable/default) or full id -> what Claude Code takes."""
+        if not model or model == "default":
+            return None
+        try:
+            from engine import MODEL_IDS
+        except Exception:
+            MODEL_IDS = {}
+        return MODEL_IDS.get(str(model).lower(), model)
+
     def _spec(self, a: Agent, prompt: str | None) -> dict:
         eng = self.engine
         kind = load_agent_type(eng.chat["cwd"], a.agent_type) if a.agent_type else None
@@ -777,7 +802,7 @@ class AgentHub:
             SAFE_TOOLS = set()
         spec = {
             "id": a.id, "name": a.name, "run_id": a.run_id, "token": a.token, "cwd": eng.chat["cwd"],
-            "model": eng.settings.get("model") or (kind or {}).get("model"),
+            "model": self._model_id(a.model) or (kind or {}).get("model") or self._model_id(eng.settings.get("model")),
             "append": self._system_append(a),
             "tools": (kind or {}).get("tools") or None,   # built-in tools only; hub tools stay available
             "full_access": bool(eng.settings.get("full_access")),
