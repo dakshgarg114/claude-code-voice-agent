@@ -1,10 +1,10 @@
 #!/bin/bash
-# Builds the self-contained release app (round 3):
-#   dist/Voice Agent.app   - runs on any Apple Silicon Mac with macOS 13+, from any folder; no repo,
+# Builds the self-contained release app, CVA (Claude Code Voice Agent):
+#   dist/CVA.app           - runs on any Apple Silicon Mac with macOS 13+, from any folder; no repo,
 #                            .venv or Homebrew needed. Bundles Python 3.12 (python-build-standalone),
 #                            the pinned requirements.txt, spaCy en_core_web_sm, the app code, tts/,
 #                            workspace-template/ and the Claude Code CLI that claude-agent-sdk ships.
-#   dist/Voice Agent.dmg   - the app plus an Applications link, for drag-installing on another Mac.
+#   dist/CVA.dmg           - the app plus an Applications link, for drag-installing on another Mac.
 # Speech models are NOT bundled: the first-run setup wizard downloads them.
 #
 # Usage:  ./build_release.sh [--version X.Y.Z] [--no-dmg] [--no-check]
@@ -17,13 +17,14 @@
 # Python comes from $PBS_PYTHON (a python-build-standalone install folder), else uv's managed
 # CPython 3.12 (~/.local/share/uv/python, which is python-build-standalone), else it is downloaded
 # into build/. Packages come from PyPI (pip's cache makes rebuilds fast). Nothing outside this repo is
-# changed. dist/Voice Agent Dev.app (the dev build) is never touched.
+# changed. The dev build (dist/CVA Dev.app) and the old pre-rename dist/Voice Agent*.{app,dmg} are never
+# touched.
 set -euo pipefail
 
 DEFAULT_VERSION="1.0.0"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-NAME="Voice Agent"
-BUNDLE_ID="local.voice-agent"
+NAME="CVA"
+BUNDLE_ID="local.cva"
 VERSION="${VERSION:-$DEFAULT_VERSION}"
 DO_DMG=1
 DO_CHECK=1
@@ -145,9 +146,9 @@ fi
 step "Writing the launcher and Info.plist"
 cat > "$APP_STAGE/Contents/MacOS/$NAME" <<'EOF'
 #!/bin/bash
-# Voice Agent launcher (written by build_release.sh). Runs the bundled Python on the bundled app code.
-# Log: ~/Library/Logs/Voice Agent.log   Data: ~/Library/Application Support/Voice Agent
-APP_NAME="Voice Agent"
+# CVA (Claude Code Voice Agent) launcher, written by build_release.sh. Runs the bundled Python on the
+# bundled app code. Log: ~/Library/Logs/CVA.log   Data: ~/Library/Application Support/CVA
+APP_NAME="CVA"
 CONTENTS="$(cd "$(dirname "$0")/.." && pwd -P)"
 RES="$CONTENTS/Resources"
 BUNDLE="$(dirname "$CONTENTS")"
@@ -158,14 +159,14 @@ alert() {   # alert TITLE MESSAGE
   /usr/bin/osascript -e "display alert \"$1\" message \"$2\" as critical" >/dev/null 2>&1
 }
 if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" != "1" ]; then
-  alert "Voice Agent needs a Mac with Apple Silicon" \
+  alert "CVA needs a Mac with Apple Silicon" \
         "It runs its speech models with MLX, which needs an M1 chip or newer. This Mac has an Intel processor."
   echo "$(date): not an Apple Silicon Mac ($(uname -m)), exiting" >> "$LOG"
   exit 1
 fi
 OS_MAJOR="$(/usr/bin/sw_vers -productVersion | cut -d. -f1)"
 if [ "${OS_MAJOR:-0}" -lt 13 ]; then
-  alert "Voice Agent needs macOS 13 or newer" "This Mac runs macOS $(/usr/bin/sw_vers -productVersion)."
+  alert "CVA needs macOS 13 or newer" "This Mac runs macOS $(/usr/bin/sw_vers -productVersion)."
   exit 1
 fi
 
@@ -206,7 +207,7 @@ cat > "$APP_STAGE/Contents/Info.plist" <<EOF
   <key>LSRequiresNativeExecution</key><true/>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>$NAME listens to you so you can talk to Claude Code.</string>
+  <key>NSMicrophoneUsageDescription</key><string>$NAME (Claude Code Voice Agent) listens to you so you can talk to Claude Code.</string>
   <key>NSHumanReadableCopyright</key><string>Source: github.com/dakshgarg114/claude-code-voice-agent ($GIT_REV)</string>
 </dict>
 </plist>
@@ -223,6 +224,7 @@ import sys
 sys.path[:0] = [sys.argv[1] + "/app", sys.argv[1]]
 import importlib
 mods = ["paths", "engine", "app_info", "setup_wizard", "orchestrator", "app_tools", "library", "web_server",
+        "agent_runner", "labels", "usage", "schedules", "aec",
         "voice", "workspace", "voice_agent", "webview", "claude_agent_sdk", "mlx.core", "parakeet_mlx",
         "mlx_audio.tts.models.kokoro", "misaki.en", "spacy", "en_core_web_sm", "silero_vad", "torch",
         "sounddevice", "soundfile", "huggingface_hub", "mcp", "AppKit", "WebKit", "certifi"]
@@ -233,7 +235,7 @@ for m in mods:
     except Exception as e:
         bad.append(f"{m}: {type(e).__name__}: {e}")
 import paths
-assert paths.IN_BUNDLE and paths.RELEASE and paths.APP_NAME == "Voice Agent", paths.ROOT
+assert paths.IN_BUNDLE and paths.RELEASE and paths.APP_NAME == "CVA", paths.ROOT
 assert paths.claude_cli(), "no bundled claude CLI"
 print("\n".join(bad) if bad else f"all {len(mods)} imports OK, identity {paths.APP_NAME} {paths.APP_VERSION}")
 sys.exit(1 if bad else 0)
@@ -248,7 +250,7 @@ xattr -cr "$APP_STAGE"
 codesign --force --deep --sign - "$APP_STAGE"
 codesign --verify --deep --strict --verbose=1 "$APP_STAGE"
 
-rm -rf "$APP"          # only "Voice Agent.app"; "Voice Agent Dev.app" is never touched
+rm -rf "$APP"          # only "CVA.app"; "CVA Dev.app" and the old "Voice Agent*.app" are never touched
 mv "$APP_STAGE" "$APP"
 codesign --verify --deep --strict "$APP"
 step "Built: $APP ($(du -sh "$APP" | cut -f1), version $VERSION build $BUILD_NUMBER)"

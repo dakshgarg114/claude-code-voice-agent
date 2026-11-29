@@ -3,7 +3,7 @@ so the voice agent knows what it is running in: name, version, source code, how 
 where its data, log, settings and models live, and the current workspace.
 
 Everything is detected at runtime. The source path can be overridden with the `source_dir` setting.
-P3 (round 3): in the release build ("Voice Agent.app") there's no source folder: the block says it's a
+P3 (round 3): in the release build ("CVA.app") there's no source folder: the block says it's a
 release build, gives the bundle path and the GitHub repo as the source.
 """
 
@@ -15,7 +15,7 @@ import paths
 
 APP_NAME = paths.APP_NAME
 APP_VERSION = paths.APP_VERSION
-REPO_DIR = paths.ROOT          # the repo (dev) or Voice Agent.app/Contents/Resources (release)
+REPO_DIR = paths.ROOT          # the repo (dev) or CVA.app/Contents/Resources (release)
 LOG_FILE = paths.LOG_FILE
 RELEASE = paths.RELEASE
 STT_MODEL = "mlx-community/parakeet-tdt-0.6b-v2"
@@ -66,6 +66,7 @@ def facts(engine) -> dict:
     rev = git_rev(src) if src else None
     return {
         "name": APP_NAME,
+        "full_name": paths.FULL_NAME,
         "version": APP_VERSION + (f" (git {rev})" if rev else ""),
         "release": RELEASE,
         "bundle_path": str(paths.BUNDLE_PATH) if paths.BUNDLE_PATH else None,
@@ -93,7 +94,7 @@ def _release_lines(f: dict) -> str:
     return f"""- This is the release build: a self-contained app at {where} (its code, a bundled Python,
   the kokoro-tts server and the workspace template are inside the bundle, under Contents/Resources).
   Source code: {f['github_repo']} (GitHub). To change the app, clone that repo; the release is built
-  there with `./build_release.sh` (writes dist/Voice Agent.app and dist/Voice Agent.dmg). Never quit,
+  there with `./build_release.sh` (writes dist/CVA.app and dist/CVA.dmg). Never quit,
   kill or modify the running app or its bundle yourself: you run inside it.{local}"""
 
 
@@ -112,10 +113,13 @@ def about_block(engine) -> str:
     build = _release_lines(f) if f["release"] else _dev_lines(f)
     return f"""
 # About this app
-You are running inside {f['name']} {f['version']}, a Mac app (Python + pywebview) that lets the user
-talk to you by voice. Speech-to-text, the chat window, popups and helper agents are the app; your
+You are running inside {f['name']} ({f['full_name']}) {f['version']}, a Mac app (Python + pywebview)
+that lets the user talk to you by voice. (Before round 4 it was called "Voice Agent".) Speech-to-text, the chat window, popups and helper agents are the app; your
 voice is its kokoro-tts MCP server.
 {build}
+- Helper agents run as detached processes (app/agent_runner.py), so they keep working when the app
+  quits; the next launch reattaches to them, and asks before continuing any that were interrupted.
+  Reminders and scheduled tasks (mcp__app__schedule_*) run while the app is open.
 - Data dir: {f['data_dir']} (settings: {f['settings_file']}; vocabulary: {f['vocabulary_file']};
   chats: {f['chats_dir']}). Log file: {f['log_file']}.
 - Current workspace folder (your working directory): {f['workspace']}

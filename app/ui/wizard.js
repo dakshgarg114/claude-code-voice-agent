@@ -83,7 +83,7 @@
   // ------------------------------------------------------------ steps
   function body() {
     switch (step) {
-      case 0: return `<h2>Welcome to Voice Agent</h2>
+      case 0: return `<h2>Welcome to CVA</h2><p class="wz-sub" style="margin-top:-6px">Claude Code Voice Agent</p>
         <p>Talk to Claude Code on this Mac. It answers out loud and can start helper agents for longer jobs.</p>
         <p>This takes a minute: pick a workspace folder, get the speech models, check the microphone,
         try your voice and choose a few settings. You can run it again later from Settings.</p>`;
@@ -98,7 +98,7 @@
         <div id="wz-models"></div>`;
       case 3: return `<h2>Permissions and sign-in</h2>
         <p>The app needs the microphone to hear you. macOS asks the first time the mic turns on; if it was
-        denied, allow "${h((st && st.app_name) || "Voice Agent")}" (or Python) in System Settings.</p>
+        denied, allow "${h((st && st.app_name) || "CVA")}" (or Python) in System Settings.</p>
         <div class="wz-row"><div class="grow"><b>Microphone</b><small>Privacy &amp; Security &gt; Microphone</small></div>
           <span class="wz-tag" id="wz-mic"></span>
           <button class="btn" data-act="mic-settings">Open System Settings</button>

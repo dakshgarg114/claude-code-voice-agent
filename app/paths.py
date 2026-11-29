@@ -1,15 +1,21 @@
-"""Round 3, P1: the app's identity and where everything lives, for both builds.
+"""The app's identity and where everything lives, for both builds (round 3 P1; renamed in round 4, 4.10).
 
-Two builds share this code:
-- **Voice Agent Dev** (round 1/2): runs from the source folder with its .venv (`build_app.sh`, or
-  `.venv/bin/python app/main.py`). Unchanged: data in ~/Library/Application Support/Voice Agent Dev.
-- **Voice Agent** (round 3 release, `build_release.sh`): a self-contained .app. The code lives in
-  `Voice Agent.app/Contents/Resources/` (app/, tts/, workspace-template/, voice_agent.py, python/).
-  Data in ~/Library/Application Support/Voice Agent, log ~/Library/Logs/Voice Agent.log.
+The app is **CVA** (Claude Code Voice Agent). Two builds share this code:
+- **CVA Dev**: runs from the source folder with its .venv (`build_app.sh` makes `dist/CVA Dev.app`, or
+  `.venv/bin/python app/main.py`). Bundle id local.cva-dev, data in ~/Library/Application Support/CVA Dev,
+  log ~/Library/Logs/CVA Dev.log.
+- **CVA** (release, `build_release.sh`): a self-contained `CVA.app`. The code lives in
+  `CVA.app/Contents/Resources/` (app/, tts/, workspace-template/, voice_agent.py, python/). Bundle id
+  local.cva, data in ~/Library/Application Support/CVA, log ~/Library/Logs/CVA.log.
+
+Before round 4 they were "Voice Agent Dev" and "Voice Agent". On the first launch of the renamed build,
+migrate_legacy_data() COPIES the old data dir to the new one if only the old one exists (never moves or
+deletes it), so settings, chats, vocabulary and recordings carry across.
 
 Release mode = the code runs from inside a `.app/Contents/Resources` folder (VOICE_AGENT_DEV=1 forces
-dev). VOICE_AGENT_RELEASE=1 forces release identity from source, for tests. Nothing here depends on
-where the repo or the .app is: every path is relative to this file.
+dev). VOICE_AGENT_RELEASE=1 forces release identity from source, for tests. VOICE_AGENT_DATA_DIR
+overrides the data dir (and turns the migration off). Nothing here depends on where the repo or the
+.app is: every path is relative to this file.
 """
 
 import os
@@ -17,11 +23,11 @@ import sys
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent          # app/
-ROOT = APP_DIR.parent                              # the repo, or Voice Agent.app/Contents/Resources
+ROOT = APP_DIR.parent                              # the repo, or CVA.app/Contents/Resources
 
 IN_BUNDLE = (ROOT.name == "Resources" and ROOT.parent.name == "Contents"
              and ROOT.parent.parent.suffix == ".app")
-BUNDLE_PATH = ROOT.parent.parent if IN_BUNDLE else None   # .../Voice Agent.app
+BUNDLE_PATH = ROOT.parent.parent if IN_BUNDLE else None   # .../CVA.app
 
 if os.environ.get("VOICE_AGENT_DEV") == "1":
     RELEASE = False
@@ -30,9 +36,12 @@ elif os.environ.get("VOICE_AGENT_RELEASE") == "1":
 else:
     RELEASE = IN_BUNDLE
 
-APP_NAME = "Voice Agent" if RELEASE else "Voice Agent Dev"
-BUNDLE_ID = "local.voice-agent" if RELEASE else "local.research.voice-agent-dev"
-DEV_VERSION = "0.3"     # CFBundleShortVersionString in build_app.sh
+APP_NAME = "CVA" if RELEASE else "CVA Dev"
+FULL_NAME = "Claude Code Voice Agent"
+WINDOW_TITLE = f"{APP_NAME} – {FULL_NAME}"
+BUNDLE_ID = "local.cva" if RELEASE else "local.cva-dev"
+LEGACY_NAME = "Voice Agent" if RELEASE else "Voice Agent Dev"      # before round 4 (4.10)
+DEV_VERSION = "0.4"     # CFBundleShortVersionString in build_app.sh
 GITHUB_REPO = "https://github.com/dakshgarg114/claude-code-voice-agent"
 
 
@@ -46,14 +55,16 @@ def _release_version() -> str:
 
 APP_VERSION = _release_version() if RELEASE else DEV_VERSION
 
+DATA_DIR_OVERRIDDEN = bool(os.environ.get("VOICE_AGENT_DATA_DIR"))
 DATA_DIR = Path(os.environ.get("VOICE_AGENT_DATA_DIR")
                 or Path.home() / "Library" / "Application Support" / APP_NAME)
+LEGACY_DATA_DIR = Path.home() / "Library" / "Application Support" / LEGACY_NAME
 LOG_FILE = Path.home() / "Library" / "Logs" / f"{APP_NAME}.log"
 
 CACHE_DIR = Path.home() / "Library" / "Caches" / APP_NAME
 if IN_BUNDLE:
     # Never write into the (signed) bundle: Python bytecode and numba's JIT cache (librosa) go to
-    # ~/Library/Caches/Voice Agent. Set here, the first app module imported, and inherited by children.
+    # ~/Library/Caches/CVA. Set here, the first app module imported, and inherited by children.
     os.environ.setdefault("NUMBA_CACHE_DIR", str(CACHE_DIR / "numba"))
     os.environ.setdefault("PYTHONPYCACHEPREFIX", str(CACHE_DIR / "pycache"))
     if not sys.pycache_prefix:
@@ -87,3 +98,31 @@ def claude_cli() -> str | None:
         return str(p) if p.exists() else None
     except Exception:
         return None
+
+
+def migrate_legacy_data(new_dir: Path | None = None, old_dir: Path | None = None) -> str:
+    """4.10: first launch after the rename. If the new data dir doesn't exist and the old one does, COPY
+    the old one over (into a temp folder next to it, then renamed, so a half copy never counts). The old
+    folder is never moved, changed or deleted. Returns "copied", "skipped: <why>" or "failed: <error>".
+    Without arguments it uses this build's dirs, and does nothing when VOICE_AGENT_DATA_DIR is set."""
+    import shutil
+
+    if new_dir is None and old_dir is None and DATA_DIR_OVERRIDDEN:
+        return "skipped: VOICE_AGENT_DATA_DIR is set"
+    new_dir = Path(new_dir or DATA_DIR)
+    old_dir = Path(old_dir or LEGACY_DATA_DIR)
+    if new_dir.exists():
+        return "skipped: the new data dir exists"
+    if not old_dir.is_dir():
+        return "skipped: no old data dir"
+    tmp = new_dir.with_name(new_dir.name + ".migrating")
+    try:
+        if tmp.exists():
+            shutil.rmtree(tmp)
+        new_dir.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(old_dir, tmp, symlinks=True)
+        tmp.rename(new_dir)
+        return "copied"
+    except Exception as e:
+        shutil.rmtree(tmp, ignore_errors=True)
+        return f"failed: {e}"

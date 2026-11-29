@@ -306,7 +306,7 @@ class PhoneServer:
             html = (UI_DIR / "index.html").read_text()
             head = ('<meta name="apple-mobile-web-app-capable" content="yes">\n'
                     '<meta name="mobile-web-app-capable" content="yes">\n'
-                    '<meta name="apple-mobile-web-app-title" content="Voice Agent">\n'
+                    '<meta name="apple-mobile-web-app-title" content="CVA">\n'
                     '<meta name="apple-mobile-web-app-status-bar-style" content="default">\n'
                     '<link rel="manifest" href="/manifest.webmanifest">\n'
                     '<link rel="apple-touch-icon" href="/icon.png">\n'
@@ -320,7 +320,7 @@ class PhoneServer:
             # (this file is only served to requests that already have it).
             tok = server.settings.get("phone_token") or ""
             return JSONResponse({
-                "name": "Voice Agent", "short_name": "Voice Agent", "display": "standalone",
+                "name": "CVA – Claude Code Voice Agent", "short_name": "CVA", "display": "standalone",
                 "start_url": f"/?token={tok}", "scope": "/", "background_color": "#F7F6F2",
                 "theme_color": "#F7F6F2", "orientation": "portrait", "id": "/",
                 "icons": [{"src": "/icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},

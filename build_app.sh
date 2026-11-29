@@ -1,15 +1,17 @@
 #!/bin/bash
-# Builds "Voice Agent Dev.app" in ./dist. The app runs the code in this folder with this folder's .venv,
-# so keep the folder where it is (code edits take effect on the next launch). Run ./setup.sh first.
+# Builds "CVA Dev.app" (CVA = Claude Code Voice Agent) in ./dist. The app runs the code in this folder
+# with this folder's .venv, so keep the folder where it is (code edits take effect on the next launch).
+# Run ./setup.sh first.
 #
-# It is separate from the everyday "Voice Agent" app: own bundle id (local.research.voice-agent-dev),
-# own data dir (~/Library/Application Support/Voice Agent Dev) and own log file
-# (~/Library/Logs/Voice Agent Dev.log). Building does not launch it.
+# It is separate from the release "CVA" app: own bundle id (local.cva-dev), own data dir
+# (~/Library/Application Support/CVA Dev, copied once from "Voice Agent Dev" on its first launch) and own
+# log file (~/Library/Logs/CVA Dev.log). Building does not launch it. The old "dist/Voice Agent Dev.app"
+# is left alone; delete it yourself once CVA Dev works. macOS asks for the microphone again (new bundle id).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-NAME="Voice Agent Dev"
-BUNDLE_ID="local.research.voice-agent-dev"
+NAME="CVA Dev"
+BUNDLE_ID="local.cva-dev"
 APP="$HERE/dist/$NAME.app"
 PY="$HERE/.venv/bin/python"
 LOG_REL="Library/Logs/$NAME.log"
@@ -45,11 +47,11 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundleExecutable</key><string>$NAME</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.3</string>
-  <key>CFBundleVersion</key><string>3</string>
+  <key>CFBundleShortVersionString</key><string>0.4</string>
+  <key>CFBundleVersion</key><string>4</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>$NAME listens to you so you can talk to Claude Code.</string>
+  <key>NSMicrophoneUsageDescription</key><string>$NAME (Claude Code Voice Agent) listens to you so you can talk to Claude Code.</string>
 </dict>
 </plist>
 EOF

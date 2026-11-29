@@ -525,6 +525,59 @@ def pwa():
     check("4.8 phone layout is scoped to html.phone (desktop rules untouched)", "html.phone" in ui and "window.__PHONE" in ui)
 
 
+# ---------------------------------------------------------------- 4.10 rename + migration
+
+@group
+def rename():
+    import paths
+    check("4.10 identity: CVA Dev from source, full name, window title, bundle id",
+          paths.APP_NAME == "CVA Dev" and paths.FULL_NAME == "Claude Code Voice Agent"
+          and paths.WINDOW_TITLE == "CVA Dev – Claude Code Voice Agent" and paths.BUNDLE_ID == "local.cva-dev"
+          and paths.LEGACY_NAME == "Voice Agent Dev" and paths.LOG_FILE.name == "CVA Dev.log")
+    check("4.10 the no-argument migration does nothing while VOICE_AGENT_DATA_DIR is set (tests)",
+          paths.migrate_legacy_data().startswith("skipped"))
+    base = Path(tempfile.mkdtemp(prefix="cva-migrate-"))
+    old, new = base / "Voice Agent Dev", base / "CVA Dev"
+    (old / "chats").mkdir(parents=True)
+    (old / "recordings" / "c1").mkdir(parents=True)
+    (old / "settings.json").write_text(json.dumps({"setup_completed": True, "cwd": "/tmp", "barge_in": True}))
+    (old / "vocabulary.json").write_text(json.dumps({"cloud": "Claude"}))
+    (old / "chats" / "c1.json").write_text(json.dumps({"id": "c1", "messages": [{"role": "user", "text": "hi"}]}))
+    (old / "recordings" / "c1" / "a.flac").write_bytes(b"fLaC" + b"\0" * 100)
+    before = sorted(str(p.relative_to(old)) for p in old.rglob("*"))
+    r = paths.migrate_legacy_data(new, old)
+    after_old = sorted(str(p.relative_to(old)) for p in old.rglob("*"))
+    copied = sorted(str(p.relative_to(new)) for p in new.rglob("*")) if new.exists() else []
+    check("4.10 migration copies the old data dir to the new one", r == "copied" and copied == before, r)
+    check("4.10 settings (setup_completed kept), chats, vocabulary and recordings carry across",
+          json.loads((new / "settings.json").read_text())["setup_completed"] is True
+          and (new / "chats" / "c1.json").exists() and (new / "vocabulary.json").exists()
+          and (new / "recordings" / "c1" / "a.flac").read_bytes().startswith(b"fLaC"))
+    check("4.10 the old data dir is left exactly as it was (copied, never moved)", after_old == before
+          and (old / "settings.json").exists())
+    check("4.10 no half-copy folder is left behind", not (base / "CVA Dev.migrating").exists())
+    (new / "settings.json").write_text(json.dumps({"setup_completed": True, "changed": 1}))
+    r2 = paths.migrate_legacy_data(new, old)
+    check("4.10 once the new dir exists it's never touched again", r2.startswith("skipped")
+          and json.loads((new / "settings.json").read_text()).get("changed") == 1)
+    r3 = paths.migrate_legacy_data(base / "CVA", base / "Voice Agent")
+    check("4.10 fresh install (no old dir): nothing to do", r3 == "skipped: no old data dir" and not (base / "CVA").exists())
+    # the wizard should not run for a migrated install
+    from setup_wizard import setup_done_by_migration
+    saved = json.loads((old / "settings.json").read_text())
+    check("4.10 a migrated install keeps setup_completed (no wizard)", saved.get("setup_completed") is True
+          and not setup_done_by_migration(saved))
+    sh = (ROOT / "build_app.sh").read_text()
+    rel = (ROOT / "build_release.sh").read_text()
+    check("4.10 build scripts output CVA Dev.app / CVA.app / CVA.dmg with the new bundle ids",
+          'NAME="CVA Dev"' in sh and 'BUNDLE_ID="local.cva-dev"' in sh and 'NAME="CVA"' in rel
+          and 'BUNDLE_ID="local.cva"' in rel and 'DMG="$DIST/$NAME.dmg"' in rel)
+    ui = (ROOT / "app" / "ui" / "index.html").read_text()
+    wiz = (ROOT / "app" / "ui" / "wizard.js").read_text()
+    check("4.10 window title, brand and wizard welcome", "<title>CVA – Claude Code Voice Agent</title>" in ui
+          and ">CVA</span>" in ui and "Welcome to CVA" in wiz and "Claude Code Voice Agent" in wiz)
+
+
 # ---------------------------------------------------------------- main
 
 def main():

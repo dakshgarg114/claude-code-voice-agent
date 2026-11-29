@@ -37,7 +37,7 @@ from voice import AppVoice
 
 import paths
 
-DATA_DIR = paths.DATA_DIR   # P1: "Voice Agent Dev" (dev) or "Voice Agent" (release); VOICE_AGENT_DATA_DIR overrides
+DATA_DIR = paths.DATA_DIR   # "CVA Dev" (dev) or "CVA" (release, 4.10); VOICE_AGENT_DATA_DIR overrides
 CHATS_DIR = DATA_DIR / "chats"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 REC_DIR = DATA_DIR / "recordings"          # item 16: <chat_id>/<time>-<id>.flac

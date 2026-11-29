@@ -10,7 +10,7 @@ runtime with a **control request**. Use this:
 
 ```json
 {"type": "control_request", "request_id": "...",
- "request": {"subtype": "remote_control", "enabled": true, "name": "Voice Agent"}}
+ "request": {"subtype": "remote_control", "enabled": true, "name": "CVA"}}
 ```
 
 `enabled: false` turns it off again. The success response is:
@@ -27,7 +27,7 @@ control-request helper:
 
 ```python
 resp = await client._query._send_control_request(
-    {"subtype": "remote_control", "enabled": True, "name": "Voice Agent"}, timeout=60)
+    {"subtype": "remote_control", "enabled": True, "name": "CVA"}, timeout=60)
 url = resp.get("session_url")
 ...
 await client._query._send_control_request({"subtype": "remote_control", "enabled": False})

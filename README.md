@@ -1,6 +1,7 @@
-# Claude Voice Agent
+# CVA – Claude Code Voice Agent
 
-Talk to Claude Code out loud on your Mac. You speak, Claude Code does the work with its normal
+**CVA** (Claude Code Voice Agent; called "Voice Agent" before round 4) lets you talk to Claude Code out
+loud on your Mac. You speak, Claude Code does the work with its normal
 tools, and it answers in a natural voice. Everything except Claude itself runs locally on Apple
 Silicon: voice detection, speech-to-text and text-to-speech.
 
@@ -29,7 +30,7 @@ mic ─▶ Silero VAD ─▶ Parakeet STT ─▶ Claude Agent SDK ─▶ kokoro-
 
 ## Install on another Mac (release app)
 
-`Voice Agent.dmg` holds a self-contained **Voice Agent.app**: its own Python, every package, the
+`CVA.dmg` holds a self-contained **CVA.app**: its own Python, every package, the
 Claude Code CLI, the voice server and the workspace template are inside it. You don't need this repo,
 Python, a `.venv` or Homebrew on that Mac. The speech models aren't inside; the setup wizard downloads
 them (about 2.9 GB) on first launch.
@@ -38,15 +39,15 @@ them (about 2.9 GB) on first launch.
 macOS 13 Ventura or later, internet on the first run (models and sign-in), and a Claude account
 (Pro, Max, Team or Enterprise, or an Anthropic Console account).
 
-1. **Copy the DMG over**: AirDrop `dist/Voice Agent.dmg`, or put it on a USB stick or a shared drive.
-2. **Install**: double-click the DMG and drag **Voice Agent** onto **Applications**. Eject the DMG.
+1. **Copy the DMG over**: AirDrop `dist/CVA.dmg`, or put it on a USB stick or a shared drive.
+2. **Install**: double-click the DMG and drag **CVA** onto **Applications**. Eject the DMG.
 3. **First launch**: the app is ad-hoc signed, not notarized, so macOS blocks a plain double-click
    the first time. Do one of these:
-   - In Terminal: `xattr -dr com.apple.quarantine "/Applications/Voice Agent.app"`, then open it
+   - In Terminal: `xattr -dr com.apple.quarantine "/Applications/CVA.app"`, then open it
      normally (the most reliable way), or
    - right-click (Control-click) the app in Applications > **Open** > **Open**, or
    - double-click it once, then System Settings > **Privacy & Security** > scroll down >
-     **Open Anyway** next to "Voice Agent was blocked" (on macOS 15 and later this is the way if
+     **Open Anyway** next to "CVA was blocked" (on macOS 15 and later this is the way if
      right-click > Open doesn't offer Open).
 4. **Setup wizard**: pick the workspace folder (default `~/Desktop/Orchestrator`), click Download for
    both speech models (progress bars; Retry if the network drops; Skip for now is fine too).
@@ -54,24 +55,31 @@ macOS 13 Ventura or later, internet on the first run (models and sign-in), and a
    window runs the app's own Claude Code CLI (`claude auth login`) and your browser opens; sign in
    with your Claude account, close Terminal and click **Check again**: it should say "Signed in". If
    that Mac already has Claude Code signed in, it shows "Signed in" straight away. (Manual way:
-   `"/Applications/Voice Agent.app/Contents/Resources/python/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude" auth login`.)
+   `"/Applications/CVA.app/Contents/Resources/python/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude" auth login`.)
 6. **Microphone**: macOS asks for the microphone the first time the mic turns on (the wizard's voice
    test, or the first time you talk). Click **Allow**. If you clicked Don't Allow: System Settings >
-   Privacy & Security > Microphone > turn on Voice Agent.
+   Privacy & Security > Microphone > turn on CVA.
 7. Finish the wizard and talk.
 
-**Updating:** build a new DMG, quit Voice Agent on the other Mac, drag the new app over the old one
+**Updating:** build a new DMG, quit CVA on the other Mac, drag the new app over the old one
 (Replace) and clear the quarantine flag again. Settings, chats and models are kept. Because the app is
 ad-hoc signed, macOS may ask for the microphone again after an update.
 
-The release app keeps its data in `~/Library/Application Support/Voice Agent/` and logs to
-`~/Library/Logs/Voice Agent.log`. To uninstall, drag the app to the Trash and delete those two, plus
-`~/Library/Caches/Voice Agent/` and (for the models) `~/.cache/huggingface/hub/models--mlx-community--*`.
+**Coming from "Voice Agent" (before the rename):** install CVA.app next to the old Voice Agent.app.
+On its first launch CVA **copies** `~/Library/Application Support/Voice Agent/` to
+`~/Library/Application Support/CVA/` (only if the CVA folder doesn't exist yet; the old folder is never
+moved or deleted), so settings, chats, vocabulary and recordings carry over and the setup wizard doesn't
+run again. The microphone permission belongs to the bundle id (now `local.cva`), so **macOS asks for
+the microphone again**: click Allow. Once CVA works you can delete the old app and its folder.
+
+The release app keeps its data in `~/Library/Application Support/CVA/` and logs to
+`~/Library/Logs/CVA.log`. To uninstall, drag the app to the Trash and delete those two, plus
+`~/Library/Caches/CVA/` and (for the models) `~/.cache/huggingface/hub/models--mlx-community--*`.
 
 ## Building the release (`build_release.sh`)
 
 ```bash
-./build_release.sh                    # dist/Voice Agent.app + dist/Voice Agent.dmg
+./build_release.sh                    # dist/CVA.app + dist/CVA.dmg
 ./build_release.sh --version 1.0.1    # set the version for this build
 ./build_release.sh --no-dmg           # only the .app
 .venv/bin/python tests/release_check.py   # verify both (silent; one haiku turn)
@@ -82,18 +90,18 @@ CPython 3.12, else it downloads the pinned build into `build/release/`) into
 `Contents/Resources/python`, pip-installs the pinned `requirements.txt` and spaCy `en_core_web_sm`
 3.8.0 into it, copies `app/`, `tts/`, `workspace-template/` and `voice_agent.py` under
 `Contents/Resources/`, strips caches, test suites, headers, pip and Tk, writes the launcher
-(`Contents/MacOS/Voice Agent`, which checks for Apple Silicon and macOS 13, then runs the bundled
-Python and logs to `~/Library/Logs/Voice Agent.log`) and `Info.plist`, ad-hoc signs the bundle
+(`Contents/MacOS/CVA`, which checks for Apple Silicon and macOS 13, then runs the bundled
+Python and logs to `~/Library/Logs/CVA.log`) and `Info.plist`, ad-hoc signs the bundle
 (`codesign --force --deep --sign -`, then `codesign --verify`), and makes a UDZO DMG with an
-Applications link (volume name "Voice Agent"). Takes about 10 minutes; nothing outside the repo is
-changed and `dist/Voice Agent Dev.app` is never touched. `dist/` and `build/` are git-ignored.
+Applications link (volume name "CVA"). Takes about 10 minutes; nothing outside the repo is
+changed; `dist/CVA Dev.app` and the old pre-rename `dist/Voice Agent*.{app,dmg}` are never touched. `dist/` and `build/` are git-ignored.
 
 **Bump the version:** change `DEFAULT_VERSION` at the top of `build_release.sh` (or pass
 `--version X.Y.Z`). It goes into `CFBundleShortVersionString` and `Contents/Resources/VERSION`
 (what the app reports); `CFBundleVersion` is the repo's commit count, so it rises by itself.
 
 **Release vs dev:** the same code runs both. Code inside an `.app/Contents/Resources` folder is the
-release "Voice Agent" (bundle id `local.voice-agent`); run from source it is "Voice Agent Dev", as before
+release "CVA" (bundle id `local.cva`); run from source it is "CVA Dev" (`local.cva-dev`)
 (`app/paths.py`; `VOICE_AGENT_DEV=1` forces dev, `VOICE_AGENT_RELEASE=1` forces release).
 
 ## Setup (from source)
@@ -144,12 +152,15 @@ existing workspace folder skip it (decided at load time; the settings file isn't
 **Desktop app (.app bundle):**
 
 ```bash
-./build_app.sh          # builds dist/Voice Agent Dev.app (does not launch it)
-open "dist/Voice Agent Dev.app"
+./build_app.sh          # builds dist/CVA Dev.app (does not launch it)
+open "dist/CVA Dev.app"
 ```
 
 The bundle runs the code in this folder with this folder's `.venv`, so keep the repo where it is.
-Code edits take effect on the next launch. macOS asks for microphone access on first use.
+Code edits take effect on the next launch. macOS asks for microphone access on first use (and again
+after the rename, because "CVA Dev" has a new bundle id). On its first launch CVA Dev copies the old
+`Voice Agent Dev` data folder (see "Where data lives"). The old `dist/Voice Agent Dev.app` is left in
+place; delete it yourself once CVA Dev works.
 
 **CLI:**
 
@@ -172,16 +183,20 @@ built release app and DMG (see "Building the release").
 
 | What | Where |
 |---|---|
-| Dev app chats, settings, vocabulary, voice recordings | `~/Library/Application Support/Voice Agent Dev/` (`chats/`, `settings.json`, `vocabulary.json`, `recordings/`) |
-| Dev app log | `~/Library/Logs/Voice Agent Dev.log` |
+| Dev app chats, settings, vocabulary, voice recordings | `~/Library/Application Support/CVA Dev/` (`chats/`, `settings.json`, `vocabulary.json`, `recordings/`) |
+| Helper agents (state, transcript, session, runner log) | `agents/<id>/` in the data folder (`agent.json`, `log.jsonl`, `runner.json`, `runner.log`) |
+| Schedules, usage window | `schedules.json`, `usage_window.json` in the data folder |
+| Dev app log | `~/Library/Logs/CVA Dev.log` |
 | Models | `~/.cache/huggingface/hub/` |
 | Orchestrator workspace | `~/Desktop/Orchestrator/` (changeable in the wizard and settings; older installs keep `~/claude-orchestrator/`) |
 | Python environment | `.venv/` in this repo |
-| Release app data / log / caches | `~/Library/Application Support/Voice Agent/`, `~/Library/Logs/Voice Agent.log`, `~/Library/Caches/Voice Agent/` (Python bytecode and numba caches; never written into the bundle) |
+| Release app data / log / caches | `~/Library/Application Support/CVA/`, `~/Library/Logs/CVA.log`, `~/Library/Caches/CVA/` (Python bytecode and numba caches; never written into the bundle) |
 
-The dev app ("Voice Agent Dev", bundle id `local.research.voice-agent-dev`) is fully separate from the
-release "Voice Agent" app (`local.voice-agent`, built by `build_release.sh`): own name, bundle id,
-data folder and log. The two can run side by side, but don't let both listen at once. The data folder can be overridden
+The dev app ("CVA Dev", bundle id `local.cva-dev`) is fully separate from the release "CVA" app
+(`local.cva`, built by `build_release.sh`): own name, bundle id, data folder and log. Before round 4
+they were "Voice Agent Dev" (`local.research.voice-agent-dev`) and "Voice Agent" (`local.voice-agent`);
+on the first launch after the rename each one copies its old data folder to the new one if the new one
+doesn't exist (never moving or deleting the old one). The two can run side by side, but don't let both listen at once. The data folder can be overridden
 with `VOICE_AGENT_DATA_DIR`. `.venv`, recordings, build outputs, model caches and user data are kept
 out of git (see `.gitignore`).
 
@@ -189,24 +204,41 @@ out of git (see `.gitignore`).
 
 - **Full access**: Claude, and every helper agent it starts, may use any tool without asking. When off, the read-only tools are always allowed, the per-tool toggles (Edit files, Create files, Run commands) allow more, and anything else opens a permission popup.
 - **Permission popups** (always on): a card above the input box for tool permissions, helper-agent approvals and Claude's multiple-choice questions. Answer by clicking, or by voice: "yes", "no", "go ahead", "option two", "the second one", or the option's name. Unanswered cards count as "no" after 5 minutes.
-- **Barge-in** (off by default): talking over Claude stops its speech at once and interrupts the turn. The mic hears Claude's own voice too, so only a confident voice clearly louder than the echo counts (best with headphones). Off = half duplex: the mic is ignored while Claude speaks.
+- **Barge-in** (off by default): talking over Claude stops its speech at once and interrupts the turn. Off = half duplex: the mic is ignored while Claude speaks.
+- **Echo cancellation** (`aec_mode`, auto): with barge-in on, the mic goes through Apple's voice-processing echo canceller and Claude's voice is played through the same audio engine, so the mic doesn't hear it and barge-in works on the Mac's speakers. If that can't start, it falls back to the echo gate (only a confident voice clearly louder than the echo counts; best with headphones). Choose Auto, Voice processing or Echo gate; the log says which is active. Not tested with real audio yet: see PROGRESS.md "4.9 manual audio test".
+- **Auto-approve helper agents** (`auto_approve_helpers`, off): new helpers start without the approval popup (still logged and shown in the tree).
+- **Auto-resume after usage limit** (`auto_resume_after_limit`, off): when a usage limit stops Claude or a helper, a chat note says so with the reset time and the agent shows "paused: limit". On = it carries on by itself just after the reset; off = at the reset the chat asks "Resume <name>?" (Resume / Not now, by voice or click).
+- **Warm up usage window** (`usage_warmup`, off): the 5-hour usage window starts at your first message, so the app sends one tiny hidden "hi" (Haiku, no tools, a throwaway session) at launch if no window is active and just after each reset while it's open. The Usage panel shows the window's start and next reset.
 - **Smart end of turn** (off by default): at each pause, what you said so far is transcribed; if it ends in a filler or conjunction ("and", "um", "so", "because", "can you"...), the app waits about 3 s instead of the "Pause to send" time.
-- **Keep my recordings**: every utterance is saved as FLAC in `~/Library/Application Support/Voice Agent Dev/recordings/<chat>/`, with a play button on your message. Don't record / forever (default) / 1, 7, 30 or 90 days.
+- **Keep my recordings**: every utterance is saved as FLAC in `~/Library/Application Support/CVA Dev/recordings/<chat>/`, with a play button on your message. Don't record / forever (default) / 1, 7, 30 or 90 days.
 - **Custom vocabulary**: `vocabulary.json` in the data folder maps mis-hearings to the right words ("cloud code" -> "Claude Code", "tail scale" -> "Tailscale"...), applied to every transcript (whole words, any case). Edit it from Settings, or just correct Claude out loud: it adds entries itself.
 - **Workspace folder**: where the orchestrator runs (default `~/Desktop/Orchestrator`, created by the setup wizard or `setup.sh` from `workspace-template/`). Change it in Settings, with the sidebar's folder button, in the wizard or by voice ("change the workspace to ..."). If the new folder has no `CLAUDE.md` or `.claude/`, you pick: **Copy the current setup**, **Move it**, **Start fresh from the template** or **Cancel**. Copy and move carry `CLAUDE.md`, `.claude/agents`, `.claude/skills` and Claude Code's project memory (`~/.claude/projects/<path-slug>/memory/`), never overwriting anything. The orchestrator session restarts in the new folder (a new chat; helpers stop).
 - **Voice / Typing mode** (toggle in the top bar, or say "switch to typing mode"): voice mode is mic + short spoken replies; typing mode turns the mic and speech off and Claude writes full replies (markdown). Saved in the settings (`mode`).
 - **Source folder** (`source_dir`, settings file only): the app tells the orchestrator where its own source code is (this repo, detected at runtime) along with its data dir, log, settings and models ("About this app" in its system prompt). Set this only if the detection is wrong.
 - **Live transcription** (on): your words appear while you speak.
 - **Phone access** (off) and **Allow LAN / Tailscale** (off): serve the app to a phone browser; the settings show the link with its token (`phone_enabled`, `phone_lan`, `phone_port` 8765, `phone_token`). See Phone / Tailscale below.
-- **Voice control**: you can ask Claude to rename, switch, start or delete chats, change these settings, turn the mic off, open sidebar panels, replay a message, switch voice/typing mode, change the workspace, or create, disable and delete agent types and skills.
+- **Voice control**: you can ask Claude to rename, switch, start or delete chats, change any of these settings (including phone access, LAN, auto-approve, auto-resume, warm-up and echo cancellation; full access and LAN still ask in a popup), turn the mic off, open sidebar panels, replay a message, switch voice/typing mode, change the workspace, or create, disable and delete agent types and skills.
 
 ## Helper agents
 
-- The orchestrator hands long work to helper agents (`mcp__app__spawn_agent`); every new helper needs your OK (popup, by voice or click). Helpers can start their own helpers (max depth and count in the settings).
-- **Results are quiet by default.** When a helper finishes or fails, its result goes to the orchestrator in the background: nothing appears in the chat and nothing is spoken. Ask "status" or "what did the clock agent say" to hear it. Say "tell me when it's done" when you start a task and the orchestrator sets `notify_when_done`, so that result is spoken as soon as it arrives.
+- The orchestrator hands long work to helper agents (`mcp__app__spawn_agent`); every new helper needs your OK (popup, by voice or click) unless **Auto-approve helper agents** is on. Helpers can start their own helpers (max depth and count in the settings).
+- **Helpers survive app restarts.** Each helper runs in its own detached process (`app/agent_runner.py`), with its state, transcript and session id in the data folder. Quit or crash the app and they keep working; the next launch reattaches to them and delivers results that arrived meanwhile. A helper that died while the app was closed is never resumed by itself: you get a popup "<name> was interrupted. Continue from where it left off?" (Continue / Discard, by voice too). While the app is closed, a helper that needs a permission waits briefly, then carries on without it.
+- **Results are quiet by default.** When a helper finishes or fails, its result goes to the orchestrator in the background: nothing appears in the chat and nothing is spoken. Ask "status" or "what did the clock agent say" to hear it. Say "tell me when it's done" when you start a task and the orchestrator sets `notify_when_done`, so that result is spoken as soon as it arrives; say it later about a running helper and it uses `mcp__app__notify_when_done`.
 - **Agents panel** (right sidebar): a live tree with connector lines and collapsible parents. Colours, each with a label: green pulsing = working, yellow = done or waiting for its helpers, red = failed, blue = needs your approval.
+- **Full tree**: the ⤢ Full tree button opens a full-screen tree of every agent, including the internal sub-agents helpers start themselves with the Task/Agent tool (marked "internal", read-only chat view). Esc closes it.
 - **Agent view**: click an agent for a full-window transcript: its task, live activity (tool calls on one line, click to expand), helpers it started, and the result. Type at the bottom (or just talk, while the view is open) to message that agent directly, even after it finished; the main chat isn't touched, but the orchestrator can see the exchange when asked. Esc closes it.
 - **Agents & Skills panel**: lists the workspace's agent types (`.claude/agents/`) and skills (`.claude/skills/`). New agent / New skill forms, view and edit, duplicate, disable/enable (moved to `disabled/`), delete (to the Trash), and **Start agent** to run a helper of that type with a task you type.
+
+## Reminders and scheduled tasks
+
+Say "remind me at 5 to call Sam", "remind me in 20 minutes to stretch", or "every weekday at 9, have a
+helper check my inbox and tell me". Claude turns the time into an explicit local time or a cron
+expression (`mcp__app__schedule_reminder`, `schedule_task`, `list_schedules`, `pause_schedule`,
+`cancel_schedule`). A reminder appears as a chat note and is spoken in voice mode; a task starts a
+helper (approval popup unless auto-approve is on; its result is quiet unless you asked to be told).
+They're kept in `schedules.json` and run only while the app is open; at the next launch missed
+reminders are shown and missed tasks ask "Run missed <task>?". The **Schedules** tab in the right
+sidebar lists them with Pause / Resume, Edit and Delete.
 
 ## Phone / Tailscale
 
@@ -220,7 +252,7 @@ Mac does speech-to-text, Claude and text-to-speech) and plays the voice the Mac 
 - LAN/Tailscale mode is opt-in (`phone_lan`), and every request must carry the auth token
   (`phone_token`, shown in settings). Anyone with the token can control the agent. Treat it like a
   password. To regenerate it, quit the app, delete `phone_token` from
-  `~/Library/Application Support/Voice Agent Dev/settings.json` and start the app again. The token is
+  `~/Library/Application Support/CVA Dev/settings.json` and start the app again. The token is
   required on localhost too: the first load uses `?token=`, after that an HttpOnly, SameSite=Strict
   cookie. State-changing requests from another origin are refused.
 - The phone can't turn phone access/LAN on or off, change the token, or switch on Full access, and it
@@ -252,6 +284,13 @@ Mac does speech-to-text, Claude and text-to-speech) and plays the voice the Mac 
 6. On the phone, open `https://<mac-name>.<tailnet>.ts.net/?token=<your token>`, allow the
    microphone, then use **Share > Add to Home Screen** for an app-like icon (it's a PWA).
 
+**Phone layout.** On a phone the page switches to a phone-first layout: full-width chat, a top bar
+(chats menu, chat name, status, voice/typing, agents), a bottom bar with the input, send and a big
+round mic button, and full-screen sheets for chats, agents (plus Usage, Schedules and the other tabs),
+the agent view and settings. Controls are touch-sized, nothing depends on hover, and it respects the
+notch and home indicator. Added to the home screen it runs as a standalone app (CVA icon). The Mac
+window keeps the desktop layout.
+
 **Using it.** On the phone the mic button streams the phone's microphone (not the Mac's) to the Mac;
 your speech goes through the same speech recognition, vocabulary and recordings as on the Mac. Tap
 anywhere once so the browser allows sound: from then on, while the phone page is open, Claude's voice
@@ -271,12 +310,14 @@ Use `tailscale serve`, not `tailscale funnel`. Funnel exposes the server to the 
 ```
 voice_agent.py         CLI and core (STT, VAD, Agent SDK session)
 app/                   desktop app (pywebview): main.py, engine.py, orchestrator.py (helper agents),
-                       app_tools.py, app_info.py, library.py (agents & skills), setup_wizard.py,
-                       workspace.py, ui/ (index.html, agents.js, library.js, wizard.js)
+                       agent_runner.py (one detached helper), app_tools.py, app_info.py, paths.py,
+                       library.py (agents & skills), setup_wizard.py, workspace.py, usage.py (limits,
+                       usage window), schedules.py, aec.py (echo cancellation), labels.py,
+                       ui/ (index.html, agents.js, library.js, wizard.js, phone_bridge.js)
 tts/                   kokoro-tts MCP server
 workspace-template/    template for the orchestrator workspace (CLAUDE.md, agents, skills)
 docs/                  design notes (e.g. docs/remote-control.md)
 tests/                 offline tests and test WAVs
 setup.sh, build_app.sh, requirements.txt
-build_release.sh       the self-contained release: dist/Voice Agent.app + dist/Voice Agent.dmg
+build_release.sh       the self-contained release: dist/CVA.app + dist/CVA.dmg
 ```

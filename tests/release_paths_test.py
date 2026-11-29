@@ -2,8 +2,8 @@
 
   .venv/bin/python tests/release_paths_test.py
 
-- dev identity is unchanged (Voice Agent Dev, its data dir and log) when run from source
-- VOICE_AGENT_RELEASE=1 gives the release identity (Voice Agent, local.voice-agent, its data dir/log)
+- dev identity (CVA Dev since 4.10, its data dir and log) when run from source
+- VOICE_AGENT_RELEASE=1 gives the release identity (CVA, local.cva, its data dir/log)
 - the release About block says it's a release build, names the GitHub repo, and has no repo path
 - code paths (tts server, template, UI, icon) resolve next to the code, wherever it is
 - a fake .app layout (code copied under X.app/Contents/Resources) is detected as a release bundle
@@ -58,19 +58,19 @@ def main() -> int:
 
     dev = probe(ROOT)
     checks["dev: name, id, data dir, log unchanged"] = (
-        dev["name"] == "Voice Agent Dev" and dev["id"] == "local.research.voice-agent-dev"
-        and dev["data"] == str(home / "Library/Application Support/Voice Agent Dev")
-        and dev["engine_data"] == dev["data"] and dev["log"] == str(home / "Library/Logs/Voice Agent Dev.log")
-        and not dev["release"] and dev["version"] == "0.3")
+        dev["name"] == "CVA Dev" and dev["id"] == "local.cva-dev"
+        and dev["data"] == str(home / "Library/Application Support/CVA Dev")
+        and dev["engine_data"] == dev["data"] and dev["log"] == str(home / "Library/Logs/CVA Dev.log")
+        and not dev["release"] and dev["version"] == "0.4")
     checks["dev: About block has the repo path and build_app.sh"] = (
         str(ROOT) in dev["about"] and "./build_app.sh" in dev["about"])
-    checks["dev env var forces dev"] = probe(ROOT, VOICE_AGENT_DEV="1", VOICE_AGENT_RELEASE="1")["name"] == "Voice Agent Dev"
+    checks["dev env var forces dev"] = probe(ROOT, VOICE_AGENT_DEV="1", VOICE_AGENT_RELEASE="1")["name"] == "CVA Dev"
 
     rel = probe(ROOT, VOICE_AGENT_RELEASE="1")
     checks["release: name, id, data dir, log"] = (
-        rel["name"] == "Voice Agent" and rel["id"] == "local.voice-agent" and rel["release"]
-        and rel["data"] == str(home / "Library/Application Support/Voice Agent")
-        and rel["engine_data"] == rel["data"] and rel["log"] == str(home / "Library/Logs/Voice Agent.log"))
+        rel["name"] == "CVA" and rel["id"] == "local.cva" and rel["release"]
+        and rel["data"] == str(home / "Library/Application Support/CVA")
+        and rel["engine_data"] == rel["data"] and rel["log"] == str(home / "Library/Logs/CVA.log"))
     checks["release: About block says release + GitHub, no source path or setup.sh"] = (
         "release build" in rel["about"] and "github.com/dakshgarg114/claude-code-voice-agent" in rel["about"]
         and "Source code: " + str(ROOT) not in rel["about"] and "./setup.sh" not in rel["about"]
@@ -91,12 +91,12 @@ def main() -> int:
         (res / "VERSION").write_text("9.8.7\n")
         b = probe(res)
         checks["fake bundle: detected as release, bundle path, VERSION"] = (
-            b["bundle"] and b["release"] and b["name"] == "Voice Agent" and b["version"] == "9.8.7"
+            b["bundle"] and b["release"] and b["name"] == "CVA" and b["version"] == "9.8.7"
             and b["bundle_path"] == str(res.parent.parent))
         checks["fake bundle: paths inside the bundle, About has the bundle path, not the repo"] = (
             b["tts"] == str(res / "tts/server.py") and b["tts_exists"] and b["template_exists"]
             and b["ui_exists"] and str(res.parent.parent) in b["about"] and str(ROOT) not in b["about"])
-        checks["fake bundle with VOICE_AGENT_DEV=1 is dev"] = probe(res, VOICE_AGENT_DEV="1")["name"] == "Voice Agent Dev"
+        checks["fake bundle with VOICE_AGENT_DEV=1 is dev"] = probe(res, VOICE_AGENT_DEV="1")["name"] == "CVA Dev"
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

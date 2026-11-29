@@ -73,7 +73,7 @@ def wizard_probe():
     info.update(name=paths.APP_NAME, version=paths.APP_VERSION, root=str(paths.ROOT),
                 data=str(paths.DATA_DIR), python=sys.executable, home=str(Path.home()))
     checks["release identity from inside the bundle"] = (paths.IN_BUNDLE and paths.RELEASE
-                                                       and paths.APP_NAME == "Voice Agent")
+                                                       and paths.APP_NAME == "CVA")
     checks["running the bundled Python"] = sys.executable.startswith(str(RES / "python"))
     checks["data dir is the throwaway one"] = str(paths.DATA_DIR) == os.environ.get("VOICE_AGENT_DATA_DIR")
     checks["fresh data dir (no settings file)"] = not (paths.DATA_DIR / "settings.json").exists()

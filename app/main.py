@@ -1,8 +1,8 @@
-"""Voice Agent for Mac: a chat window for talking to Claude Code by voice.
+"""CVA (Claude Code Voice Agent) for Mac: a chat window for talking to Claude Code by voice.
 
-  .venv/bin/python app/main.py          # run from the project folder ("Voice Agent Dev" identity)
-  ./build_app.sh                        # make "Voice Agent Dev.app" (runs this folder's code)
-  ./build_release.sh                    # make the self-contained "Voice Agent.app" + .dmg (round 3)
+  .venv/bin/python app/main.py          # run from the project folder ("CVA Dev" identity)
+  ./build_app.sh                        # make "CVA Dev.app" (runs this folder's code)
+  ./build_release.sh                    # make the self-contained "CVA.app" + CVA.dmg
 """
 
 import json
@@ -286,6 +286,9 @@ def main():
         print(f"LAUNCH CHECK OK {paths.APP_NAME} {paths.APP_VERSION} release={paths.RELEASE}",
               file=sys.stderr, flush=True)
         os._exit(0)
+    if os.environ.get("VOICE_AGENT_LAUNCH_CHECK") != "1":
+        # 4.10: first launch after the rename: copy "Voice Agent (Dev)" data to "CVA (Dev)" (never moved)
+        print(f"data migration from {paths.LEGACY_NAME}: {paths.migrate_legacy_data()}", file=sys.stderr, flush=True)
     api = Api()
     events: queue.Queue = queue.Queue()
     ready = threading.Event()
@@ -314,7 +317,7 @@ def main():
     engine.phone = api._phone        # 4.1: phone_* changes by voice restart the server too
     api._phone.apply_settings()      # starts only if settings["phone_enabled"]
     window = webview.create_window(
-        APP_NAME, url=str(paths.UI_DIR / "index.html"), js_api=api,
+        paths.WINDOW_TITLE, url=str(paths.UI_DIR / "index.html"), js_api=api,
         width=1120, height=780, min_size=(720, 520), background_color="#F7F6F2",
         text_select=True,
     )

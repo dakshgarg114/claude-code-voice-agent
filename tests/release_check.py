@@ -1,8 +1,8 @@
-"""Round 3, P5: verify the release build (dist/Voice Agent.app and dist/Voice Agent.dmg) on this Mac.
+"""Round 3, P5: verify the release build (dist/CVA.app and dist/CVA.dmg) on this Mac.
 
   .venv/bin/python tests/release_check.py             # everything: app in dist/, then the DMG copy
   .venv/bin/python tests/release_check.py --offline   # no live Claude turn
-  .venv/bin/python tests/release_check.py --no-dmg    # only dist/Voice Agent.app
+  .venv/bin/python tests/release_check.py --no-dmg    # only dist/CVA.app
   .venv/bin/python tests/release_check.py --download-only   # P3: real Kokoro download (~390 MB) into
                                                             # a temp HF_HOME, deleted afterwards
 
@@ -30,8 +30,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-APP = ROOT / "dist" / "Voice Agent.app"
-DMG = ROOT / "dist" / "Voice Agent.dmg"
+APP = ROOT / "dist" / "CVA.app"
+DMG = ROOT / "dist" / "CVA.dmg"
 LIVE = "--offline" not in sys.argv
 DO_DMG = "--no-dmg" not in sys.argv
 results: dict[str, bool] = {}
@@ -63,12 +63,12 @@ def static_checks(app: Path, tag: str):
     res = app / "Contents" / "Resources"
     info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
     check(f"{tag}: Info.plist (name, id, 1.0.0, mic text, macOS 13, arm64)",
-          info.get("CFBundleName") == "Voice Agent" and info.get("CFBundleIdentifier") == "local.voice-agent"
+          info.get("CFBundleName") == "CVA" and info.get("CFBundleIdentifier") == "local.cva"
           and info.get("CFBundleShortVersionString") == (res / "VERSION").read_text().strip()
           and info.get("NSMicrophoneUsageDescription") and info.get("LSMinimumSystemVersion") == "13.0"
-          and info.get("LSArchitecturePriority") == ["arm64"] and info.get("CFBundleExecutable") == "Voice Agent",
+          and info.get("LSArchitecturePriority") == ["arm64"] and info.get("CFBundleExecutable") == "CVA",
           json.dumps({k: info.get(k) for k in ("CFBundleName", "CFBundleIdentifier", "CFBundleShortVersionString")}))
-    launcher = app / "Contents" / "MacOS" / "Voice Agent"
+    launcher = app / "Contents" / "MacOS" / "CVA"
     check(f"{tag}: launcher is executable", os.access(launcher, os.X_OK))
     py = res / "python" / "bin" / "python3.12"
     arch = subprocess.run(["lipo", "-archs", str(py)], capture_output=True, text=True).stdout.strip()
@@ -97,12 +97,12 @@ def static_checks(app: Path, tag: str):
 def launch_check(app: Path, tag: str):
     home, data = tmpdir("va-home-"), tmpdir("va-data-")
     env = clean_env(home, data, VOICE_AGENT_LAUNCH_CHECK="1")
-    r = subprocess.run([str(app / "Contents" / "MacOS" / "Voice Agent")], env=env, cwd="/",
+    r = subprocess.run([str(app / "Contents" / "MacOS" / "CVA")], env=env, cwd="/",
                        capture_output=True, text=True, timeout=300)
-    log = home / "Library" / "Logs" / "Voice Agent.log"
+    log = home / "Library" / "Logs" / "CVA.log"
     text = log.read_text() if log.exists() else ""
-    ok = r.returncode == 0 and "LAUNCH CHECK OK Voice Agent" in text and "release=True" in text
-    check(f"{tag}: launcher starts the bundled app (imports OK, logs to ~/Library/Logs/Voice Agent.log)", ok,
+    ok = r.returncode == 0 and "LAUNCH CHECK OK CVA" in text and "release=True" in text
+    check(f"{tag}: launcher starts the bundled app (imports OK, logs to ~/Library/Logs/CVA.log)", ok,
           f"rc={r.returncode} {text[-600:]}")
     check(f"{tag}: launcher used the bundled Python and code", str(app / "Contents/Resources") in text, text[-300:])
 
@@ -141,7 +141,7 @@ def probe(app: Path, mode: str, tag: str, real_home: bool = False) -> dict:
 
 def dmg_checks():
     if not DMG.exists():
-        check("dmg: dist/Voice Agent.dmg exists", False)
+        check("dmg: dist/CVA.dmg exists", False)
         return
     mnt = tmpdir("va-dmg-mnt-")
     r = subprocess.run(["hdiutil", "attach", str(DMG), "-nobrowse", "-readonly", "-noautoopen",
@@ -151,17 +151,17 @@ def dmg_checks():
         return
     try:
         vol = subprocess.run(["diskutil", "info", str(mnt)], capture_output=True, text=True).stdout
-        check("dmg: volume name is Voice Agent", "Volume Name:               Voice Agent" in vol
-              or any(ln.split(":", 1)[1].strip() == "Voice Agent" for ln in vol.splitlines()
+        check("dmg: volume name is CVA", "Volume Name:               CVA" in vol
+              or any(ln.split(":", 1)[1].strip() == "CVA" for ln in vol.splitlines()
                      if ln.strip().startswith("Volume Name:")))
         items = sorted(p.name for p in mnt.iterdir() if not p.name.startswith("."))
         apps_link = mnt / "Applications"
-        check("dmg: holds Voice Agent.app + Applications link", items == ["Applications", "Voice Agent.app"]
+        check("dmg: holds CVA.app + Applications link", items == ["Applications", "CVA.app"]
               and apps_link.is_symlink() and os.readlink(apps_link) == "/Applications", str(items))
         dest_parent = tmpdir("va-relocated-") / "Somewhere Else"
         dest_parent.mkdir()
-        dest = dest_parent / "Voice Agent.app"
-        cp = subprocess.run(["ditto", str(mnt / "Voice Agent.app"), str(dest)], capture_output=True, text=True)
+        dest = dest_parent / "CVA.app"
+        cp = subprocess.run(["ditto", str(mnt / "CVA.app"), str(dest)], capture_output=True, text=True)
         check("dmg: app copies out of the DMG", cp.returncode == 0, cp.stderr[-300:])
     finally:
         subprocess.run(["hdiutil", "detach", str(mnt), "-quiet"], capture_output=True)
