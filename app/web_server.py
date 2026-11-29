@@ -57,7 +57,7 @@ ALLOWED = {
 # except lib_list/lib_read (writing CLAUDE.md, agents, skills and .claude/ files in the workspace could
 # change what the agent is allowed to run; lib_start_agent spawns helpers).
 # settings the phone may not change (exposure, auth, and the permission switch stay on the Mac)
-PROTECTED_KEYS = ("phone_", "full_access", "setup_")   # R6: the setup wizard is Mac-only too
+PROTECTED_KEYS = ("phone_", "full_access", "setup_", "auto_approve_helpers")   # R6 wizard; 4.1 auto-approve
 
 
 def _lan_ip() -> str | None:

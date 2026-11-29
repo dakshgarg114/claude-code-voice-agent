@@ -177,8 +177,8 @@ class Api:
 
     def update_settings(self, changes):
         res = self._engine.update_settings(changes or {})
-        if self._phone and any(k.startswith("phone_") for k in (changes or {})):
-            self._phone.apply_settings()   # item 15: start/stop/restart the phone server
+        if self._phone and self._engine.phone is None and any(k.startswith("phone_") for k in (changes or {})):
+            self._phone.apply_settings()   # item 15 (the engine does it itself when engine.phone is set)
         return res
 
     def phone_info(self):
@@ -290,6 +290,7 @@ def main():
     api._engine = engine
     from web_server import PhoneServer
     api._phone = PhoneServer(api, engine)
+    engine.phone = api._phone        # 4.1: phone_* changes by voice restart the server too
     api._phone.apply_settings()      # starts only if settings["phone_enabled"]
     window = webview.create_window(
         APP_NAME, url=str(paths.UI_DIR / "index.html"), js_api=api,

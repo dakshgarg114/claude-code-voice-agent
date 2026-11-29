@@ -191,3 +191,23 @@ To build a new version here: `./build_release.sh --version 1.0.1`, then `.venv/b
 
 ## Round 3 spoken summary
 The release app is ready: Voice Agent dot app is 1.7 gigabytes and the DMG is about 550 megabytes, with its own Python, packages and Claude Code inside, and it passed every check, including running from a copy taken out of the DMG. On the other Mac, drag it to Applications, clear the quarantine flag or use Open Anyway, then the setup wizard downloads the speech models and walks you through signing in to Claude and allowing the mic.
+
+# Round 4 (BUILD_PLAN_4.md)
+
+One line per item, so it can be read aloud. Status: todo / in progress / done / blocked.
+
+| Item | Status | What changed / how verified |
+|---|---|---|
+| 4.1 Settings plumbing + auto-approve helpers | done | New setting `auto_approve_helpers` (default off): `spawn_agent` skips the approval popup, logs "Auto-approved" on the agent and in the log, and the helper shows in the tree as usual. It's in Settings and in the wizard's defaults step. `mcp__app__change_setting` now covers every user-facing setting: speak replies, mic at launch, pause to send, live transcription, smart end of turn, barge-in, recordings, full access, `phone_enabled`, `phone_lan`, `auto_approve_helpers`, `max_agent_depth`, `max_agents` (plus spoken aliases like "phone access"); turning on full access or phone LAN still needs the popup. Phone changes by voice restart the phone server (`engine.phone`). The phone can't change auto-approve. Verified: `tests/round4_test.py settings auto_approve` (16 checks), library, phone, wizard, unit and release-paths tests. |
+| 4.2 Notify when done, asked later | todo | |
+| 4.3 Helpers survive app restarts | todo | |
+| 4.4 Usage-limit handling | todo | |
+| 4.5 Usage-window warm-up | todo | |
+| 4.6 Full agent tree | todo | |
+| 4.7 Scheduled tasks and reminders | todo | |
+| 4.8 Phone: a real mobile UI | todo | |
+| 4.9 Barge-in on speakers (echo cancellation) | todo | |
+| 4.10 Rename to CVA | todo | |
+
+## Round 4 decisions / notes
+- 4.1: `auto_approve_helpers` is treated like a permission switch: the phone can't change it (added to `PROTECTED_KEYS`). Turning it on by voice needs no popup (the plan only asks for one for full access and phone LAN).

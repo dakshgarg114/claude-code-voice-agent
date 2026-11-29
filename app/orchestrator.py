@@ -363,6 +363,11 @@ class AgentHub:
         self.agents[a.id] = a
         self._emit()
         who = self._name_of(caller)
+        auto = not approved and bool(s.get("auto_approve_helpers"))
+        if auto:      # 4.1: the setting skips the popup; it's still logged and shown in the tree
+            approved = True
+            a.log("note", "Auto-approved (the “Auto-approve helper agents” setting is on)")
+            print(f"auto-approved helper {a.id} '{a.name}' for {who}", flush=True)
         ok = True if approved else await self.engine._open_prompt({
             "kind": "permission", "tool": "spawn_agent",
             "label": f"Start helper agent '{a.name}'" + (f" ({agent_type})" if agent_type else ""),

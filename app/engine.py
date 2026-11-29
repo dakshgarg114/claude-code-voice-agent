@@ -64,6 +64,7 @@ DEFAULT_SETTINGS = {
     "max_agents": 6,             # items 9/11: helper agents active at once
     "source_dir": None,          # R2: the app's source code folder (None = detected at runtime)
     "mode": "voice",             # R8: "voice" (mic + spoken replies) or "typing" (no mic, written replies)
+    "auto_approve_helpers": False,   # 4.1: spawn_agent skips the approval popup (still logged)
 }
 
 TYPING_PROMPT = """\
@@ -145,6 +146,7 @@ class Engine:
         self.hub = AgentHub(self)            # items 9/11: helper agents (own SDK sessions)
         self.direct_agent = None             # R4: while an agent view is open, speech goes to that agent
         self.pending_note = None             # R8: told to Claude with the next message (mode switches)
+        self.phone = None                    # 4.1: web_server.PhoneServer (main.py), restarted on phone_* changes
 
     def extra_app_tools(self):
         """Extra in-process tools for the orchestrator (mcp__app__spawn_agent etc.)."""
@@ -303,6 +305,11 @@ class Engine:
                 self.listener.needed_silence = self._needed_silence if changes["smart_turn"] else None
         if "silence" in changes and self.listener:
             self.listener.silence_frames = int(float(changes["silence"]) / va.FRAME_S)
+        if self.phone is not None and any(k.startswith("phone_") for k in changes):
+            try:                       # 4.1: also when changed by voice (change_setting)
+                self.phone.apply_settings()
+            except Exception:
+                traceback.print_exc()
         if new_cwd and new_cwd != self.chat["cwd"]:
             # Claude Code stores sessions per project folder, so a new folder means a new chat.
             self.new_chat()

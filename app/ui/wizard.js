@@ -126,6 +126,7 @@
           ${row("auto_listen", "Mic on at launch", "Start listening when the app opens")}
           ${row("barge_in", "Barge-in", "Talking over Claude stops it (headphones)")}
           ${row("full_access", "Full access", "Claude may use every tool without asking")}
+          ${row("auto_approve_helpers", "Auto-approve helper agents", "Start helper agents without asking first")}
           ${row("record_voice", "Keep my recordings", "Save each thing you say as audio")}
           ${row("smart_turn", "Smart end of turn", "Wait longer at pauses that sound unfinished")}`;
       }
@@ -240,7 +241,7 @@
   async function finish() {
     busy = true; render();
     const pick = {};
-    ["mute", "auto_listen", "barge_in", "full_access", "record_voice", "smart_turn"].forEach((k) => pick[k] = !!choices[k]);
+    ["mute", "auto_listen", "barge_in", "full_access", "record_voice", "smart_turn", "auto_approve_helpers"].forEach((k) => pick[k] = !!choices[k]);
     try {
       S.settings = await api.wizard_finish(pick);
     } finally { busy = false; }
@@ -305,7 +306,7 @@
     // first run: the new default folder and the recommended settings; again: what's set now
     const base = rerun ? s : Object.assign({}, s, (st && st.recommended) || {});
     choices = {};
-    ["mute", "auto_listen", "barge_in", "full_access", "record_voice", "smart_turn"].forEach((k) => choices[k] = !!base[k]);
+    ["mute", "auto_listen", "barge_in", "full_access", "record_voice", "smart_turn", "auto_approve_helpers"].forEach((k) => choices[k] = !!base[k]);
     if (rerun) choices.record_voice = s.record_voice !== false;
     choices.path = rerun ? s.cwd : ((st && st.default_workspace) || s.cwd);
     el.classList.add("open");

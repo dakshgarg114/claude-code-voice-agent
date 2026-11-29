@@ -36,7 +36,7 @@ MODELS = [
 
 MIC_PANE = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
 RECOMMENDED = {"mute": False, "auto_listen": True, "barge_in": False, "full_access": False,
-               "record_voice": False, "smart_turn": False}
+               "record_voice": False, "smart_turn": False, "auto_approve_helpers": False}
 # settings keys wizard_finish may change (plus setup_completed, which it always sets)
 FINISH_KEYS = set(RECOMMENDED)
 

@@ -53,6 +53,11 @@ def build_app_server(engine):
 
 
     # ---------------------------------------------------------------- app control (item 19)
+    # 4.1: every user-facing setting (name the model uses -> (settings key, converter)).
+    # Turning full_access or phone_lan ON needs the user's confirmation in a popup.
+    def _keep_days(v):
+        return max(int(float(v)), 0)
+
     SETTABLE = {
         "speak_replies": ("mute", lambda v: not _bool(v)),
         "mic_on_at_launch": ("auto_listen", _bool),
@@ -61,8 +66,25 @@ def build_app_server(engine):
         "smart_end_of_turn": ("smart_turn", _bool),
         "barge_in": ("barge_in", _bool),
         "record_my_voice": ("record_voice", _bool),
-        "keep_recordings_days": ("keep_recordings_days", lambda v: max(int(float(v)), 0)),
+        "keep_recordings_days": ("keep_recordings_days", _keep_days),
         "full_access": ("full_access", _bool),
+        "phone_enabled": ("phone_enabled", _bool),
+        "phone_lan": ("phone_lan", _bool),
+        "auto_approve_helpers": ("auto_approve_helpers", _bool),
+        "max_agent_depth": ("max_agent_depth", lambda v: min(max(int(float(v)), 1), 5)),
+        "max_agents": ("max_agents", lambda v: min(max(int(float(v)), 0), 20)),
+    }
+    ALIASES = {"phone_access": "phone_enabled", "phone": "phone_enabled", "allow_lan": "phone_lan",
+               "lan": "phone_lan", "tailscale": "phone_lan", "mute": "speak_replies",
+               "auto_approve": "auto_approve_helpers", "auto_approve_agents": "auto_approve_helpers",
+               "silence": "pause_to_send_seconds", "smart_turn": "smart_end_of_turn",
+               "live_transcript": "live_transcription", "auto_listen": "mic_on_at_launch",
+               "record_voice": "record_my_voice"}
+    CONFIRM_ON = {
+        "full_access": ("Turn on full access", "Let Claude (and the helpers it starts) use every tool "
+                        "without asking?"),
+        "phone_lan": ("Allow LAN / Tailscale access", "Let the phone server listen on the network, not "
+                      "only this Mac? Anyone on the network with the link can control Claude on this Mac."),
     }
 
     def find_chat(query: str):
@@ -131,33 +153,43 @@ def build_app_server(engine):
         lines = [f"{k}: {st.get(key) if key != 'mute' else not st.get('mute')}"
                  for k, (key, _) in SETTABLE.items()]
         lines.append(f"allowed_tools: {', '.join(st.get('allow') or []) or '(only safe read-only tools)'}")
-        lines.append(f"workspace_folder: {st.get('cwd')}")
+        lines.append(f"workspace_folder: {st.get('cwd')} (change with change_workspace_folder)")
         lines.append(f"mode: {st.get('mode', 'voice')} (change with set_mode)")
         return _ok("\n".join(lines))
 
     @add
     @tool("change_setting", "Change an app setting. name is one of: " + ", ".join(SETTABLE) +
-          ". value is the new value (true/false, or a number). Turning full_access on needs the "
-          "user's confirmation in a popup.", {"name": str, "value": str})
+          ". value is the new value (true/false, or a number). Turning full_access or phone_lan on needs "
+          "the user's confirmation in a popup. (Workspace folder: change_workspace_folder; voice/typing: "
+          "set_mode; tool permissions: set_tool_allowed.)", {"name": str, "value": str})
     async def change_setting(args):
-        name = args["name"].strip().lower().replace(" ", "_")
+        name = str(args.get("name") or "").strip().lower().replace(" ", "_").replace("-", "_")
+        name = ALIASES.get(name, name)
         if name not in SETTABLE:
             return _err(f"Unknown setting. Use one of: {', '.join(SETTABLE)}")
         key, conv = SETTABLE[name]
         try:
-            value = conv(args["value"])
+            value = conv(args.get("value"))
         except Exception:
             return _err("Bad value.")
-        if key == "full_access" and value:
-            ok = await engine._open_prompt({"kind": "permission", "tool": "full_access",
-                                            "label": "Turn on full access",
-                                            "detail": "Let Claude use every tool without asking?"})
+        if key in CONFIRM_ON and value and not engine.settings.get(key):
+            label, detail = CONFIRM_ON[key]
+            ok = await engine._open_prompt({"kind": "permission", "tool": key, "label": label,
+                                            "detail": detail})
             if ok is not True:
-                return _ok("The user didn't confirm; full access stays off.")
+                return _ok(f"The user didn't confirm; {name} stays off.")
         engine.update_settings({key: value})
         engine.emit({"type": "settings", "settings": engine.settings})
-        return _ok(f"{name} set to {args['value']}. (Takes effect from the next reply if it changes "
-                   f"permissions or speech.)")
+        extra = ""
+        if key.startswith("phone_") and getattr(engine, "phone", None) is not None:
+            try:
+                info = engine.phone.info()
+                extra = (" The phone server is " + ("running." if info.get("running") else "off.") +
+                         " The link is in Settings > Phone link (don't read it aloud).")
+            except Exception:
+                pass
+        return _ok(f"{name} set to {value if key != 'mute' else not value}.{extra} (Takes effect from the "
+                   f"next reply if it changes permissions or speech.)")
 
     @add
     @tool("set_tool_allowed", "Allow or disallow a tool without a popup when full access is off, "

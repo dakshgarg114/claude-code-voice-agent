@@ -453,6 +453,10 @@ input[type=range] { accent-color: var(--accent); width: 130px; }
       <label class="switch"><input type="checkbox" id="set-full"><span class="track"></span></label>
     </div>
     <div class="field">
+      <div class="label"><b>Auto-approve helper agents</b><small>Helpers start without the approval popup (they still show in the agent tree). Off: every new helper asks first.</small></div>
+      <label class="switch"><input type="checkbox" id="set-autoapprove"><span class="track"></span></label>
+    </div>
+    <div class="field">
       <div class="label"><b>Extra permissions</b><small>Claude can always read files and search. Allow these without a popup:</small>
         <div class="tools" id="set-tools" style="margin-top:8px">
           <button class="tool-toggle" data-tool="Edit">Edit files</button>
@@ -1060,6 +1064,8 @@ function fillSettings() {
   $("set-speak").checked = !s.mute;
   $("set-autolisten").checked = !!s.auto_listen;
   $("set-full").checked = !!s.full_access;
+  $("set-autoapprove").checked = !!s.auto_approve_helpers;   // 4.1
+  $("set-autoapprove").disabled = !!window.__PHONE;
   $("set-live").checked = s.live_transcript !== false;
   $("set-smart").checked = !!s.smart_turn;
   $("set-barge").checked = !!s.barge_in;
@@ -1085,6 +1091,7 @@ $("set-folder-btn").onclick = chooseFolder;
 $("set-speak").onchange = (e) => save({ mute: !e.target.checked });
 $("set-autolisten").onchange = (e) => save({ auto_listen: e.target.checked });
 $("set-full").onchange = (e) => save({ full_access: e.target.checked });
+$("set-autoapprove").onchange = (e) => save({ auto_approve_helpers: e.target.checked });
 $("set-live").onchange = (e) => save({ live_transcript: e.target.checked });
 $("set-smart").onchange = (e) => save({ smart_turn: e.target.checked });
 $("set-barge").onchange = (e) => save({ barge_in: e.target.checked });
