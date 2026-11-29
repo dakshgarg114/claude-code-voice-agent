@@ -27,7 +27,76 @@ mic ─▶ Silero VAD ─▶ Parakeet STT ─▶ Claude Agent SDK ─▶ kokoro-
   and `.claude/skills/`, created from `workspace-template/` (default `~/Desktop/Orchestrator`; installs
   that already use `~/claude-orchestrator` keep it).
 
-## Setup
+## Install on another Mac (release app)
+
+`Voice Agent.dmg` holds a self-contained **Voice Agent.app**: its own Python, every package, the
+Claude Code CLI, the voice server and the workspace template are inside it. You don't need this repo,
+Python, a `.venv` or Homebrew on that Mac. The speech models aren't inside; the setup wizard downloads
+them (about 2.9 GB) on first launch.
+
+**Requirements:** an Apple Silicon Mac (M1 or newer; on an Intel Mac the app says so and quits),
+macOS 13 Ventura or later, internet on the first run (models and sign-in), and a Claude account
+(Pro, Max, Team or Enterprise, or an Anthropic Console account).
+
+1. **Copy the DMG over**: AirDrop `dist/Voice Agent.dmg`, or put it on a USB stick or a shared drive.
+2. **Install**: double-click the DMG and drag **Voice Agent** onto **Applications**. Eject the DMG.
+3. **First launch**: the app is ad-hoc signed, not notarized, so macOS blocks a plain double-click
+   the first time. Do one of these:
+   - In Terminal: `xattr -dr com.apple.quarantine "/Applications/Voice Agent.app"`, then open it
+     normally (the most reliable way), or
+   - right-click (Control-click) the app in Applications > **Open** > **Open**, or
+   - double-click it once, then System Settings > **Privacy & Security** > scroll down >
+     **Open Anyway** next to "Voice Agent was blocked" (on macOS 15 and later this is the way if
+     right-click > Open doesn't offer Open).
+4. **Setup wizard**: pick the workspace folder (default `~/Desktop/Orchestrator`), click Download for
+   both speech models (progress bars; Retry if the network drops; Skip for now is fine too).
+5. **Claude Code sign-in** (wizard step "Permissions and sign-in"): click **Sign in**. A Terminal
+   window runs the app's own Claude Code CLI (`claude auth login`) and your browser opens; sign in
+   with your Claude account, close Terminal and click **Check again**: it should say "Signed in". If
+   that Mac already has Claude Code signed in, it shows "Signed in" straight away. (Manual way:
+   `"/Applications/Voice Agent.app/Contents/Resources/python/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude" auth login`.)
+6. **Microphone**: macOS asks for the microphone the first time the mic turns on (the wizard's voice
+   test, or the first time you talk). Click **Allow**. If you clicked Don't Allow: System Settings >
+   Privacy & Security > Microphone > turn on Voice Agent.
+7. Finish the wizard and talk.
+
+**Updating:** build a new DMG, quit Voice Agent on the other Mac, drag the new app over the old one
+(Replace) and clear the quarantine flag again. Settings, chats and models are kept. Because the app is
+ad-hoc signed, macOS may ask for the microphone again after an update.
+
+The release app keeps its data in `~/Library/Application Support/Voice Agent/` and logs to
+`~/Library/Logs/Voice Agent.log`. To uninstall, drag the app to the Trash and delete those two, plus
+`~/Library/Caches/Voice Agent/` and (for the models) `~/.cache/huggingface/hub/models--mlx-community--*`.
+
+## Building the release (`build_release.sh`)
+
+```bash
+./build_release.sh                    # dist/Voice Agent.app + dist/Voice Agent.dmg
+./build_release.sh --version 1.0.1    # set the version for this build
+./build_release.sh --no-dmg           # only the .app
+.venv/bin/python tests/release_check.py   # verify both (silent; one haiku turn)
+```
+
+It copies a relocatable Python 3.12 (python-build-standalone: `$PBS_PYTHON`, else uv's managed
+CPython 3.12, else it downloads the pinned build into `build/release/`) into
+`Contents/Resources/python`, pip-installs the pinned `requirements.txt` and spaCy `en_core_web_sm`
+3.8.0 into it, copies `app/`, `tts/`, `workspace-template/` and `voice_agent.py` under
+`Contents/Resources/`, strips caches, test suites, headers, pip and Tk, writes the launcher
+(`Contents/MacOS/Voice Agent`, which checks for Apple Silicon and macOS 13, then runs the bundled
+Python and logs to `~/Library/Logs/Voice Agent.log`) and `Info.plist`, ad-hoc signs the bundle
+(`codesign --force --deep --sign -`, then `codesign --verify`), and makes a UDZO DMG with an
+Applications link (volume name "Voice Agent"). Takes about 10 minutes; nothing outside the repo is
+changed and `dist/Voice Agent Dev.app` is never touched. `dist/` and `build/` are git-ignored.
+
+**Bump the version:** change `DEFAULT_VERSION` at the top of `build_release.sh` (or pass
+`--version X.Y.Z`). It goes into `CFBundleShortVersionString` and `Contents/Resources/VERSION`
+(what the app reports); `CFBundleVersion` is the repo's commit count, so it rises by itself.
+
+**Release vs dev:** the same code runs both. Code inside an `.app/Contents/Resources` folder is the
+release "Voice Agent" (bundle id `local.voice-agent`); run from source it is "Voice Agent Dev", as before
+(`app/paths.py`; `VOICE_AGENT_DEV=1` forces dev, `VOICE_AGENT_RELEASE=1` forces release).
+
+## Setup (from source)
 
 Requirements: an Apple Silicon Mac, macOS 13 or later, Python 3.12, and a signed-in
 [Claude Code](https://code.claude.com) (the Agent SDK bundles its own CLI and uses your login).
@@ -96,6 +165,8 @@ Other flags: `--cwd DIR`, `--silence SECONDS`, `--model NAME`, `--allow TOOL...`
 
 **Tests:** `tests/offline_test.py` and the other scripts in `tests/` run against the WAV files in
 `tests/`. They don't use the microphone. Set `KOKORO_MUTE=1` to keep the TTS server silent.
+`tests/release_paths_test.py` checks the release/dev identity; `tests/release_check.py` verifies a
+built release app and DMG (see "Building the release").
 
 ## Where data lives
 
@@ -106,9 +177,11 @@ Other flags: `--cwd DIR`, `--silence SECONDS`, `--model NAME`, `--allow TOOL...`
 | Models | `~/.cache/huggingface/hub/` |
 | Orchestrator workspace | `~/Desktop/Orchestrator/` (changeable in the wizard and settings; older installs keep `~/claude-orchestrator/`) |
 | Python environment | `.venv/` in this repo |
+| Release app data / log / caches | `~/Library/Application Support/Voice Agent/`, `~/Library/Logs/Voice Agent.log`, `~/Library/Caches/Voice Agent/` (Python bytecode and numba caches; never written into the bundle) |
 
 The dev app ("Voice Agent Dev", bundle id `local.research.voice-agent-dev`) is fully separate from the
-everyday "Voice Agent" app: own name, bundle id, data folder and log. The data folder can be overridden
+release "Voice Agent" app (`local.voice-agent`, built by `build_release.sh`): own name, bundle id,
+data folder and log. The two can run side by side, but don't let both listen at once. The data folder can be overridden
 with `VOICE_AGENT_DATA_DIR`. `.venv`, recordings, build outputs, model caches and user data are kept
 out of git (see `.gitignore`).
 
@@ -205,4 +278,5 @@ workspace-template/    template for the orchestrator workspace (CLAUDE.md, agent
 docs/                  design notes (e.g. docs/remote-control.md)
 tests/                 offline tests and test WAVs
 setup.sh, build_app.sh, requirements.txt
+build_release.sh       the self-contained release: dist/Voice Agent.app + dist/Voice Agent.dmg
 ```
