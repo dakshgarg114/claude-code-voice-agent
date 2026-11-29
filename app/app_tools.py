@@ -78,6 +78,7 @@ def build_app_server(engine):
         "usage_warmup": ("usage_warmup", _bool),
         "max_agent_depth": ("max_agent_depth", lambda v: min(max(int(float(v)), 1), 5)),
         "max_agents": ("max_agents", lambda v: min(max(int(float(v)), 0), 20)),
+        "max_running_chats": ("max_running_chats", lambda v: min(max(int(float(v)), 1), 10)),
         "unload_voice_models_after_minutes": ("unload_models_min", lambda v: min(max(int(float(v)), 0), 240)),
     }
     ALIASES = {"phone_access": "phone_enabled", "phone": "phone_enabled", "allow_lan": "phone_lan",
@@ -93,7 +94,9 @@ def build_app_server(engine):
                "unload_models": "unload_voice_models_after_minutes",
                "model_unload_minutes": "unload_voice_models_after_minutes",
                "noise_suppression": "noise_reduction", "denoise": "noise_reduction",
-               "background_noise_reduction": "noise_reduction", "noise_cancellation": "noise_reduction"}
+               "background_noise_reduction": "noise_reduction", "noise_cancellation": "noise_reduction",
+               "running_chats": "max_running_chats", "chats_at_once": "max_running_chats",
+               "running_chats_at_once": "max_running_chats", "max_chats": "max_running_chats"}
     CONFIRM_ON = {
         "full_access": ("Turn on full access", "Let Claude (and the helpers it starts) use every tool "
                         "without asking?"),

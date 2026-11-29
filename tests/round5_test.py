@@ -276,6 +276,84 @@ def unload():
     check("5.2 typing mode doesn't start the TTS server", not eng.voice.running)
 
 
+# ---------------------------------------------------------------- 5.3 noise reduction
+
+@group
+def noise():
+    import numpy as np
+    import denoise
+    check("5.3 RNNoise library loads (pyrnnoise wheel, --no-deps)", denoise.available(), denoise.error())
+    d = denoise.Denoiser()
+    rng = np.random.default_rng(0)
+    x = (rng.standard_normal(16000 * 2) * 0.02).astype(np.float32)
+    outs = [d.process(x[i:i + 512]) for i in range(0, len(x), 512)]
+    y = np.concatenate(outs)
+    check("5.3 streaming: output keeps pace with input (within one 10 ms frame)", abs(len(y) - len(x)) <= 160,
+          f"{len(x)} in, {len(y)} out")
+    red = 20 * np.log10(np.sqrt(np.mean(x[8000:] ** 2)) / max(1e-9, np.sqrt(np.mean(y[8000:] ** 2))))
+    check("5.3 white noise is reduced by more than 15 dB", red > 15, f"{red:.1f} dB")
+    t = np.arange(16000) / 16000
+    tone = (0.3 * np.sin(2 * np.pi * 220 * t) * (1 + 0.5 * np.sin(2 * np.pi * 3 * t))).astype(np.float32)
+    check("5.3 delay compensation is exact for whole clips", len(denoise.denoise(tone)) == len(tone)
+          and denoise.delay_samples() == 341)
+    from engine import DEFAULT_SETTINGS
+    check("5.3 Noise reduction is on by default", DEFAULT_SETTINGS.get("noise_reduction") is True)
+
+    class SE:
+        def __init__(self):
+            self.settings = {"mute": False, "allow": [], "cwd": "/tmp", "noise_reduction": True}
+            self.prompts, self.events, self.phone = [], [], None
+            self.chat = {"id": "c1", "messages": [], "cwd": "/tmp"}
+
+        def update_settings(self, ch):
+            self.settings.update(ch)
+            return self.settings
+
+        def emit(self, ev):
+            self.events.append(ev)
+    se = SE()
+    run(app_tools_for(se)["change_setting"]({"name": "noise suppression", "value": "off"}))
+    check("5.3 change_setting covers noise_reduction (alias)", se.settings["noise_reduction"] is False)
+
+    # the Listener decides on denoised audio but hands the ORIGINAL audio to speech recognition
+    import voice_agent as va
+    turns = []
+    lis = va.Listener(turns.append, silence_s=0.6, is_speaking=lambda: False, on_speech_start=lambda: None,
+                      denoise=True)
+    lis.stream = object()
+    import threading as th
+    th.Thread(target=lis._run, daemon=True).start()
+    sys.path.insert(0, str(ROOT / "tests"))
+    from memory_soak import load_wav
+    clip = load_wav(ROOT / "tests" / "short_pause.wav")
+    noisy = (clip + rng.standard_normal(len(clip)).astype(np.float32) * 0.01).astype(np.float32)
+    feed = np.concatenate([np.zeros(8000, np.float32), noisy, np.zeros(24000, np.float32)])
+    for i in range(0, len(feed), 512):
+        lis.frames.put(feed[i:i + 512])
+    t0 = time.time()
+    while (not lis.frames.empty() or not turns) and time.time() - t0 < 20:
+        time.sleep(0.05)
+    time.sleep(0.5)
+    ok = bool(turns)
+    if ok:
+        u = turns[0]
+        # the utterance must be a contiguous slice of the noisy input (raw samples, not denoised)
+        probe = u[2000:2400]
+        idx = None
+        for k in range(0, len(feed) - 400):
+            if feed[k] == probe[0] and np.array_equal(feed[k:k + 400], probe):
+                idx = k
+                break
+        ok = idx is not None
+    check("5.3 speech recognition gets the original audio (denoising only steers the VAD)", ok,
+          f"{len(turns)} turn(s)")
+    check("5.3 Listener with noise reduction reports it active", lis.denoise and lis._denoiser is not None)
+    lis.denoise = False
+    lis.frames.put(np.zeros(512, np.float32))
+    time.sleep(0.2)
+    check("5.3 turning it off drops the denoiser", lis._denoiser is None)
+
+
 def main():
     want = [a for a in sys.argv[1:] if not a.startswith("-")] or list(GROUPS)
     for name in want:

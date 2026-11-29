@@ -5,6 +5,7 @@ methods (safe to call from any thread) and receives events through `emit(dict)`.
 """
 
 import asyncio
+import contextvars
 import json
 import os
 import sys
@@ -42,6 +43,7 @@ CHATS_DIR = DATA_DIR / "chats"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 REC_DIR = DATA_DIR / "recordings"          # item 16: <chat_id>/<time>-<id>.flac
 VOCAB_FILE = DATA_DIR / "vocabulary.json"  # item 17: mis-hearing -> correct word
+RUNNING_FILE = DATA_DIR / "running_chats.json"   # 5.4: chats that were working when the app quit
 AGENTS_DIR = DATA_DIR / "agents"           # 4.3: one folder per helper agent (state, transcript, runner)
 
 DEFAULT_SETTINGS = {
@@ -73,6 +75,7 @@ DEFAULT_SETTINGS = {
     "auto_approve_helpers": False,   # 4.1: spawn_agent skips the approval popup (still logged)
     "auto_resume_after_limit": False,  # 4.4: resume paused agents just after a usage-limit reset (off = ask)
     "usage_warmup": False,       # 4.5: a tiny hidden "hi" starts the 5-hour window at launch / after each reset
+    "max_running_chats": 3,      # 5.4: chats that keep a live Claude Code process at once
     "noise_reduction": True,     # 5.3: RNNoise on the mic before VAD/STT (app/denoise.py)
     "unload_models_min": 5,      # 5.2: free the STT/VAD/TTS models after this many idle minutes (0 = never)
 }
@@ -98,6 +101,58 @@ def _now() -> float:
     return time.time()
 
 
+# 5.4: every chat keeps its own live Claude Code session. The per-chat state lives in a ChatSession;
+# the Engine's attributes listed in SESSION_ATTRS are properties that resolve to the session of the
+# current asyncio context (each session's turn worker, reader and SDK client run in a context where
+# _CUR is that session, so the SDK's tool callbacks inherit it), else to the chat on screen.
+_CUR: contextvars.ContextVar = contextvars.ContextVar("cva_chat_session", default=None)
+SESSION_ATTRS = ("chat", "client", "client_key", "reader", "busy", "turn_mode", "turn_idle", "turn_t0",
+                 "first_speak", "turn_start_idx", "interrupted", "after_turn", "_last_total_cost",
+                 "_limit_turn", "last_query", "pending_note", "orch_paused", "prompts", "turns",
+                 "client_lock", "remote")
+
+
+class ChatSession:
+    def __init__(self, chat: dict):
+        self.chat = chat
+        self.client = self.client_key = self.reader = None
+        self.busy = False
+        self.turn_mode = "user"
+        self.turn_idle = asyncio.Event()
+        self.turn_idle.set()
+        self.turn_t0 = 0.0
+        self.first_speak = None
+        self.turn_start_idx = 0
+        self.interrupted = False
+        self.after_turn: list = []
+        self._last_total_cost = 0.0
+        self._limit_turn = None
+        self.last_query = ("", "user")
+        self.pending_note = None
+        self.orch_paused = None
+        self.prompts: dict = {}
+        self.turns = asyncio.Queue()
+        self.client_lock = asyncio.Lock()
+        self.remote = {"enabled": False, "url": None, "error": None, "available": None}
+        self.ctx = contextvars.copy_context()
+        self.ctx.run(_CUR.set, self)
+        self.worker = None           # its turn-worker task
+        self.unread = 0              # new visible replies since the chat was last on screen
+        self.activity = ""           # the one-line status under the chat's title
+        self.failed = False          # the last turn ended with an error
+        self.last_active = time.time()
+        self.waiting_slot = False    # 5.4: waiting for a free "running chats" slot
+
+    @property
+    def id(self) -> str:
+        return self.chat.get("id")
+
+    def info(self) -> dict:
+        return {"busy": bool(self.busy or self.waiting_slot), "unread": self.unread, "activity": self.activity,
+                "prompts": len(self.prompts), "running": self.client is not None, "failed": self.failed,
+                "waiting": self.waiting_slot}
+
+
 class Engine:
     def __init__(self, emit):
         self.emit = emit
@@ -105,6 +160,8 @@ class Engine:
         CHATS_DIR.mkdir(parents=True, exist_ok=True)
         saved = self._read_json(SETTINGS_FILE, None)
         self.settings = {**DEFAULT_SETTINGS, **(saved if isinstance(saved, dict) else {})}
+        self.active = ChatSession(self._new_chat_record())   # 5.4: the chat on screen
+        self.sessions: list[ChatSession] = [self.active]     # every chat with a live session
         if setup_wizard.setup_done_by_migration(saved):   # R6: pre-wizard install with a workspace
             self.settings["setup_completed"] = True          # in memory only; the file isn't written
         self.utterance_hook = None  # R6: wizard voice test takes the next transcript (not sent to Claude)
@@ -128,21 +185,13 @@ class Engine:
                               mute=os.environ.get("VOICE_AGENT_TEST_MUTE") == "1")
 
         self.loop = asyncio.new_event_loop()
-        self.turns: asyncio.Queue | None = None
-        self.client = None
-        self.client_key = None      # (chat, cwd, mute, allow, model) the client was built with
-        self.busy = False
         self.listening = False
         self.models_ready = False
         self.stt = None
         self.listener = None
         self.aec_sink_port = None            # 4.9: the voice-processing engine's TTS sink (see aec.py)
-        self.chat = self._new_chat_record()
         self._state = None
         self.transcribing = False
-        self.client_lock = None
-        self.reader = None          # the task reading client.receive_messages()
-        self.turn_idle = None       # set while no turn is running
         self.turn_t0 = 0.0
         self.first_speak = None
         self.turn_start_idx = 0
@@ -171,6 +220,121 @@ class Engine:
     def extra_app_tools(self):
         """Extra in-process tools for the orchestrator (mcp__app__spawn_agent etc.)."""
         return self.hub.root_tools()
+
+    # ------------------------------------------------------------ 5.4: one live session per chat
+
+    def _cur(self) -> ChatSession:
+        cur = _CUR.get()
+        return cur if cur is not None else self.active
+
+    def is_active(self) -> bool:
+        """Is the code running for the chat on screen? (Background chats never speak or take the mic.)"""
+        return self._cur() is self.active
+
+    def session_of(self, chat_id) -> ChatSession | None:
+        for x in self.sessions:
+            if x.chat.get("id") == chat_id:
+                return x
+        return None
+
+    async def _in(self, sess: ChatSession, coro):
+        """Run coro in `sess`'s context (its SDK client, callbacks and tasks then belong to that chat)."""
+        if _CUR.get() is sess:
+            return await coro
+        return await asyncio.get_running_loop().create_task(coro, context=sess.ctx)
+
+    def _start_session(self, sess: ChatSession):
+        """Start the session's turn worker (on the loop thread)."""
+        if sess.worker is None or sess.worker.done():
+            sess.worker = self.loop.create_task(self._turn_worker(), context=sess.ctx)
+
+    def _get_session(self, chat_id) -> ChatSession | None:
+        """The live session of a chat, creating it from the saved chat if needed (loop thread)."""
+        sess = self.session_of(chat_id)
+        if sess is None:
+            rec = self._read_json(CHATS_DIR / f"{chat_id}.json", None)
+            if not rec:
+                return None
+            sess = ChatSession(rec)
+            self.sessions.append(sess)
+        self._start_session(sess)
+        return sess
+
+    def chat_activity(self, sess: ChatSession | None = None):
+        sess = sess or self._cur()
+        self.emit({"type": "chat_activity", "chat_id": sess.id, **sess.info()})
+
+    def _max_running(self) -> int:
+        try:
+            return max(int(self.settings.get("max_running_chats") or 0), 1)
+        except (TypeError, ValueError):
+            return 3
+
+    async def _wait_for_slot(self, sess: ChatSession):
+        """5.4: at most max_running_chats chats keep a Claude Code process. Idle background chats give
+        theirs up first (their session resumes later); if every slot is busy, wait for one."""
+        noted = False
+        while True:
+            live = [x for x in self.sessions if x.client is not None and x is not sess]
+            if len(live) < self._max_running():
+                break
+            idle = sorted((x for x in live if not x.busy and not x.prompts and x is not self.active
+                           and x.turns.empty()), key=lambda x: x.last_active)
+            if idle:
+                await self._in(idle[0], self._close_client())
+                print(f"chats: closed idle session of '{idle[0].chat.get('title')}' (limit {self._max_running()})",
+                      flush=True)
+                continue
+            if not noted:
+                noted, sess.waiting_slot = True, True
+                self.note(f"Waiting: {len(live)} other chats are working (limit {self._max_running()}, "
+                          f"Settings > Running chats at once).")
+                self.chat_activity(sess)
+            await asyncio.sleep(1.0)
+        if sess.waiting_slot:
+            sess.waiting_slot = False
+            self.chat_activity(sess)
+
+    def _drop_session(self, sess: ChatSession):
+        if sess in self.sessions and sess is not self.active:
+            self.sessions.remove(sess)
+        if sess.worker:
+            sess.worker.cancel()
+            sess.worker = None
+
+    def chats_overview(self) -> list[dict]:
+        """5.4: what every live chat is doing (for "what's happening in my other chats?")."""
+        out = []
+        for x in self.sessions:
+            if not x.chat.get("messages"):
+                continue
+            last = next((m.get("text", "") for m in reversed(x.chat["messages"])
+                         if m.get("role") in ("assistant", "app") and not m.get("hidden")
+                         and m.get("kind") in ("speech", "text", "note", "error", "limit", None)), "")
+            out.append({"id": x.id, "title": x.chat.get("title"), "active": x is self.active, **x.info(),
+                        "last_reply": last[:200]})
+        return out
+
+    def stop_chat(self, chat_id: str) -> bool:
+        """5.4: the Stop button of one chat: interrupts its current turn (its helpers keep running)."""
+        sess = self.session_of(chat_id)
+        if not sess:
+            return False
+
+        async def go():
+            await self._in(sess, self._stop_turn())
+        self._call(go())
+        return True
+
+    async def _stop_turn(self):
+        if self.is_active():
+            self.stop_speech()
+        while not self.turns.empty():
+            self.turns.get_nowait()
+        for pid in list(self.prompts):
+            self._resolve_prompt(pid, None)
+        if self.busy and self.client:
+            await self._interrupt()
 
     # ------------------------------------------------------------ public API (any thread)
 
@@ -202,12 +366,25 @@ class Engine:
                 self.wake_voice()          # 5.2: reload Kokoro while Claude thinks
             self.loop.call_soon_threadsafe(self.turns.put_nowait, (text, via, audio))
 
-    def send_background(self, text: str, notify: bool = False):
+    def send_background(self, text: str, notify: bool = False, chat_id: str | None = None):
         """R1: deliver a helper result / failure / message to the orchestrator without showing it in
         the chat. notify=False: a silent background turn (nothing rendered, speech refused).
         notify=True (the user asked to be told): the orchestrator answers out loud; the trigger
-        message itself stays hidden."""
-        self.send_text(text, via="agent" if notify else "background")
+        message itself stays hidden. 5.4: chat_id routes it to that chat's session (it keeps running
+        in the background; it only speaks if it is the chat on screen)."""
+        via = "agent" if notify else "background"
+        if not chat_id or (self.session_of(chat_id) is self._cur()):
+            self.send_text(text, via=via)
+            return
+        text = (text or "").strip()
+
+        def deliver():
+            sess = self._get_session(chat_id)
+            if sess is None:            # the chat was deleted: fall back to the chat on screen
+                sess = self.active
+            sess.turns.put_nowait((text, via, None))
+        if text:
+            self.loop.call_soon_threadsafe(deliver)
 
     def _shown_busy(self) -> bool:
         return self.busy and self.turn_mode != "background"
@@ -298,14 +475,26 @@ class Engine:
             asyncio.run_coroutine_threadsafe(self._interrupt(), self.loop)
 
     def new_chat(self):
-        self._call(self._switch_chat(self._new_chat_record()))
-        return self.chat
+        return self._switch_wait(self._new_chat_record())
 
     def open_chat(self, chat_id: str):
-        rec = self._read_json(CHATS_DIR / f"{chat_id}.json", None)
+        live = self.session_of(chat_id)
+        rec = live.chat if live else self._read_json(CHATS_DIR / f"{chat_id}.json", None)
         if rec:
-            self._call(self._switch_chat(rec))
+            return self._switch_wait(rec)
         return self.chat
+
+    def _switch_wait(self, rec: dict) -> dict:
+        fut = self._call(self._switch_chat(rec))
+        if threading.current_thread() is not getattr(self, "loop_thread", None):
+            try:
+                fut.result(timeout=10)
+            except Exception:
+                traceback.print_exc()
+        return self.active.chat
+
+    def chat_order(self) -> list[str]:
+        return [c["id"] for c in self.list_chats()]
 
     def delete_chat(self, chat_id: str):
         path = CHATS_DIR / f"{chat_id}.json"
@@ -316,8 +505,16 @@ class Engine:
         rec = REC_DIR / chat_id
         if rec.is_dir() and rec.parent == REC_DIR:
             shutil.rmtree(rec, ignore_errors=True)
-        if self.chat["id"] == chat_id:
+        sess = self.session_of(chat_id)
+        if sess is self.active:
             self.new_chat()
+        if sess is not None:           # 5.4: its live session and its helpers stop too
+            async def close():
+                await self._in(sess, self._stop_turn())
+                await self._in(sess, self._close_client())
+                await self.hub.stop_chat(chat_id)
+                self._drop_session(sess)
+            self._call(close())
         return self.list_chats()
 
     def update_settings(self, changes: dict) -> dict:
@@ -399,8 +596,11 @@ class Engine:
         for p in CHATS_DIR.glob("*.json"):
             rec = self._read_json(p, None)
             if rec and rec.get("messages"):
+                live = self.session_of(rec["id"])
+                if live is not None:              # 5.4: the live copy is newer than the file
+                    rec = live.chat
                 out.append({"id": rec["id"], "title": rec["title"], "updated": rec["updated"],
-                            "cwd": rec["cwd"]})
+                            "cwd": rec["cwd"], **(live.info() if live else {})})
         return sorted(out, key=lambda r: r["updated"], reverse=True)
 
     def shutdown(self):
@@ -412,8 +612,12 @@ class Engine:
                 asyncio.run_coroutine_threadsafe(self.hub.detach_all(), self.loop).result(timeout=5)
             except Exception:
                 pass
-            fut = asyncio.run_coroutine_threadsafe(self._close_client(), self.loop)
-            fut.result(timeout=5)
+            self._save_running()            # 5.4: chats that were working resume at the next launch
+
+            async def close_all():
+                await asyncio.gather(*(self._in(x, self._close_client()) for x in list(self.sessions)),
+                                     return_exceptions=True)
+            asyncio.run_coroutine_threadsafe(close_all(), self.loop).result(timeout=8)
             asyncio.run_coroutine_threadsafe(self.voice.close(), self.loop).result(timeout=3)
         except Exception:
             pass
@@ -422,6 +626,43 @@ class Engine:
                 os.remove(f)
             except OSError:
                 pass
+
+    # ------------------------------------------------------------ 5.4: running chats survive a restart
+
+    def _save_running(self):
+        """Write the chats that are mid-turn (or have queued messages) so the next launch resumes them."""
+        rows = []
+        for x in self.sessions:
+            if not x.chat.get("messages") or not (x.busy or not x.turns.empty() or x.waiting_slot):
+                continue
+            query, mode = x.last_query
+            if x.busy and mode == "background" and x.turns.empty():
+                continue                    # a silent helper update: nothing the user waits for
+            x.chat["updated"] = _now()
+            self._write_json(CHATS_DIR / f"{x.id}.json", x.chat)
+            rows.append({"chat_id": x.id, "query": query, "mode": mode, "active": x is self.active})
+        self._write_json(RUNNING_FILE, {"saved": _now(), "chats": rows})
+
+    async def _resume_running_chats(self):
+        data = self._read_json(RUNNING_FILE, None)
+        if not data:
+            return
+        try:
+            RUNNING_FILE.unlink()
+        except OSError:
+            pass
+        for row in (data.get("chats") or [])[:max(self._max_running(), 1) * 3]:
+            sess = self._get_session(row.get("chat_id"))
+            if sess is None:
+                continue
+            text = ("[App note: the app was restarted while you were working on this. Carry on where you "
+                    f"left off] {row.get('query') or ''}").strip()
+            await self._in(sess, self._resume_one(text, row.get("mode") or "user"))
+        self.emit({"type": "chats", "chats": self.list_chats()})
+
+    async def _resume_one(self, text: str, mode: str):
+        self.note("Resumed after the app restarted.")
+        self.turns.put_nowait((text, "background" if mode == "background" else "agent", None))
 
     # ------------------------------------------------------------ loop
 
@@ -432,11 +673,12 @@ class Engine:
         self.client_lock = asyncio.Lock()
         self.turn_idle = asyncio.Event()
         self.turn_idle.set()
-        self.loop.create_task(self._turn_worker())
+        self._start_session(self.active)
         self.loop.create_task(self._watch_state())
         self.loop.run_in_executor(None, self._load_models)
         self.loop.run_in_executor(None, self._cleanup_recordings)
-        self.loop.create_task(self._ensure_client())   # warm up Claude + TTS so the first reply is fast
+        self.loop.create_task(self._ensure_client(), context=self.active.ctx)   # warm up Claude + TTS
+        self.loop.create_task(self._resume_running_chats())   # 5.4: chats that were working at the last quit
         self.loop.create_task(self._restore_agents())  # 4.3: reattach to helpers that kept running
         self.loop.create_task(self._usage_watch())     # 4.4: resume (or ask) after a usage-limit reset
         self.loop.create_task(self._idle_unload_watch())  # 5.2: free the voice models when idle
@@ -723,6 +965,10 @@ class Engine:
             await asyncio.sleep(0.08)
 
     def _push_state(self, force=False):
+        if not self.is_active():          # 5.4: a background chat only updates its sidebar row
+            if force:
+                self.chat_activity()
+            return
         if self.speaking():
             state = "speaking"
         elif self._shown_busy():
@@ -764,7 +1010,8 @@ class Engine:
         that mode's prompt (same conversation), and Claude gets a short note with the next message."""
         mode = "typing" if str(mode).strip().lower().startswith("typ") else "voice"
         if mode != self.settings.get("mode"):
-            self.pending_note = MODE_NOTES[mode]
+            for sess in self.sessions:        # 5.4: every live chat hears about it with its next message
+                sess.pending_note = MODE_NOTES[mode]
         self.update_settings({"mode": mode})
         if mode == "typing":
             self.stop_speech()
@@ -778,14 +1025,19 @@ class Engine:
         return self.settings
 
     async def _ensure_client(self):
-        async with self.client_lock:
-            return await self._ensure_client_locked()
+        sess = self._cur()
+
+        async def go():               # 5.4: in the chat's own context, so its callbacks know their chat
+            async with sess.client_lock:
+                return await self._ensure_client_locked()
+        return await self._in(sess, go())
 
     async def _ensure_client_locked(self):
         key = self._client_key()
         if self.client and self.client_key == key:
             return self.client
         await self._close_client()
+        await self._wait_for_slot(self._cur())     # 5.4: the running-chats limit
         from claude_agent_sdk import ClaudeSDKClient
 
         args = SimpleNamespace(cwd=self.chat["cwd"], model=self.settings["model"],
@@ -861,27 +1113,41 @@ class Engine:
             "Nobody answered the permission popup in time.")
         return PermissionResultDeny(message=f"{why} Don't retry {name} unless they ask.")
 
-    async def _open_prompt(self, data: dict):
+    async def _open_prompt(self, data: dict, chat_id: str | None = None):
         """A popup the user answers by click or voice. kinds: permission (Allow/Deny), question
         (AskUserQuestion options), confirm (4.3: title + detail + custom yes/no labels). data may carry
-        its own "id" and a "timeout" in seconds (default: the prompt_timeout setting)."""
+        its own "id" and a "timeout" in seconds (default: the prompt_timeout setting).
+        5.4: it belongs to a chat (chat_id, else the current context's chat). A background chat's popup
+        waits on that chat (a badge in the sidebar) and shows when the chat is opened."""
+        sess = (self.session_of(chat_id) if chat_id else None) or self._cur()
         pid = data.get("id") or uuid.uuid4().hex[:8]
-        data = {**data, "id": pid}
+        data = {**data, "id": pid, "chat_id": sess.id}
         fut = asyncio.get_running_loop().create_future()
-        self.prompts[pid] = {"data": data, "future": fut, "answers": {}}
-        self.emit({"type": "prompt", "prompt": data})
+        sess.prompts[pid] = {"data": data, "future": fut, "answers": {}}
+        self.emit({"type": "prompt", "prompt": data, "chat_id": sess.id})
+        prev_activity = sess.activity
+        sess.activity = "Waiting for your answer"
+        self.chat_activity(sess)
+        timeout = float(data.get("timeout") or self.settings.get("prompt_timeout") or 300)
+        if sess is not self.active:
+            timeout = max(timeout, 6 * 3600)      # nobody is looking at it: wait for the user
         try:
-            return await asyncio.wait_for(fut, float(data.get("timeout") or self.settings.get("prompt_timeout") or 300))
+            return await asyncio.wait_for(fut, timeout)
         except asyncio.TimeoutError:
             return None
         finally:
-            self.prompts.pop(pid, None)
-            self.emit({"type": "prompt_done", "id": pid})
+            sess.prompts.pop(pid, None)
+            if sess.activity == "Waiting for your answer":
+                sess.activity = prev_activity
+            self.emit({"type": "prompt_done", "id": pid, "chat_id": sess.id})
+            self.chat_activity(sess)
 
     def _resolve_prompt(self, pid: str, answer):
-        p = self.prompts.get(pid)
-        if p and not p["future"].done():
-            p["future"].set_result(answer)
+        for sess in [self._cur()] + self.sessions:
+            p = sess.prompts.get(pid)
+            if p and not p["future"].done():
+                p["future"].set_result(answer)
+                return
 
     def _answer_prompt_by_voice(self, text: str) -> bool:
         """If a popup is open, treat what the user said as its answer. Returns True if consumed."""
@@ -936,21 +1202,39 @@ class Engine:
             pass
 
     async def _switch_chat(self, rec: dict):
-        self.stop_speech()
-        if self.busy and self.client:
-            await self._interrupt()
-            try:                             # let the interrupted turn finish (up to 5 s)
-                await asyncio.wait_for(self.turn_idle.wait(), 5)
-            except asyncio.TimeoutError:
+        """5.4: show another chat. The previous chat keeps its live session and helpers and carries on
+        in the background (silently: only the chat on screen speaks or gets the mic)."""
+        old = self.active
+        if old.chat.get("id") == rec.get("id") and old.chat is rec:
+            return
+        self.stop_speech()                   # whatever the old chat was saying
+        sess = self.session_of(rec.get("id"))
+        if sess is None:
+            sess = ChatSession(rec)
+            self.sessions.append(sess)
+        old.last_active = sess.last_active = time.time()
+        self.active = sess
+        sess.unread = 0
+        self._start_session(sess)
+        # a fresh chat that was never used has nothing to keep running
+        if not old.chat.get("messages") and not old.busy and old is not sess:
+            await self._in(old, self._close_client())
+            self._drop_session(old)
+        self.emit({"type": "chat", "chat": sess.chat, "chats": self.list_chats(),
+                   "prompts": [p["data"] for p in sess.prompts.values()], "busy": sess.busy,
+                   "orch_paused": sess.orch_paused, "usage": sess.chat.get("usage") or {}})
+        self.chat_activity(old)
+        self.chat_activity(sess)
+        self._push_state(force=True)
+        self.hub._emit()
+
+        async def warm():
+            try:
+                await self._in(sess, self._ensure_client())
+            except Exception:
                 pass
-        await self._close_client()
-        await self.hub.stop_all()            # helper agents belong to the chat they were started in
-        self.chat = rec
-        self.emit({"type": "chat", "chat": self.chat, "chats": self.list_chats()})
-        try:
-            await self._ensure_client()
-        except Exception:
-            pass
+        if sess.client is None and not sess.busy:
+            self.loop.create_task(warm(), context=sess.ctx)
 
     async def _turn_worker(self):
         while True:
@@ -1025,6 +1309,10 @@ class Engine:
             self._end_turn()
 
     def _begin_turn(self, mode: str = "user"):
+        sess = self._cur()
+        sess.failed = False
+        if mode != "background":
+            sess.activity = "Thinking…"
         self.turn_mode = mode
         self.turn_start_idx = len(self.chat["messages"])
         self.busy = True
@@ -1042,10 +1330,17 @@ class Engine:
         if self.after_turn:
             fns, self.after_turn = self.after_turn, []
             self._call(self._run_deferred(fns))
-        self.emit({"type": "turn_done", "took": round(took, 1), "mode": mode,
+        sess = self._cur()
+        self.emit({"type": "turn_done", "took": round(took, 1), "mode": mode, "chat_id": sess.id,
                    "spoke_after": round(self.first_speak, 1) if self.first_speak else None,
                    "chats": self.list_chats()})
+        if sess is not self.active and mode != "background" and sess.chat.get("messages"):
+            # 5.4: a small toast when a background chat finishes or fails
+            self.emit({"type": "toast", "chat_id": sess.id, "title": sess.chat.get("title") or "Chat",
+                       "failed": sess.failed,
+                       "text": ("Failed: " if sess.failed else "Finished: ") + (sess.activity or "")[:100]})
         self._push_state(force=True)
+        self.chat_activity(sess)
 
     async def _read(self, client):
         """The one long-lived reader: every message goes to the UI the moment it arrives, whether
@@ -1085,6 +1380,7 @@ class Engine:
             if limit:
                 self._orchestrator_paused(limit)
             elif msg.is_error and msg.subtype != "success" and not interrupted:
+                self._cur().failed = True
                 self._add_message({"role": "assistant", "kind": "error",
                                    "text": f"Claude stopped: {msg.subtype}"})
             if not limit and self.usage_window.on_activity():
@@ -1132,7 +1428,7 @@ class Engine:
         """A visible app note in the chat (never hidden by background turns); spoken in voice mode only
         when asked for."""
         self._add_message({"role": "app", "kind": kind, "text": text})
-        if speak and not self.typing() and not self.settings.get("mute"):
+        if speak and not self.typing() and not self.settings.get("mute") and self.is_active():
             async def say():
                 try:
                     await self.voice.speak(text, interrupt=False)
@@ -1519,6 +1815,16 @@ class Engine:
         self.emit({"type": "message", "chat_id": self.chat["id"], "message": m,
                    "index": len(self.chat["messages"]) - 1})
         self._save_chat()
+        sess = self._cur()                  # 5.4: sidebar status line and unread count
+        visible = not m.get("hidden") and not m.get("dup") and m.get("role") in ("assistant", "app")
+        if visible and m.get("kind") in ("speech", "text", "note", "error", "limit"):
+            sess.activity = (m.get("text") or "").strip().replace("\n", " ")[:90]
+        elif m.get("role") == "assistant" and m.get("kind") == "tool" and not m.get("hidden"):
+            sess.activity = m.get("text", "")[:90]
+        if visible and sess is not self.active and m.get("kind") != "tool":
+            sess.unread += 1
+        if sess is not self.active or visible:
+            self.chat_activity(sess)
 
     def _mark_repeats(self, new: dict):
         """Item 10: hide a written line that only repeats what was spoken in the same turn."""
@@ -1590,3 +1896,12 @@ def _tool_label(name: str, inp: dict) -> str:
     if name == "TodoWrite":
         return "Updated the task list"
     return name
+
+
+def _session_prop(name):
+    return property(lambda self: getattr(self._cur(), name),
+                    lambda self, v: setattr(self._cur(), name, v))
+
+
+for _n in SESSION_ATTRS:
+    setattr(Engine, _n, _session_prop(_n))

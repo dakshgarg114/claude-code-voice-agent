@@ -39,7 +39,8 @@ def check(name, ok, detail=""):
 
 
 def tts_pids():
-    out = subprocess.run(["pgrep", "-P", str(os.getpid()), "-f", "tts/server.py"], capture_output=True, text=True)
+    out = subprocess.run(["pgrep", "-P", str(os.getpid()), "-f", "python.* [^ ]*tts/server.py$"],
+                         capture_output=True, text=True)
     return [int(x) for x in out.stdout.split()]
 
 
@@ -113,9 +114,11 @@ def main():
     got = finals[n][1] if len(finals) > n else ""
     check("first utterance after unload not lost", "claude" in got.lower() or "files" in got.lower(), repr(got))
     reload_s = eng.model_stats.get("stt_reload_s")
-    extra = (finals[n][0] - t_end_audio) if len(finals) > n else None
+    speech_end = t_end_audio - 1.6
+    extra = (finals[n][0] - speech_end) if len(finals) > n else None
     print(f"STT reload took {reload_s}s (started when speech began); final transcript came "
-          f"{extra:.2f}s after the audio (incl. 1.6 s pause-to-send tail)" if extra is not None else "", flush=True)
+          f"{extra:.2f}s after the speech ended (1.0 s of it is the pause-to-send silence)"
+          if extra is not None else "", flush=True)
     check("STT reloaded on demand", eng.stt.loaded and eng.model_stats["reloads"] >= 1)
 
     # TTS comes back on demand
@@ -125,14 +128,20 @@ def main():
         time.sleep(0.05)
     tts_start = time.perf_counter() - t
     check("TTS server restarts on demand", eng.voice.running, f"{tts_start:.2f}s to start the server")
-    # a typed message also wakes it: tested via send_text's wake_voice (unit-checked in round5_test)
+    # Kokoro's load time inside the restarted server (what the first reply after an unload waits for
+    # at most): measured with an offline render, which loads the model the same way (no audio out)
+    t = time.perf_counter()
+    subprocess.run([sys.executable, str(ROOT / "tts" / "server.py"), "--render",
+                    os.path.join(tempfile.gettempdir(), "cva-unload-render.wav"), "Okay."],
+                   capture_output=True, timeout=180)
+    kokoro_s = time.perf_counter() - t
     with open(data / "unload_numbers.json", "w") as f:
         json.dump({"loaded_mb": round(loaded_app + tts_mb), "tts_mb": round(tts_mb), "idle_mb": round(idle_app),
                    "stt_reload_s": reload_s, "first_utterance_extra_s": extra and round(extra, 2),
-                   "tts_start_s": round(tts_start, 2)}, f)
-    print("numbers:", (data / "unload_numbers.json").read_text())
+                   "tts_start_s": round(tts_start, 2), "kokoro_load_and_render_s": round(kokoro_s, 2)}, f)
+    print("numbers:", (data / "unload_numbers.json").read_text(), flush=True)
     eng._call(eng.voice.close()).result(timeout=5)
-    print(f"{PASS} passed, {FAIL} failed")
+    print(f"{PASS} passed, {FAIL} failed", flush=True)
     os._exit(1 if FAIL else 0)
 
 

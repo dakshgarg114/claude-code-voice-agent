@@ -125,6 +125,10 @@ def build_tts_server(engine):
            "required": ["text"]})
     async def speak(args):
         text = str(args.get("text") or "")
+        if hasattr(engine, "is_active") and not engine.is_active():
+            # 5.4: a chat in the background never speaks; the text shows in that chat
+            return ok(f"Not spoken: this chat is in the background, so the user will read your words in "
+                      f"the chat later ({len(text.split())} words).")
         if engine.tts_muted():
             return ok(f"Speaking {len(text.split())} words with {args.get('voice') or 'af_heart'} (now).")
         try:

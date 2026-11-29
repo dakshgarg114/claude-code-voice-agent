@@ -6,7 +6,8 @@ utterance hook, so nothing is sent to Claude. Samples this process's phys_footpr
     .venv/bin/python tests/engine_soak.py --minutes 10 [--csv out.csv] [--unload-after 0]
 
 No mic, no speakers (muted TTS), throwaway data dir. Prints a summary line with first/last/max
-footprint and the slope over the second half (MB/min). Exit 1 if the footprint is still growing.
+footprint, the peaks of each half and a fitted slope (MB/min). Exit 1 if the footprint is still growing (second-half peak > first-half peak + 200 MB, or
+a fitted slope above 15 MB/min).
 """
 
 import argparse
@@ -36,7 +37,8 @@ def main():
     ap.add_argument("--minutes", type=float, default=10)
     ap.add_argument("--every", type=float, default=20)
     ap.add_argument("--csv")
-    ap.add_argument("--max-slope", type=float, default=15.0, help="MB/min allowed in the second half")
+    ap.add_argument("--max-slope", type=float, default=15.0, help="fitted MB/min allowed over the whole run")
+    ap.add_argument("--max-growth", type=float, default=200.0, help="MB the second half's peak may exceed the first's")
     args = ap.parse_args()
 
     data = Path(os.environ["VOICE_AGENT_DATA_DIR"])
@@ -91,10 +93,17 @@ def main():
                   f"partials={counts['partial']} finals={counts['final']}", flush=True)
             next_sample = now + args.every
     fp = [r[1] for r in rows]
-    half = [r for r in rows if r[0] >= rows[-1][0] / 2]
-    slope = (half[-1][1] - half[0][1]) / max(1e-9, (half[-1][0] - half[0][0]) / 60) if len(half) > 1 else 0
+    t_end = rows[-1][0]
+    first = [r[1] for r in rows if r[0] < t_end / 2]
+    second = [r[1] for r in rows if r[0] >= t_end / 2]
+    # the footprint swings by ~0.8 GB with the length of the utterance being transcribed, so compare
+    # the peaks of the two halves (a leak makes the second half's peak climb) and fit a line
+    ts = np.array([r[0] for r in rows]) / 60
+    slope = float(np.polyfit(ts, np.array(fp), 1)[0]) if len(rows) > 2 else 0.0
+    growth = max(second) - max(first) if first and second else 0.0
     print(f"SUMMARY engine soak minutes={args.minutes} partials={counts['partial']} finals={counts['final']} "
-          f"first={fp[0]:.0f}MB last={fp[-1]:.0f}MB max={max(fp):.0f}MB second-half slope={slope:+.1f}MB/min",
+          f"first={fp[0]:.0f}MB last={fp[-1]:.0f}MB max={max(fp):.0f}MB peak first half={max(first):.0f}MB "
+          f"second half={max(second):.0f}MB (growth {growth:+.0f}MB) fitted slope={slope:+.1f}MB/min",
           flush=True)
     print("last transcript:", finals[-1] if finals else None)
     if args.csv:
@@ -102,7 +111,7 @@ def main():
             f.write("t_s,footprint_mb,mlx_active_mb,mlx_cache_mb,partials,finals\n")
             for r in rows:
                 f.write(",".join(f"{x:.1f}" for x in r) + "\n")
-    ok = counts["final"] > 0 and counts["partial"] > 0 and slope <= args.max_slope
+    ok = counts["final"] > 0 and counts["partial"] > 0 and growth <= args.max_growth and slope <= args.max_slope
     print("PASS" if ok else "FAIL", flush=True)
     os._exit(0 if ok else 1)
 

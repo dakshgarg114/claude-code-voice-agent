@@ -150,7 +150,7 @@ def load_agent_type(cwd, name: str) -> dict | None:
 class Agent:
     META = ("id", "name", "parent", "depth", "task", "why", "agent_type", "notify", "status", "activity",
             "result", "last_text", "created", "ended", "session_id", "reported", "turn_from", "cost",
-            "run_id", "handled", "archived", "paused")
+            "run_id", "handled", "archived", "paused", "chat_id", "model")
 
     def __init__(self, aid, name, parent, depth, task, why, agent_type=None, notify=False):
         self.id, self.name, self.parent, self.depth = aid, name, parent, depth
@@ -179,6 +179,8 @@ class Agent:
         self.archived = False
         self.paused = None               # 4.4: {"reset": epoch, "text"} while paused by a usage limit
         self.prompt_id = None            # an open "continue?" popup
+        self.chat_id = None              # 5.4: the chat whose orchestrator (root) owns this tree
+        self.model = None                # 5.6: the Claude model it runs on (None = default)
         self.sink = None                 # appends transcript entries to log.jsonl
         self.seen: set = set()
 
@@ -255,7 +257,7 @@ class Agent:
                 "activity": self.activity, "task": self.task, "why": self.why,
                 "result": self.result, "messages": self.main_messages(20), "created": self.created,
                 "ended": self.ended, "cost": round(self.cost, 4), "paused": self.paused,
-                "internal": self.internal()}
+                "chat_id": self.chat_id, "model": self.model, "internal": self.internal()}
 
     def detail(self, name_of) -> dict:
         """R4: everything the agent view shows (the full transcript)."""
@@ -339,6 +341,33 @@ class AgentHub:
         asyncio.run_coroutine_threadsafe(self._stop(agent_id, by="the user"), self.engine.loop)
         return True
 
+    def _chat_of(self, caller) -> str | None:
+        """5.4: the chat a caller belongs to (the root: the chat of the current context)."""
+        if caller == ROOT or caller is None:
+            return (getattr(self.engine, "chat", None) or {}).get("id")
+        a = self.agents.get(caller)
+        return a.chat_id if a else None
+
+    def _visible(self, caller) -> list:
+        """The agents a caller can see and address: those of its own chat (legacy ones without a chat
+        are visible everywhere)."""
+        cid = self._chat_of(caller)
+        return [a for a in self.agents.values() if a.chat_id in (None, cid) or cid is None]
+
+    async def stop_chat(self, chat_id: str):
+        """5.4: a chat was deleted: stop and archive its helpers."""
+        agents = [a for a in self.agents.values() if a.chat_id == chat_id]
+        for a in agents:
+            self.agents.pop(a.id, None)
+            if a.status in ACTIVE + ("interrupted", "paused"):
+                a.status, a.activity, a.ended = "stopped", "Stopped (chat deleted)", time.time()
+            a.archived = True
+            self._resolve_continue(a)
+        await asyncio.gather(*(self._close(a, stop=True) for a in agents), return_exceptions=True)
+        for a in agents:
+            self._save(a, force=True)
+        self._emit()
+
     async def stop_all(self):
         """Chat switch: stop every helper (their runners too), archive them and clear the tree."""
         agents = list(self.agents.values())
@@ -368,6 +397,27 @@ class AgentHub:
             self._save(a, force=True)
 
     # ------------------------------------------------------------ helpers
+
+    def _takes(self, fn, arg: str) -> bool:
+        import inspect
+        try:
+            return arg in inspect.signature(fn).parameters
+        except (TypeError, ValueError):
+            return False
+
+    def _to_root(self, chat_id, text: str, notify: bool = False):
+        """Deliver to the orchestrator of the chat that owns the agent (5.4)."""
+        fn = self.engine.send_background
+        if self._takes(fn, "chat_id"):
+            fn(text, notify=notify, chat_id=chat_id)
+        else:                         # test doubles without chat routing
+            fn(text, notify=notify)
+
+    async def _prompt(self, a, data: dict):
+        fn = self.engine._open_prompt
+        if self._takes(fn, "chat_id"):
+            return await fn(data, chat_id=a.chat_id)
+        return await fn(data)
 
     def _emit(self):
         for a in list(self.agents.values()):
@@ -419,6 +469,8 @@ class AgentHub:
         return 0 if aid == ROOT else self.agents[aid].depth
 
     def _children(self, aid):
+        if aid == ROOT:                  # 5.4: each chat's orchestrator only has its own helpers
+            return [a for a in self._visible(ROOT) if a.parent == ROOT]
         return [a for a in self.agents.values() if a.parent == aid]
 
     def _descendant(self, aid, ancestor) -> bool:
@@ -497,10 +549,11 @@ class AgentHub:
         @tool("list_agents", "List all helper agents in the tree with id, parent, status and current "
               "activity.", {})
         async def list_agents(_args):
-            if not hub.agents:
+            mine = hub._visible(caller)
+            if not mine:
                 return _ok("No helper agents.")
             lines = []
-            for a in sorted(hub.agents.values(), key=lambda a: a.created):
+            for a in sorted(mine, key=lambda a: a.created):
                 me = " (you)" if a.id == caller else ""
                 lines.append(f"{'  ' * (a.depth - 1)}- {a.id} '{a.name}'{me} parent={hub._name_of(a.parent)} "
                              f"status={a.status} activity={a.activity[:80]!r}")
@@ -509,7 +562,7 @@ class AgentHub:
         @tool("get_agent_result", "Get a helper agent's status and result (or latest output) by id or "
               "name.", {"id": str})
         async def get_agent_result(args):
-            a = hub._find(args.get("id"), hub.agents.values())
+            a = hub._find(args.get("id"), hub._visible(caller))
             if not a:
                 return _err(f"No agent {args.get('id')!r}.")
             body = a.result or (f"(no result yet; latest: {a.last_text[:500]})" if a.last_text else "(no result yet)")
@@ -522,7 +575,7 @@ class AgentHub:
 
         @tool("stop_agent", "Stop one of your helper agents (and its helpers) by id or name.", {"id": str})
         async def stop_agent(args):
-            a = hub._find(args.get("id"), hub.agents.values())
+            a = hub._find(args.get("id"), hub._visible(caller))
             if not a:
                 return _err(f"No agent {args.get('id')!r}.")
             if caller != ROOT and not hub._descendant(a.id, caller):
@@ -596,6 +649,7 @@ class AgentHub:
             self.counter += 1
         a = self._new_agent(f"a{self.counter}", self._unique_name(name), caller, depth, task, why,
                             agent_type=agent_type, notify=notify)
+        a.chat_id = self._chat_of(caller)
         self.agents[a.id] = a
         self._emit()
         who = self._name_of(caller)
@@ -604,7 +658,7 @@ class AgentHub:
             approved = True
             a.log("note", "Auto-approved (the “Auto-approve helper agents” setting is on)")
             print(f"auto-approved helper {a.id} '{a.name}' for {who}", flush=True)
-        ok = True if approved else await self.engine._open_prompt({
+        ok = True if approved else await self._prompt(a, {
             "kind": "permission", "tool": "spawn_agent",
             "label": f"Start helper agent '{a.name}'" + (f" ({agent_type})" if agent_type else ""),
             "detail": f"{who} wants a helper '{a.name}': {why or '(no reason given)'}\n\nTask: {task[:500]}",
@@ -652,9 +706,9 @@ class AgentHub:
         if caller in self.agents:
             self.agents[caller].log("out", text, to=self._name_of(target))
         if target == ROOT:
-            self.engine.send_background(
-                f"[background message from agent {sender}; nothing is shown to the user. Reply with "
-                f"message_agent if needed, don't speak] {text}")
+            self._to_root(self._chat_of(caller),
+                          f"[background message from agent {sender}; nothing is shown to the user. Reply with "
+                          f"message_agent if needed, don't speak] {text}")
             self._emit()
             return _ok("Delivered to the orchestrator.")
         err = await self._deliver(self.agents[target], f"[message from {sender}] {text}", caller)
@@ -1031,7 +1085,7 @@ class AgentHub:
                 hint = (" - background update, not shown to the user: reply to this update without "
                         "speaking and report it only when the user asks; when the user next talks to you, "
                         "answer out loud as usual")
-            self.engine.send_background(f"{head}{hint}] {rest}", notify=a.notify)
+            self._to_root(a.chat_id, f"{head}{hint}] {rest}", notify=a.notify)
         elif a.parent in self.agents:
             parent = self.agents[a.parent]
             asyncio.get_running_loop().create_task(self._deliver(parent, text, a.id))
@@ -1106,8 +1160,8 @@ class AgentHub:
         self._emit()
         await self._close(a, stop=True)
         if was_active and by == "the user" and a.parent == ROOT:
-            self.engine.send_background(f"[agent {a.name} was stopped by the user - background update, "
-                                        f"stay silent]")
+            self._to_root(a.chat_id, f"[agent {a.name} was stopped by the user - background update, "
+                                     f"stay silent]")
 
     # ------------------------------------------------------------ 4.3: restart
 
@@ -1177,7 +1231,7 @@ class AgentHub:
     async def _ask_continue(self, a: Agent):
         pid = uuid.uuid4().hex[:8]
         a.prompt_id = pid
-        ok = await self.engine._open_prompt({
+        ok = await self._prompt(a, {
             "kind": "confirm", "tool": "continue_agent", "id": pid, "agent": a.name,
             "title": f"{a.name} was interrupted",
             "detail": f"{a.name} was interrupted. Continue from where it left off?\n\nTask: {a.task[:300]}",
@@ -1201,8 +1255,8 @@ class AgentHub:
             a.log("stopped", "Discarded after the app restarted")
             self._emit()
             if a.parent == ROOT:
-                self.engine.send_background(f"[agent {a.name} was interrupted when the app closed and the "
-                                            f"user discarded it - background update, stay silent]")
+                self._to_root(a.chat_id, f"[agent {a.name} was interrupted when the app closed and the "
+                                         f"user discarded it - background update, stay silent]")
             elif a.parent in self.agents:
                 asyncio.get_running_loop().create_task(self._report(a, f"[agent {a.name} failed] it was "
                                                                     f"interrupted and the user discarded it"))
