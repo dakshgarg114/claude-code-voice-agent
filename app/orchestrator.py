@@ -180,6 +180,7 @@ class Agent:
         self.paused = None               # 4.4: {"reset": epoch, "text"} while paused by a usage limit
         self.prompt_id = None            # an open "continue?" popup
         self.chat_id = None              # 5.4: the chat whose orchestrator (root) owns this tree
+        self.inbox: list = []            # 5.5: messages that arrived mid-turn: (text, sender), sent next
         self.model = None                # 5.6: the Claude model it runs on (None = default)
         self.sink = None                 # appends transcript entries to log.jsonl
         self.seen: set = set()
@@ -490,13 +491,28 @@ class AgentHub:
         live = [a for a in hits if a.status in ACTIVE + ("done",)]
         return (live or hits or [None])[-1]
 
+    def _clean_name(self, name: str) -> str:
+        return re.sub(r"\s+", "-", (name or "helper").strip())[:40] or "helper"
+
     def _unique_name(self, name: str) -> str:
-        base = re.sub(r"\s+", "-", (name or "helper").strip())[:40] or "helper"
+        base = self._clean_name(name)
         taken = {a.name for a in self.agents.values()} | {ROOT_NAME}
         out, n = base, 2
         while out in taken:
             out, n = f"{base}-{n}", n + 1
         return out
+
+    def _name_clash(self, name: str, caller) -> str | None:
+        """5.5: an existing agent with this name. Running ones are an error (message it instead);
+        finished ones make the new agent's name explicitly different (returned in the tool result)."""
+        base = self._clean_name(name)
+        if base == ROOT_NAME:
+            return f"'{ROOT_NAME}' is reserved. Pick another name."
+        for a in self._visible(caller):
+            if a.name == base and a.status in ACTIVE + ("paused", "interrupted"):
+                return (f"An agent named '{base}' ({a.id}) is already {a.status}. Send it a message with "
+                        f"message_agent instead, stop it first, or pick a different name.")
+        return None
 
     # ------------------------------------------------------------ tools
 
@@ -644,11 +660,17 @@ class AgentHub:
         if len(active) >= max_agents:
             return _err(f"Refused: at most {max_agents} helper agent(s) may run at once and "
                         f"{len(active)} are active. Wait for one to finish or do the work yourself.")
+        clash = self._name_clash(name, caller)
+        if clash:
+            return _err(f"Refused: {clash}")
         self.counter += 1
         while (self.root / f"a{self.counter}").exists():     # ids stay unique across restarts
             self.counter += 1
+        wanted = self._clean_name(name)
         a = self._new_agent(f"a{self.counter}", self._unique_name(name), caller, depth, task, why,
                             agent_type=agent_type, notify=notify)
+        renamed = (f" The name '{wanted}' was taken by an earlier, finished helper, so this one is called "
+                   f"'{a.name}'." if a.name != wanted else "")
         a.chat_id = self._chat_of(caller)
         self.agents[a.id] = a
         self._emit()
@@ -681,10 +703,11 @@ class AgentHub:
         self._emit()
         asyncio.get_running_loop().create_task(self._start(a))
         if caller == ROOT and not notify:
-            return _ok(f"Started helper {a.id} '{a.name}'. It works in the background. Its result will "
-                       f"reach you silently; don't announce it, report it only when the user asks.")
-        return _ok(f"Started helper {a.id} '{a.name}'. It works in the background; its result will "
-                   f"arrive as a message when it finishes. Don't wait for it.")
+            return _ok(f"Started helper {a.id} '{a.name}'.{renamed} It works in the background. Its result "
+                       f"will reach you silently; don't announce it, report it only when the user asks.")
+        return _ok(f"Started helper {a.id} '{a.name}'.{renamed} It works in the background; its result will "
+                   f"arrive as a message when it finishes. Don't wait for it. You are only finished when "
+                   f"all your helpers have reported back: their results wake you up automatically.")
 
     async def _message(self, caller: str, to: str, text: str):
         if not text.strip():
@@ -970,6 +993,13 @@ class AgentHub:
         if a.status == "waiting_approval":
             return f"{a.name} hasn't started yet (waiting for approval)."
         self._resolve_continue(a)
+        if a.status == "running" and sender != USER and a.run_id:
+            # 5.5: it's mid-turn. Hold the message and send it as the next turn when this one ends, so
+            # the agent can't finish (and report) before it has read it.
+            a.inbox.append((text, sender))
+            a.log("in", text, **{"from": self._name_of(sender)}, queued=True)
+            self._emit()
+            return None
         try:
             async with a.lock:
                 a.status, a.turn_from, a.ended, a.paused = "running", sender, None, None
@@ -1003,6 +1033,10 @@ class AgentHub:
             await self._fail(a, f"stopped: {ev.get('subtype')} {ev.get('result') or ''}".strip())
             return
         out = (ev.get("result") or a.last_text or "").strip() or "(no output)"
+        if a.inbox:                        # 5.5: messages arrived during this turn: read them first
+            a.result = out
+            await self._flush_inbox(a)
+            return
         if a.turn_from == USER and a.reported:
             a.log("user_reply", out)       # R4: a reply to the user's direct message
             a.status, a.activity, a.ended = "done", "Replied to you", time.time()
@@ -1060,18 +1094,36 @@ class AgentHub:
             await self._fail(a, f"session stopped: {why}")
         self._save(a)
 
+    async def _flush_inbox(self, a: Agent):
+        """5.5: send the messages that arrived while the agent was mid-turn as its next turn."""
+        items, a.inbox = a.inbox, []
+        async with a.lock:
+            a.status, a.ended = "running", None
+            a.turn_from = items[0][1]
+            a.activity = "Reading new messages…"
+            self._emit()
+            await self._query(a, "\n\n".join(t for t, _ in items))
+
     async def _turn_done(self, a: Agent):
-        if any(c.status in ACTIVE for c in self._children(a.id)):
-            a.status, a.activity = "idle", "Waiting for its helpers"
+        # 5.5: a parent isn't done while any of its helpers is unfinished (paused or interrupted ones
+        # will carry on later); their results wake it for another turn. Stopped children don't count.
+        pending = [c for c in self._children(a.id) if c.status in ACTIVE + ("paused", "interrupted")]
+        if pending:
+            names = ", ".join(c.name for c in pending)
+            a.status, a.activity = "idle", f"Waiting for {names}"
             self._emit()
             return
         a.status = "done"
         a.activity = "Finished"
         a.ended = time.time()
         a.log("result", a.result)
+        child = self.agents.get(a.turn_from)
+        from_child = child is not None and child.parent == a.id
         if not a.reported or a.turn_from == a.parent:
             a.reported = True
             await self._report(a, f"[agent {a.name} finished] {a.result[:RESULT_CHARS]}")
+        elif from_child:                    # woken again by a helper after it had reported: send the update
+            await self._report(a, f"[agent {a.name} finished (updated result)] {a.result[:RESULT_CHARS]}")
         self._emit()
         asyncio.get_running_loop().create_task(self._close_if_done(a))
 
@@ -1141,6 +1193,7 @@ class AgentHub:
         if a.status in ("stopped", "error"):
             return
         a.status, a.activity, a.ended = "error", why[:160], time.time()
+        a.inbox = []
         a.result = a.result or f"Failed: {why}"
         a.log("error", why)
         self._emit()
@@ -1154,6 +1207,7 @@ class AgentHub:
         for c in self._children(aid):
             await self._stop(c.id, by)
         was_active = a.status in ACTIVE + ("paused", "interrupted")
+        a.inbox = []
         a.status, a.activity, a.ended, a.paused = "stopped", f"Stopped by {by}", time.time(), None
         a.log("stopped", f"Stopped by {by}")
         self._resolve_continue(a)

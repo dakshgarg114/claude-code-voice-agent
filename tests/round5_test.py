@@ -354,6 +354,107 @@ def noise():
     check("5.3 turning it off drops the denoiser", lis._denoiser is None)
 
 
+# ---------------------------------------------------------------- 5.5 nested agents
+
+class HubEngine:
+    def __init__(self, settings=None):
+        self.settings = {"max_agent_depth": 3, "max_agents": 6, "auto_approve_helpers": True, **(settings or {})}
+        self.chat = {"cwd": str(DATA), "id": "c1"}
+        self.prompts, self.events, self.background = [], [], []
+
+    def emit(self, ev):
+        self.events.append(ev)
+
+    async def _open_prompt(self, data, chat_id=None):
+        self.prompts.append(data)
+        return True
+
+    def send_background(self, text, notify=False, chat_id=None):
+        self.background.append((text, notify, chat_id))
+
+
+@group
+def nested():
+    import orchestrator
+    agents_dir = DATA / "agents-nested"
+
+    async def go():
+        eng = HubEngine()
+        eng.agents_dir = agents_dir
+        hub = orchestrator.AgentHub(eng)
+        queries = []
+
+        async def fake_query(a, text):
+            queries.append((a.name, text))
+            a.run_id = a.run_id or "r-" + a.id
+        hub._query = fake_query
+
+        async def no_close(a):
+            return None
+        hub._close_if_done = no_close
+        await hub._spawn("root", "coordinator", "coordinate owl and poet", "demo")
+        await asyncio.sleep(0.05)
+        coord = next(a for a in hub.agents.values() if a.name == "coordinator")
+        await hub._spawn(coord.id, "owl", "an owl fact", "facts")
+        await hub._spawn(coord.id, "poet", "an owl poem", "poem")
+        await asyncio.sleep(0.05)
+        owl = next(a for a in hub.agents.values() if a.name == "owl")
+        poet = next(a for a in hub.agents.values() if a.name == "poet")
+        out = {}
+        # the coordinator's first turn ends: it waits for its helpers
+        await hub._on_result(coord, {"n": 1, "result": "Started owl and poet."})
+        out["idle_while_children_run"] = coord.status == "idle" and "owl" in coord.activity
+        # owl finishes -> wakes the coordinator for a turn
+        await hub._on_result(owl, {"n": 1, "result": "Owls can turn their heads 270 degrees."})
+        await asyncio.sleep(0.05)
+        out["owl_wakes_parent"] = coord.status == "running" and any("Owls can turn" in t for n, t in queries
+                                                                      if n == "coordinator")
+        # poet finishes WHILE the coordinator is mid-turn: held, not sent into the running turn
+        nq = len(queries)
+        await hub._on_result(poet, {"n": 1, "result": "Silent wings at night / golden eyes so bright"})
+        await asyncio.sleep(0.05)
+        out["held_mid_turn"] = len(queries) == nq and len(coord.inbox) == 1
+        # the coordinator's turn ends with the premature text: not done, poet's result is sent next
+        await hub._on_result(coord, {"n": 2, "result": "Got the owl facts. Still waiting on poet."})
+        await asyncio.sleep(0.05)
+        out["not_done_early"] = coord.status == "running" and not any("coordinator finished" in b[0]
+                                                                     for b in eng.background)
+        out["poet_result_delivered_next"] = any("Silent wings" in t for n, t in queries[nq:] if n == "coordinator")
+        # its next turn ends: now it's done and reports once, with the full result
+        await hub._on_result(coord, {"n": 3, "result": "Owl fact: heads turn 270 degrees. Poem: Silent wings at night / golden eyes so bright"})
+        reports = [b for b in eng.background if "coordinator finished" in b[0]]
+        out["done_once_with_full_result"] = coord.status == "done" and len(reports) == 1 and "Silent wings" in reports[0][0]
+        out["done_after_children"] = coord.ended >= max(owl.ended, poet.ended)
+        # a paused child also keeps the parent waiting
+        await hub._spawn("root", "lead", "lead", "x")
+        await asyncio.sleep(0.05)
+        lead = next(a for a in hub.agents.values() if a.name == "lead")
+        await hub._spawn(lead.id, "sleeper", "s", "x")
+        sleeper = next(a for a in hub.agents.values() if a.name == "sleeper")
+        sleeper.status = "paused"
+        await hub._on_result(lead, {"n": 1, "result": "waiting"})
+        out["paused_child_keeps_parent_waiting"] = lead.status == "idle"
+        # stopping its children explicitly lets it finish
+        await hub._stop(sleeper.id, by="lead")
+        lead.status = "running"
+        await hub._on_result(lead, {"n": 2, "result": "stopped the sleeper; done"})
+        out["stopped_children_dont_block"] = lead.status == "done"
+        # names: a running agent's name is refused with a clear message; a finished one's is explicit
+        r = await hub._spawn("root", "lead2", "x", "x")
+        await asyncio.sleep(0.02)
+        l2 = next(a for a in hub.agents.values() if a.name == "lead2")
+        r = await hub._spawn("root", "lead2", "again", "x")
+        out["running_name_refused"] = r.get("is_error") and "already running" in r["content"][0]["text"]
+        l2.status = "done"
+        r = await hub._spawn("root", "lead2", "again", "x")
+        out["finished_name_renamed_explicitly"] = (not r.get("is_error") and "lead2-2" in r["content"][0]["text"]
+                                                   and "was taken" in r["content"][0]["text"])
+        return out
+    out = run(go())
+    for k, v in out.items():
+        check(f"5.5 {k.replace('_', ' ')}", v)
+
+
 def main():
     want = [a for a in sys.argv[1:] if not a.startswith("-")] or list(GROUPS)
     for name in want:
