@@ -29,7 +29,7 @@ RESULTS: list[tuple[str, bool, str]] = []
 
 def check(name: str, ok, detail: str = ""):
     RESULTS.append((name, bool(ok), detail))
-    print(f"{'PASS' if ok else 'FAIL'}  {name}{('  ' + detail) if detail else ''}", flush=True)
+    print(f"{'PASS' if ok else 'FAIL'}  {name}{('  ' + str(detail)[:300]) if detail else ''}", flush=True)
 
 
 def run(coro):
@@ -497,6 +497,32 @@ def schedules():
     import web_server
     check("4.7 the phone may list, pause, edit and delete schedules",
           {"sched_list", "sched_pause", "sched_update", "sched_delete"} <= web_server.ALLOWED)
+
+
+# ---------------------------------------------------------------- 4.8 phone PWA
+
+@group
+def pwa():
+    import web_server
+    from starlette.testclient import TestClient
+
+    class Eng:
+        settings = {"phone_token": "tok123", "phone_enabled": True}
+        sink_file = None
+    srv = web_server.PhoneServer(object(), Eng())
+    c = TestClient(srv.app())
+    page = c.get("/?token=tok123")
+    m = c.get("/manifest.webmanifest").json()
+    check("4.8 PWA manifest: standalone, start URL with the token, theme colour, icons",
+          m["display"] == "standalone" and m["start_url"] == "/?token=tok123" and m["theme_color"]
+          and any(i["sizes"] == "512x512" for i in m["icons"]) and any(i["sizes"] == "192x192" for i in m["icons"]), m)
+    html = page.text
+    check("4.8 the phone page links the manifest, icon, bridge and is home-screen capable",
+          page.status_code == 200 and 'rel="manifest"' in html and "apple-touch-icon" in html and "/bridge.js" in html
+          and "apple-mobile-web-app-capable" in html and "viewport-fit=cover" in html)
+    check("4.8 the service worker is served", c.get("/sw.js").status_code == 200)
+    ui = (ROOT / "app" / "ui" / "index.html").read_text()
+    check("4.8 phone layout is scoped to html.phone (desktop rules untouched)", "html.phone" in ui and "window.__PHONE" in ui)
 
 
 # ---------------------------------------------------------------- main

@@ -312,7 +312,7 @@ class PhoneServer:
             head = ('<meta name="apple-mobile-web-app-capable" content="yes">\n'
                     '<meta name="mobile-web-app-capable" content="yes">\n'
                     '<meta name="apple-mobile-web-app-title" content="Voice Agent">\n'
-                    '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n'
+                    '<meta name="apple-mobile-web-app-status-bar-style" content="default">\n'
                     '<link rel="manifest" href="/manifest.webmanifest">\n'
                     '<link rel="apple-touch-icon" href="/icon.png">\n'
                     '<script src="/bridge.js"></script>\n')
@@ -327,8 +327,9 @@ class PhoneServer:
             return JSONResponse({
                 "name": "Voice Agent", "short_name": "Voice Agent", "display": "standalone",
                 "start_url": f"/?token={tok}", "scope": "/", "background_color": "#F7F6F2",
-                "theme_color": "#F7F6F2",
-                "icons": [{"src": "/icon.png", "sizes": "512x512", "type": "image/png"}],
+                "theme_color": "#F7F6F2", "orientation": "portrait", "id": "/",
+                "icons": [{"src": "/icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+                          {"src": "/icon.png", "sizes": "192x192", "type": "image/png"}],
             }, media_type="application/manifest+json", headers={"Cache-Control": "no-store"})
 
         async def static(request):

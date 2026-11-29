@@ -2,7 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F7F6F2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1F1E1C" media="(prefers-color-scheme: dark)">
 <title>Voice Agent</title>
 <style>
 :root {
@@ -315,6 +317,85 @@ input[type=range] { accent-color: var(--accent); width: 130px; }
 .sc-btns button.del { color: var(--danger); }
 .sc-edit { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .sc-edit input { border: 1px solid var(--border); border-radius: 7px; padding: 5px 8px; background: var(--bg); color: var(--text); font: inherit; font-size: 12.5px; }
+
+/* ================= 4.8: phone-first layout (html.phone: served to a phone, or a narrow viewport).
+   Desktop is unchanged: every rule below is scoped to .phone. */
+.sheet-close { display: none; }
+html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavior: none; -webkit-text-size-adjust: 100%; }
+.phone body { font-size: 16px; }
+.phone .app { height: 100vh; height: 100dvh; width: 100vw; overflow: hidden; }
+.phone main { width: 100vw; min-width: 0; }
+.phone .sidebar { position: fixed; inset: 0; z-index: 60; width: 100vw; height: 100%; margin-left: 0 !important; box-shadow: none;
+  transform: translateX(-100%); transition: transform .22s ease; padding: calc(env(safe-area-inset-top) + 8px) 12px calc(env(safe-area-inset-bottom) + 10px); }
+.phone .app.chats-open .sidebar { transform: none; }
+.phone .rightbar { position: fixed; inset: 0; z-index: 60; width: 100vw; height: 100%; margin-right: 0 !important; border: 0;
+  transform: translateX(100%); transition: transform .22s ease; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+.phone .app.right-open .rightbar { transform: none; }
+.phone .sheet-close { display: grid; margin-left: auto; font-size: 18px; }
+.phone .brand { padding: 4px 4px 12px; font-size: 17px; align-items: center; }
+.phone .rtabs { padding: 8px 8px 6px; align-items: center; }
+.phone .rtab { min-height: 44px; font-size: 14px; flex: 1 0 auto; padding: 6px 10px; }
+.phone .rpanel { padding: 14px 16px calc(env(safe-area-inset-bottom) + 24px); }
+.phone .topbar { height: auto; min-height: 56px; padding: calc(env(safe-area-inset-top) + 4px) 6px 4px; gap: 4px; }
+.phone .topbar .spacer { display: none; }
+.phone #chat-title { flex: 1; min-width: 0; font-size: 15px; color: var(--text); }
+.phone .icon-btn { width: 44px; height: 44px; flex: none; }
+.phone .pill { padding: 6px 10px; font-size: 12.5px; flex: none; }
+.phone .mode-toggle { margin-right: 0; flex: none; }
+.phone .mode-toggle button { min-width: 44px; min-height: 44px; padding: 0 8px; font-size: 0; }
+.phone .mode-toggle button::first-letter { font-size: 17px; }
+.phone .column { max-width: none; padding: 0 12px; }
+.phone #scroll { overflow-x: hidden; -webkit-overflow-scrolling: touch; }
+.phone .bubble { max-width: 88%; }
+.phone .msg-assistant { gap: 10px; }
+.phone .written pre { max-width: calc(100vw - 70px); }
+.phone .hero { padding: 0 20px; }
+.phone .hero h1 { font-size: 28px; }
+.phone .app.is-empty .composer-wrap { padding-bottom: calc(env(safe-area-inset-bottom) + 10px); }
+.phone .composer-wrap { padding: 6px 0 calc(env(safe-area-inset-bottom) + 10px); background: var(--bg); }
+.phone .composer { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 16px; border-radius: 32px; }
+.phone .composer textarea { flex: 1; min-width: 0; font-size: 16px; padding: 10px 0; max-height: 120px; }
+.phone .composer-row { display: contents; }
+.phone #folder-chip, .phone .composer-row .spacer, .phone #status-text, .phone .hint { display: none; }
+.phone .send { width: 44px; height: 44px; order: 2; flex: none; }
+.phone .mic { width: 60px; height: 60px; order: 3; flex: none; background: var(--accent); color: var(--accent-text); border: 0; }
+.phone .mic svg { width: 26px; height: 26px; }
+.phone .mic.on { background: var(--accent); color: var(--accent-text); box-shadow: 0 0 0 4px var(--accent-soft); }
+.phone #prompts { margin-bottom: 8px; }
+.phone .prompt-card .btn, .phone .prompt-card .popt { min-height: 44px; padding: 10px 16px; font-size: 15px; }
+.phone .prompt-card input.pfree { min-height: 44px; font-size: 16px; }
+.phone .chat-item { min-height: 48px; padding: 10px 12px; font-size: 15.5px; }
+.phone .chat-item .del { opacity: 1; padding: 12px; margin: -10px -8px -10px 0; }
+.phone .new-chat { min-height: 48px; font-size: 16px; }
+.phone .foot-btn { min-height: 48px; min-width: 48px; justify-content: center; font-size: 15px; }
+.phone .speech .spk { width: 44px; height: 44px; display: inline-grid; place-items: center; vertical-align: middle; margin: -14px 0 -14px -12px; }
+.phone .play-rec { width: 44px; height: 44px; }
+.phone .lib-tab { min-height: 44px; }
+.phone #settings select, .phone .rpanel select { -webkit-appearance: none; appearance: none; height: 44px; min-height: 44px; padding: 0 14px; background: var(--surface); }
+.phone .btn, .phone .tool-toggle, .phone .ag-stop, .phone .sc-btns button, .phone .ag-fullbtn, .phone .rc-btn,
+.phone .lib-btn, .phone .wsc-btns button { min-height: 44px; padding: 8px 14px; font-size: 14.5px; }
+.phone .ag-caret { width: 44px; min-height: 44px; }
+.phone .ag-card { min-height: 52px; }
+.phone .switch { width: 52px; height: 44px; }
+.phone .switch .track { inset: 6px 0; }
+.phone .switch .track::after { width: 26px; height: 26px; }
+.phone .switch input:checked + .track::after { transform: translateX(20px); }
+.phone input[type=range] { width: 130px; height: 44px; }
+.phone select, .phone input, .phone textarea { font-size: 16px; }
+.phone dialog#settings { width: 100vw; max-width: 100vw; height: 100%; max-height: 100%; margin: 0; border-radius: 0; border: 0;
+  padding-top: env(safe-area-inset-top); }
+.phone dialog#settings .dlg-head { padding: 10px 12px 6px 18px; }
+.phone dialog#settings .dlg-body { max-height: calc(100dvh - 70px - env(safe-area-inset-top)); padding-bottom: calc(env(safe-area-inset-bottom) + 30px); }
+.phone .field { min-height: 60px; }
+.phone .av-head, .phone .ft-head { padding-top: calc(env(safe-area-inset-top) + 8px); }
+.phone .av-close { width: 44px; height: 44px; }
+.phone .av-col { padding: 0 12px; }
+.phone .av-input { font-size: 16px; min-height: 44px; }
+.phone .av-send { min-height: 44px; min-width: 64px; }
+.phone .av-foot { padding: 8px 10px calc(env(safe-area-inset-bottom) + 10px); }
+.phone .ft-body { padding: 14px 10px calc(env(safe-area-inset-bottom) + 30px); }
+.phone .ft-body .ag-tree ul { margin-left: 8px; padding-left: 12px; }
+.phone .ft-body .ag-tree ul > li::before { left: -12px; width: 10px; }
 /* R8: voice / typing mode */
 .mode-toggle { display: inline-flex; border: 1px solid var(--border); border-radius: 99px; padding: 2px; background: var(--surface); margin-right: 6px; }
 .mode-toggle button { border: 0; background: transparent; color: var(--text-3); font-size: 12px; padding: 4px 10px; border-radius: 99px; cursor: pointer; }
@@ -328,6 +409,7 @@ input[type=range] { accent-color: var(--accent); width: 130px; }
     <div class="brand">
       <div class="brand-mark"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/></svg></div>
       Voice Agent
+      <button class="icon-btn sheet-close" data-close="chats" title="Close">✕</button>
     </div>
     <button class="new-chat" id="new-chat" title="New chat (⌘N)">
       <span class="plus"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span>
@@ -403,6 +485,7 @@ input[type=range] { accent-color: var(--accent); width: 130px; }
       <button class="rtab" data-panel="agents_skills">Agents &amp; Skills</button>
       <button class="rtab" data-panel="agents">Agents</button>
       <button class="rtab" data-panel="schedules">Schedules</button>
+      <button class="icon-btn sheet-close" data-close="right" title="Close">✕</button>
     </div>
     <section class="rpanel on" id="panel-usage"><div id="usage-body"></div></section>
     <section class="rpanel" id="panel-remote">
@@ -541,6 +624,21 @@ input[type=range] { accent-color: var(--accent); width: 130px; }
 <script>
 const $ = (id) => document.getElementById(id);
 const app = $("app");
+// 4.8: phone-first layout when served to a phone (phone_bridge.js) or in a narrow viewport
+const PHONE_MQ = window.matchMedia("(max-width: 640px)");
+function applyPhone() {
+  const on = !!window.__PHONE || PHONE_MQ.matches;
+  document.documentElement.classList.toggle("phone", on);
+  if (!on) app.classList.remove("chats-open");
+  return on;
+}
+applyPhone();
+(PHONE_MQ.addEventListener ? PHONE_MQ.addEventListener("change", applyPhone) : PHONE_MQ.addListener(applyPhone));
+const isPhone = () => document.documentElement.classList.contains("phone");
+function closeSheets() { app.classList.remove("chats-open"); app.classList.remove("right-open"); }
+document.querySelectorAll(".sheet-close").forEach((b) => b.onclick = () => {
+  if (b.dataset.close === "chats") app.classList.remove("chats-open"); else app.classList.remove("right-open");
+});
 let api = null;
 let S = { settings: {}, chats: [], chat: null, busy: false, listening: false, models_ready: false, state: "loading" };
 
@@ -732,6 +830,7 @@ function renderChats() {
         renderChats();
         return;
       }
+      if (isPhone()) app.classList.remove("chats-open");
       if (S.chat && c.id === S.chat.id) return;
       S.chat = await api.open_chat(c.id);
       USAGE = S.chat.usage || {}; renderUsage();
@@ -967,7 +1066,8 @@ $("schedules-panel").onclick = async (e) => {
 };
 function libraryOpen() { return window.renderLibrary && app.classList.contains("right-open") && $("panel-agents_skills").classList.contains("on"); }
 document.querySelectorAll(".rtab").forEach((t) => t.onclick = () => openPanel(t.dataset.panel));
-$("toggle-right").onclick = () => app.classList.contains("right-open") ? app.classList.remove("right-open") : openPanel(document.querySelector(".rtab.on").dataset.panel);
+$("toggle-right").onclick = () => app.classList.contains("right-open") ? app.classList.remove("right-open")
+  : openPanel(isPhone() ? "agents" : document.querySelector(".rtab.on").dataset.panel);   // 4.8: on a phone, the agents sheet
 
 // ---------------------------------------------------------------- engine events
 window.__engine = (ev) => {
@@ -1115,6 +1215,7 @@ $("mic-btn").onclick = async () => {
 };
 $("new-chat").onclick = newChat;
 async function newChat() {
+  if (isPhone()) app.classList.remove("chats-open");
   S.chat = await api.new_chat();
   renderChat(); renderChats();
   input.focus();
@@ -1125,7 +1226,7 @@ $("chat-title").ondblclick = async () => {
   if (t && t.trim()) { S.chats = await api.rename_chat(S.chat.id, t.trim()); S.chat.title = t.trim(); $("chat-title").textContent = t.trim(); renderChats(); }
 };
 $("chat-title").title = "Double-click to rename";
-$("toggle-sidebar").onclick = () => app.classList.toggle("collapsed");
+$("toggle-sidebar").onclick = () => isPhone() ? app.classList.toggle("chats-open") : app.classList.toggle("collapsed");
 // R7: ask how to change the workspace. info = workspace_choice() result. Resolves to a mode
 // ("copy" / "move" / "fresh" / "switch") or null (cancelled).
 function askWorkspaceChange(info) {
@@ -1195,7 +1296,7 @@ function fillSettings() {
   $("set-silence-label").textContent = `${Number(s.silence).toFixed(1)} s of silence ends your turn`;
   document.querySelectorAll(".tool-toggle").forEach((b) => b.classList.toggle("on", (s.allow || []).includes(b.dataset.tool)));
 }
-function openSettings() { fillSettings(); fillPhone(); dlg.showModal(); }
+function openSettings() { if (isPhone()) closeSheets(); fillSettings(); fillPhone(); dlg.showModal(); }
 async function fillPhone() {   // item 15
   const p = (api.phone_info && await api.phone_info()) || {};
   $("set-phone").checked = !!p.enabled;
@@ -1247,7 +1348,7 @@ async function boot() {
   if (window.renderAgents && window.AGENTS.length) renderAgents($("agents-panel"), window.AGENTS);
   renderUsage(); renderRemote();
   renderChat(); renderChats(); renderState(); renderPrompts();
-  input.focus();
+  if (!isPhone()) input.focus();
   if (window.Wizard && !S.settings.setup_completed && !window.__PHONE) Wizard.open(false);   // R6: first run
 }
 if (window.pywebview && window.pywebview.api) boot();
