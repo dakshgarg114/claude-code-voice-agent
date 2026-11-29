@@ -68,6 +68,7 @@ DEFAULT_SETTINGS = {
     "mode": "voice",             # R8: "voice" (mic + spoken replies) or "typing" (no mic, written replies)
     "auto_approve_helpers": False,   # 4.1: spawn_agent skips the approval popup (still logged)
     "auto_resume_after_limit": False,  # 4.4: resume paused agents just after a usage-limit reset (off = ask)
+    "usage_warmup": False,       # 4.5: a tiny hidden "hi" starts the 5-hour window at launch / after each reset
 }
 
 TYPING_PROMPT = """\
@@ -1001,6 +1002,7 @@ class Engine:
 
     async def _usage_tick(self, now: float | None = None):
         now = time.time() if now is None else now
+        await self._warmup_tick(now)
         for kind, key, info in self.paused_items():
             reset = float(info.get("reset") or (info.get("since", now) + usage.WINDOW_S))
             if now < reset + USAGE_RESUME_DELAY or info.get("asked"):
@@ -1014,6 +1016,55 @@ class Engine:
             if kind == "agent":
                 self.hub._save(self.hub.agents[key], force=True)
             self.loop.create_task(self._ask_resume(kind, key, name))
+
+    # ------------------------------------------------------------ 4.5: usage-window warm-up
+
+    async def _warmup_tick(self, now: float):
+        """With usage_warmup on: if no 5-hour window is active (at launch, or just after a reset while the
+        app is open), send one tiny hidden "hi" so the window starts now. At most one try per 10 min."""
+        if not self.settings.get("usage_warmup") or self.usage_window.active(now):
+            return
+        last = self.usage_window.state.get("reset")
+        if last and now < float(last) + WARMUP_DELAY:         # just after the reset, not on the dot
+            return
+        if now - getattr(self, "_warmup_tried", 0) < WARMUP_RETRY:
+            return
+        self._warmup_tried = now
+        await self.warmup()
+
+    async def warmup(self) -> dict:
+        """One tiny message with the cheapest model: no tools, no MCP, no settings, its own throwaway session
+        (not saved, not in any chat, not spoken). Returns {"ok", "reset", "error"}."""
+        try:
+            info = await self._warmup_query()
+        except Exception as e:
+            traceback.print_exc()
+            return {"ok": False, "error": str(e)}
+        t = time.time()
+        if info.get("resets_at"):
+            self.usage_window.on_rate_limit({**info, "status": info.get("status") or "allowed"})
+        else:
+            self.usage_window.on_activity(t, source="warmup")
+        self.usage_window.state["warmed_at"] = t
+        self.usage_window.save()
+        print(f"usage warm-up sent; window resets at {self.usage_window.state.get('reset')}", flush=True)
+        self.emit({"type": "usage_window", "window": self.usage_window.public()})
+        return {"ok": True, "reset": self.usage_window.state.get("reset")}
+
+    async def _warmup_query(self) -> dict:
+        from claude_agent_sdk import ClaudeAgentOptions, RateLimitEvent, query
+
+        opts = ClaudeAgentOptions(
+            model=WARMUP_MODEL, tools=[], max_turns=1, setting_sources=[], mcp_servers={},
+            strict_mcp_config=True, cwd=tempfile.gettempdir(), system_prompt="Reply with one word.",
+            env={"ENABLE_TOOL_SEARCH": "false"}, extra_args={"no-session-persistence": None})
+        info = {}
+        async for msg in query(prompt="hi", options=opts):
+            if isinstance(msg, RateLimitEvent):
+                i = msg.rate_limit_info
+                if (i.rate_limit_type or "five_hour") == "five_hour":
+                    info = {"status": i.status, "resets_at": i.resets_at, "rate_limit_type": "five_hour"}
+        return info
 
     async def _ask_resume(self, kind: str, key: str, name: str):
         self.note(f"Usage limit has reset. Resume {name}?", kind="limit")
@@ -1271,6 +1322,9 @@ class Engine:
 
 
 USAGE_RESUME_DELAY = 60      # 4.4: seconds after the reset time before resuming (or asking)
+WARMUP_DELAY = 30            # 4.5: seconds after a reset before the warm-up "hi"
+WARMUP_RETRY = 600           # 4.5: at most one warm-up try per 10 minutes
+WARMUP_MODEL = "claude-haiku-5-5"   # the cheapest model
 BACKGROUND_VIAS = ("agent", "background")   # R1: turns that come from helper agents, not the user
 APP_TOOLS: set[str] = set()   # in-process app tools (filled in by later items)
 

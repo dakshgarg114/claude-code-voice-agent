@@ -334,6 +334,58 @@ def limits():
           run(tools["get_settings"]({}))["content"][0]["text"])
 
 
+# ---------------------------------------------------------------- 4.5 usage-window warm-up
+
+@group
+def warmup():
+    import usage
+    w = usage.UsageWindow(DATA / "uw-test.json")
+    t0 = 1_800_000_000.0
+    check("4.5 no window at first", not w.active(t0) and w.public(t0)["active"] is False)
+    w.on_activity(t0)
+    check("4.5 first activity starts a 5-hour window", w.active(t0 + 10) and w.state["reset"] == t0 + usage.WINDOW_S)
+    w.on_activity(t0 + 60)
+    check("4.5 later activity in the window doesn't move it", w.state["start"] == t0)
+    w.on_rate_limit({"resets_at": t0 + 4000, "rate_limit_type": "five_hour", "status": "allowed"})
+    check("4.5 Claude's resetsAt wins", w.state["reset"] == t0 + 4000 and w.state["source"] == "claude"
+          and w.state["start"] == t0 + 4000 - usage.WINDOW_S)
+    w.on_rate_limit({"resets_at": t0 + 99999, "rate_limit_type": "seven_day"})
+    check("4.5 weekly events are ignored for the 5-hour window", w.state["reset"] == t0 + 4000)
+    check("4.5 saved to disk", json.loads((DATA / "uw-test.json").read_text())["reset"] == t0 + 4000)
+
+    eng, events = loop_engine({"usage_warmup": True})
+    eng.usage_window = usage.UsageWindow(DATA / "uw-eng.json")
+    calls = []
+
+    async def fake_query():
+        calls.append(time.time())
+        return {"status": "allowed", "resets_at": time.time() + 3 * 3600, "rate_limit_type": "five_hour"}
+    eng._warmup_query = fake_query
+    on_loop(eng, eng._usage_tick)
+    check("4.5 at launch with no active window: one warm-up", len(calls) == 1 and eng.usage_window.active()
+          and eng.usage_window.state.get("warmed_at"))
+    check("4.5 the Usage panel gets the window", any(e.get("type") == "usage_window" and e["window"]["active"]
+                                                    for e in events))
+    on_loop(eng, eng._usage_tick)
+    check("4.5 no warm-up while a window is active", len(calls) == 1)
+    reset = eng.usage_window.state["reset"]
+    on_loop(eng, eng._usage_tick, reset + 5)
+    check("4.5 not on the dot of the reset", len(calls) == 1)
+    eng._warmup_tried = 0
+    on_loop(eng, eng._usage_tick, reset + 31)
+    check("4.5 just after a reset while the app is open: warm-up again", len(calls) == 2)
+    eng.usage_window.state["reset"] = time.time() - 100
+    on_loop(eng, eng._usage_tick)
+    check("4.5 at most one try per 10 minutes", len(calls) == 2)
+    eng.settings["usage_warmup"] = False
+    eng._warmup_tried = 0
+    on_loop(eng, eng._usage_tick)
+    check("4.5 setting off: never", len(calls) == 2)
+    from engine import DEFAULT_SETTINGS, WARMUP_MODEL
+    check("4.5 off by default; cheapest model", DEFAULT_SETTINGS["usage_warmup"] is False and "haiku" in WARMUP_MODEL)
+    check("4.5 snapshot carries the window", "usage_window" in eng.snapshot())
+
+
 # ---------------------------------------------------------------- main
 
 def main():

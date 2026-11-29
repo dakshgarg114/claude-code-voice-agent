@@ -465,6 +465,10 @@ input[type=range] { accent-color: var(--accent); width: 130px; }
       <label class="switch"><input type="checkbox" id="set-autoresume"><span class="track"></span></label>
     </div>
     <div class="field">
+      <div class="label"><b>Warm up usage window</b><small>The 5-hour window starts at your first message. With this on, the app sends a tiny hidden “hi” (cheapest model) at launch and just after each reset, so the clock is already running when you start.</small></div>
+      <label class="switch"><input type="checkbox" id="set-warmup"><span class="track"></span></label>
+    </div>
+    <div class="field">
       <div class="label"><b>Extra permissions</b><small>Claude can always read files and search. Allow these without a popup:</small>
         <div class="tools" id="set-tools" style="margin-top:8px">
           <button class="tool-toggle" data-tool="Edit">Edit files</button>
@@ -851,7 +855,27 @@ function renderUsage() {
     <div class="urow"><span>Output</span><b>${fmtTok(u.output_tokens)}</b></div>
     <div class="urow"><span>Cache read</span><b>${fmtTok(u.cache_read_tokens)}</b></div>
     <div class="urow"><span>Cache write</span><b>${fmtTok(u.cache_write_tokens)}</b></div>
-    <div class="usmall" style="margin-top:10px">Costs are what Claude Code reports per session (API-equivalent). Plan limits (5-hour / weekly) aren't exposed to SDK sessions; run /usage in Claude Code for those.</div>`;
+    <h4>5-hour usage window</h4>
+    <div id="usage-window">${windowHtml()}</div>
+    <div class="usmall" style="margin-top:10px">Costs are what Claude Code reports per session (API-equivalent). The window comes from Claude Code's rate-limit events, limit messages and the app's own activity; run /usage in Claude Code for exact plan limits.</div>`;
+}
+// 4.5: the current 5-hour window and the next reset
+let UWIN = {};
+function clock(ts) {
+  if (!ts) return "—";
+  const d = new Date(ts * 1000), now = new Date();
+  const t = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  return d.toDateString() === now.toDateString() ? t : d.toDateString() === tomorrow.toDateString() ? "tomorrow " + t : d.toLocaleDateString([], { weekday: "short" }) + " " + t;
+}
+function windowHtml() {
+  const w = UWIN || {};
+  const src = { claude: "from Claude Code", warmup: "started by the warm-up", activity: "from your first message" }[w.source] || "";
+  const warm = (S.settings || {}).usage_warmup;
+  const rows = w.active
+    ? `<div class="urow"><span>Started</span><b>${clock(w.start)}</b></div><div class="urow"><span>Next reset</span><b>${clock(w.reset)}</b></div>`
+    : `<div class="urow"><span>Window</span><b>none active</b></div>${w.last_reset ? `<div class="urow"><span>Last reset</span><b>${clock(w.last_reset)}</b></div>` : ""}`;
+  return rows + `<div class="usmall">${esc(src)}${src ? " · " : ""}Warm-up ${warm ? "on" : "off"}${w.warmed_at ? ` · last warm-up ${clock(w.warmed_at)}` : ""}</div>`;
 }
 function renderRemote() {
   const r = REMOTE || {};
@@ -928,6 +952,9 @@ window.__engine = (ev) => {
     }
     case "usage":
       if (S.chat && ev.chat_id === S.chat.id) { USAGE = ev.usage; S.chat.usage = ev.usage; renderUsage(); }
+      break;
+    case "usage_window":
+      UWIN = ev.window || {}; renderUsage();
       break;
     case "remote":
       REMOTE = ev.remote; renderRemote();
@@ -1093,6 +1120,7 @@ function fillSettings() {
   $("set-autoapprove").checked = !!s.auto_approve_helpers;   // 4.1
   $("set-autoapprove").disabled = !!window.__PHONE;
   $("set-autoresume").checked = !!s.auto_resume_after_limit;   // 4.4
+  $("set-warmup").checked = !!s.usage_warmup;                  // 4.5
   $("set-live").checked = s.live_transcript !== false;
   $("set-smart").checked = !!s.smart_turn;
   $("set-barge").checked = !!s.barge_in;
@@ -1120,6 +1148,7 @@ $("set-autolisten").onchange = (e) => save({ auto_listen: e.target.checked });
 $("set-full").onchange = (e) => save({ full_access: e.target.checked });
 $("set-autoapprove").onchange = (e) => save({ auto_approve_helpers: e.target.checked });
 $("set-autoresume").onchange = (e) => save({ auto_resume_after_limit: e.target.checked });
+$("set-warmup").onchange = (e) => { save({ usage_warmup: e.target.checked }).then(renderUsage); };
 $("set-live").onchange = (e) => save({ live_transcript: e.target.checked });
 $("set-smart").onchange = (e) => save({ smart_turn: e.target.checked });
 $("set-barge").onchange = (e) => save({ barge_in: e.target.checked });
@@ -1148,7 +1177,7 @@ async function boot() {
   Object.assign(S, snap);
   if (!S.state || S.state === "loading") S.state = snap.models_ready ? (snap.listening ? "listening" : "idle") : "loading";
   PROMPTS = snap.prompts || [];
-  USAGE = snap.usage || {}; REMOTE = snap.remote || {};
+  USAGE = snap.usage || {}; REMOTE = snap.remote || {}; UWIN = snap.usage_window || {};
   window.AGENTS = snap.agents || [];
   if (window.renderAgents && window.AGENTS.length) renderAgents($("agents-panel"), window.AGENTS);
   renderUsage(); renderRemote();
