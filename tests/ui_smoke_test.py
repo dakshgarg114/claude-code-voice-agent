@@ -494,6 +494,7 @@ def wizard_main():
             check("step6", step_is(6))
             vals = json.loads(js("JSON.stringify(Object.fromEntries([...document.querySelectorAll('#wizard input[data-key]')].map(i => [i.dataset.key, i.checked])))"))
             check("defaults", vals == {"mute": True, "auto_listen": True, "barge_in": True, "full_access": False,
+                                       "auto_approve_helpers": False,       # 4.1
                                        "record_voice": False, "smart_turn": False}, vals)   # mute row = "Speak replies"
             # keep the test silent and the mic closed: speak replies off, mic at launch off
             click("#wizard input[data-key=mute]")

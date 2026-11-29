@@ -33,7 +33,7 @@ def unit_checks() -> dict:
     hub_eng = SimpleNamespace(settings=fake.settings, chat=fake.chat)
     hub = AgentHub(hub_eng)
     a = Agent("a1", "t", "root", 1, "task", "why")
-    opts = hub._options(a)
+    append = hub._system_append(a)     # 4.3: the detached runner's system prompt (spec.json "append")
     return {
         "block has the source path": repo in block,
         "block has build/run commands": all(x in block for x in ("./setup.sh", "./build_app.sh",
@@ -45,7 +45,7 @@ def unit_checks() -> dict:
         "source_dir setting overrides": "/tmp/elsewhere" in app_info.about_block(over) and
                                         repo not in app_info.about_block(over).split("Data dir")[0],
         "helper block is short and has the source": repo in helper and len(helper) < 600,
-        "helper options include the helper block": repo in opts.system_prompt["append"],
+        "helper options include the helper block": repo in append,
     }
 
 
