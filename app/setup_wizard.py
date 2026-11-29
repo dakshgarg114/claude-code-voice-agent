@@ -4,6 +4,8 @@
 - models: which speech models are in the Hugging Face cache, and downloading the missing ones in a
   subprocess (the app itself runs with HF_HUB_OFFLINE=1), with progress from the cache's blob sizes
 - microphone permission status (a query only, it never asks) and opening its System Settings pane
+- Claude Code sign-in (round 3): `claude auth status` with the CLI that claude-agent-sdk bundles, and a
+  "Sign in" button that opens Terminal running that CLI's `auth login` (a browser sign-in)
 - voice test: the next utterance is shown in the wizard instead of being sent to Claude, then the
   app's own voice says a short reply
 - the settings migration rule for installs from before the wizard existed
@@ -21,6 +23,7 @@ import time
 import traceback
 from pathlib import Path
 
+import paths
 import workspace
 
 MODELS = [
@@ -261,6 +264,59 @@ def open_privacy_pane(opener=subprocess.Popen) -> str:
     return MIC_PANE
 
 
+# ---------------------------------------------------------------- Claude Code sign-in
+
+def claude_auth_status(cli: str | None = None, runner=subprocess.run) -> dict:
+    """Is the bundled Claude Code CLI signed in? Runs `claude auth status --json` (read-only, ~0.3 s).
+    {"logged_in": True/False/None, "method": ..., "plan": ..., "error": ...}; None = couldn't tell."""
+    cli = cli or paths.claude_cli()
+    if not cli:
+        return {"logged_in": None, "error": "The Claude Code CLI wasn't found."}
+    try:
+        r = runner([cli, "auth", "status", "--json"], capture_output=True, text=True, timeout=30,
+                   cwd=tempfile.gettempdir())
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"logged_in": None, "error": str(e)[:200]}
+    try:
+        d = json.loads(r.stdout or "{}")
+    except ValueError:
+        d = {}
+    if "loggedIn" in d:
+        return {"logged_in": bool(d["loggedIn"]), "method": d.get("authMethod"),
+                "plan": d.get("subscriptionType"), "error": None}
+    if r.returncode != 0 and "not logged in" in ((r.stdout or "") + (r.stderr or "")).lower():
+        return {"logged_in": False, "error": None}
+    return {"logged_in": None, "error": ((r.stderr or r.stdout or "").strip()[:200] or None)}
+
+
+def claude_login_script(cli: str) -> str:
+    import shlex
+    return f"""#!/bin/bash
+# Written by {paths.APP_NAME}: signs the bundled Claude Code in (opens your browser).
+clear
+echo "Signing in to Claude Code for {paths.APP_NAME}."
+echo "Your browser opens. Sign in with your Claude account, then come back here."
+echo
+{shlex.quote(cli)} auth login
+echo
+echo "Done. Close this window and click 'Check again' in {paths.APP_NAME}."
+"""
+
+
+def open_claude_login(cli: str | None = None, opener=subprocess.Popen, script_dir=None) -> dict:
+    """Open Terminal with the bundled CLI's `auth login` (it needs a terminal for its prompts)."""
+    cli = cli or paths.claude_cli()
+    if not cli:
+        return {"ok": False, "error": "The Claude Code CLI wasn't found."}
+    d = Path(script_dir or paths.DATA_DIR)
+    d.mkdir(parents=True, exist_ok=True)
+    script = d / "claude-sign-in.command"
+    script.write_text(claude_login_script(cli))
+    script.chmod(0o755)
+    opener(["open", "-a", "Terminal", str(script)])
+    return {"ok": True, "script": str(script)}
+
+
 # ---------------------------------------------------------------- voice test
 
 class VoiceTest:
@@ -337,8 +393,11 @@ class SetupWizard:
     """What the Api's wizard_* methods call. One per app window, made on first use."""
 
     def __init__(self, engine, downloader=None, is_cached=is_cached, mic_status=mic_permission_status,
-                 opener=subprocess.Popen, open_mic=None, close_mic=None, speak=None):
+                 opener=subprocess.Popen, open_mic=None, close_mic=None, speak=None,
+                 claude_status=claude_auth_status):
         self.engine = engine
+        self.claude_status = claude_status
+        self._claude = None          # cached claude_auth_status() result
         self.models = ModelManager(downloader=downloader, is_cached=is_cached, on_done=self._model_done)
         self.mic_status = mic_status
         self.opener = opener
@@ -352,6 +411,11 @@ class SetupWizard:
     def state(self, refresh: bool = False) -> dict:
         if refresh:
             self.models.refresh()
+        if refresh or self._claude is None:
+            try:
+                self._claude = self.claude_status()
+            except Exception as e:
+                self._claude = {"logged_in": None, "error": str(e)[:200]}
         s = self.engine.settings
         return {
             "setup_completed": bool(s.get("setup_completed")),
@@ -360,6 +424,8 @@ class SetupWizard:
             "models": self.models.status(),
             "models_ready": bool(getattr(self.engine, "models_ready", False)),
             "mic": self.mic_status(),
+            "claude": dict(self._claude),
+            "app_name": paths.APP_NAME,
             "voice": self.voice.status(),
             "recommended": dict(RECOMMENDED),
         }
@@ -400,6 +466,14 @@ class SetupWizard:
 
     def open_mic_settings(self) -> str:
         return open_privacy_pane(self.opener)
+
+    def claude_check(self) -> dict:
+        self._claude = None
+        return self.state()["claude"]
+
+    def claude_login(self) -> dict:
+        self._claude = None
+        return open_claude_login(opener=self.opener)
 
     def voice_test(self, on: bool) -> dict:
         return self.voice.start() if on else self.voice.cancel()

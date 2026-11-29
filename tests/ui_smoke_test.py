@@ -314,7 +314,8 @@ def wizard_main():
     api._wizard = SetupWizard(engine, downloader=download, is_cached=lambda r: r in cached,
                               mic_status=lambda: "not_determined", opener=opened.append,
                               open_mic=lambda: mic.append("open") or True, close_mic=lambda: mic.append("close"),
-                              speak=spoken.append)
+                              speak=spoken.append,
+                              claude_status=lambda: {"logged_in": False, "error": None})
     win = webview.create_window("ui-test-wizard", url=str(ROOT / "app" / "ui" / "index.html"), js_api=api,
                                 hidden=True, width=1200, height=800)
     api._window = win
@@ -381,6 +382,11 @@ def wizard_main():
             check("mic_status", wait_for("document.getElementById('wz-mic').dataset.status === 'not_determined'"))
             click("[data-act=mic-settings]")
             check("mic_pane", wait_for("true") and opened == [["open", MIC_PANE]], opened)
+            # round 3: Claude Code sign-in row (status stubbed; the Terminal opener is the stub)
+            check("claude_status", wait_for("document.getElementById('wz-claude').dataset.status === 'no'"))
+            click("#wz-claude-login")
+            check("claude_login_terminal", _wait(lambda: len(opened) == 2) and opened[1][:3] == ["open", "-a", "Terminal"]
+                  and opened[1][3].endswith("claude-sign-in.command"), opened)
             click("#wz-next")
             check("step5", step_is(5))
             click("#wz-voice-btn")

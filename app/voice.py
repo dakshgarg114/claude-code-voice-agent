@@ -8,11 +8,8 @@ state/stop files, so the mic still ignores it while it talks and the stop button
 import asyncio
 import contextlib
 import os
-import sys
-from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-TTS_SERVER = HERE.parent / "tts" / "server.py"
+from paths import TTS_SERVER, python_exe
 
 
 class AppVoice:
@@ -20,7 +17,7 @@ class AppVoice:
         self.state_file = state_file
         self.stop_file = stop_file
         self.mute = mute
-        self.python = python or sys.executable
+        self.python = python or python_exe()
         self._session = None
         self._stack = None
         self._lock = asyncio.Lock()

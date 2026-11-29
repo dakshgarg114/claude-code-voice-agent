@@ -96,13 +96,18 @@
       case 2: return `<h2>Download the speech models</h2>
         <p>Speech recognition and the voice run on this Mac. Models already on disk are marked done.</p>
         <div id="wz-models"></div>`;
-      case 3: return `<h2>Permissions</h2>
+      case 3: return `<h2>Permissions and sign-in</h2>
         <p>The app needs the microphone to hear you. macOS asks the first time the mic turns on; if it was
-        denied, allow "Voice Agent Dev" (or Python) in System Settings.</p>
+        denied, allow "${h((st && st.app_name) || "Voice Agent")}" (or Python) in System Settings.</p>
         <div class="wz-row"><div class="grow"><b>Microphone</b><small>Privacy &amp; Security &gt; Microphone</small></div>
           <span class="wz-tag" id="wz-mic"></span>
           <button class="btn" data-act="mic-settings">Open System Settings</button>
-          <button class="btn" data-act="mic-check">Check again</button></div>`;
+          <button class="btn" data-act="mic-check">Check again</button></div>
+        <div class="wz-row"><div class="grow"><b>Claude Code</b><small id="wz-claude-sub">Sign in once with your Claude account
+          (a Terminal window opens your browser).</small></div>
+          <span class="wz-tag" id="wz-claude"></span>
+          <button class="btn" data-act="claude-login" id="wz-claude-login">Sign in</button>
+          <button class="btn" data-act="claude-check">Check again</button></div>`;
       case 4: return `<h2>Try your voice</h2>
         <p>Press the button and say a sentence. It shows here (it isn't sent to Claude) and you hear a short reply.</p>
         <button class="btn" data-act="voice" id="wz-voice-btn">Speak a sentence</button>
@@ -172,6 +177,16 @@
     if (!t || !st) return;
     const [label, cls] = MIC[st.mic] || MIC.unknown;
     t.textContent = label; t.className = "wz-tag " + cls; t.dataset.status = st.mic;
+    const c = el.querySelector("#wz-claude"), cl = (st && st.claude) || {};
+    if (!c) return;
+    const [cLabel, cCls] = cl.logged_in === true ? ["Signed in" + (cl.plan ? ` (${cl.plan})` : ""), "ok"]
+      : cl.logged_in === false ? ["Not signed in", "bad"] : ["Unknown", ""];
+    c.textContent = cLabel; c.className = "wz-tag " + cCls;
+    c.dataset.status = cl.logged_in === true ? "yes" : cl.logged_in === false ? "no" : "unknown";
+    const lb = el.querySelector("#wz-claude-login");
+    if (lb) lb.textContent = cl.logged_in === true ? "Sign in again" : "Sign in";
+    const sub = el.querySelector("#wz-claude-sub");
+    if (sub && cl.error && cl.logged_in == null) sub.textContent = cl.error;
   }
 
   function renderVoice() {
@@ -258,6 +273,8 @@
     if (act === "dl") { await api.wizard_download(b.dataset.id); await refresh(false); renderModels(); return poll(true); }
     if (act === "mic-settings") return api.wizard_open_mic_settings();
     if (act === "mic-check") { await refresh(false); return renderMic(); }
+    if (act === "claude-login") { await api.wizard_claude_login(); return; }
+    if (act === "claude-check") { await api.wizard_claude_check(); await refresh(false); return renderMic(); }
     if (act === "voice") {
       const listening = st && st.voice && st.voice.state === "listening";
       await api.wizard_voice_test(!listening);

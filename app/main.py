@@ -1,7 +1,8 @@
 """Voice Agent for Mac: a chat window for talking to Claude Code by voice.
 
-  .venv/bin/python app/main.py          # run from the project folder
-  ./build_app.sh                        # make "Voice Agent.app"
+  .venv/bin/python app/main.py          # run from the project folder ("Voice Agent Dev" identity)
+  ./build_app.sh                        # make "Voice Agent Dev.app" (runs this folder's code)
+  ./build_release.sh                    # make the self-contained "Voice Agent.app" + .dmg (round 3)
 """
 
 import json
@@ -18,11 +19,22 @@ sys.path.insert(0, str(APP_DIR))
 os.environ.setdefault("HF_HUB_OFFLINE", "1")          # models are already downloaded
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
+import paths  # noqa: E402
+
+if paths.IN_BUNDLE:
+    # The bundled Python's OpenSSL doesn't know the Mac's certificate store: use certifi's bundle
+    # for anything that uses the ssl module directly (downloads use certifi already).
+    try:
+        import certifi
+        os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+    except ImportError:
+        pass
+
 import webview  # noqa: E402
 
 from engine import Engine  # noqa: E402
 
-APP_NAME = "Voice Agent Dev"
+APP_NAME = paths.APP_NAME
 
 
 class Api:
@@ -223,6 +235,12 @@ class Api:
     def wizard_open_mic_settings(self):
         return self._wiz().open_mic_settings()
 
+    def wizard_claude_check(self):
+        return self._wiz().claude_check()
+
+    def wizard_claude_login(self):
+        return self._wiz().claude_login()
+
     def wizard_voice_test(self, on=True):
         return self._wiz().voice_test(bool(on))
 
@@ -240,7 +258,7 @@ def _set_app_identity():
         info = NSBundle.mainBundle().infoDictionary()
         info["CFBundleName"] = APP_NAME
         info["CFBundleDisplayName"] = APP_NAME
-        icon = APP_DIR / "icon.png"
+        icon = paths.ICON_PNG
         if icon.exists():
             img = NSImage.alloc().initWithContentsOfFile_(str(icon))
             NSApplication.sharedApplication().setApplicationIconImage_(img)
@@ -249,6 +267,8 @@ def _set_app_identity():
 
 
 def main():
+    print(f"{paths.APP_NAME} {paths.APP_VERSION} starting: code {paths.ROOT}, python {sys.executable}, "
+          f"data {paths.DATA_DIR}", file=sys.stderr, flush=True)
     api = Api()
     events: queue.Queue = queue.Queue()
     ready = threading.Event()
@@ -276,7 +296,7 @@ def main():
     api._phone = PhoneServer(api, engine)
     api._phone.apply_settings()      # starts only if settings["phone_enabled"]
     window = webview.create_window(
-        APP_NAME, url=str(APP_DIR / "ui" / "index.html"), js_api=api,
+        APP_NAME, url=str(paths.UI_DIR / "index.html"), js_api=api,
         width=1120, height=780, min_size=(720, 520), background_color="#F7F6F2",
         text_select=True,
     )

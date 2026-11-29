@@ -31,7 +31,9 @@ import setup_wizard
 import workspace
 from voice import AppVoice
 
-DATA_DIR = Path(os.environ.get("VOICE_AGENT_DATA_DIR") or Path.home() / "Library" / "Application Support" / "Voice Agent Dev")
+import paths
+
+DATA_DIR = paths.DATA_DIR   # P1: "Voice Agent Dev" (dev) or "Voice Agent" (release); VOICE_AGENT_DATA_DIR overrides
 CHATS_DIR = DATA_DIR / "chats"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 REC_DIR = DATA_DIR / "recordings"          # item 16: <chat_id>/<time>-<id>.flac
@@ -945,7 +947,7 @@ class Engine:
                 raise RuntimeError("Remote Control isn't available for this account or setup.")
             req = {"subtype": "remote_control", "enabled": on}
             if on:
-                req["name"] = f"Voice Agent Dev: {self.chat.get('title') or 'chat'}"[:80]
+                req["name"] = f"{paths.APP_NAME}: {self.chat.get('title') or 'chat'}"[:80]
             # The Python SDK has no public method yet; this is the control request the TypeScript
             # SDK's enableRemoteControl() sends (see docs/remote-control.md).
             resp = await client._query._send_control_request(req, timeout=60) or {}

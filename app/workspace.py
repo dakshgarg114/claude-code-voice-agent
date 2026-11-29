@@ -16,7 +16,11 @@ from pathlib import Path
 
 DEFAULT_WORKSPACE = Path.home() / "Desktop" / "Orchestrator"
 LEGACY_WORKSPACE = Path.home() / "claude-orchestrator"   # round-1 default, still honoured if it exists
-TEMPLATE_DIR = Path(__file__).resolve().parent.parent / "workspace-template"
+try:
+    from paths import TEMPLATE_DIR   # repo/workspace-template, or Resources/workspace-template in the .app
+except ImportError:                 # run as a script from another folder
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from paths import TEMPLATE_DIR
 
 
 # what init_workspace copies from the template (files and folders, relative to it)

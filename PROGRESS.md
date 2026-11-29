@@ -146,3 +146,20 @@ All silent (muted TTS, no mic, throwaway data dirs, temp workspaces); the live o
 
 ## Round 2 spoken summary
 All eight round 2 items are built, tested and committed: helper results now arrive quietly unless you ask to be told, the agents panel is a coloured tree with a full-screen chat for each agent, there's an Agents and Skills manager, a setup wizard, a safer way to change the workspace folder, and a voice or typing mode switch. To try it, quit the app, run build app, and open the new build.
+
+# Round 3 (BUILD_PLAN_3.md)
+
+One line per item, so it can be read aloud. Status: todo / in progress / done / blocked.
+
+| Item | Status | What changed / how verified |
+|---|---|---|
+| P1. Production identity and paths | done | New `app/paths.py` decides the identity: code running inside a `.app/Contents/Resources` folder is the release **Voice Agent** (bundle id `local.voice-agent`, data `~/Library/Application Support/Voice Agent`, log `~/Library/Logs/Voice Agent.log`, version from `Resources/VERSION`); running from source stays **Voice Agent Dev** exactly as before (`VOICE_AGENT_DEV=1` forces dev, `VOICE_AGENT_RELEASE=1` forces release for tests, `VOICE_AGENT_DATA_DIR` still overrides). The kokoro-tts server, workspace template, UI and icon resolve next to the code; helper processes (kokoro-tts, model downloads) use the running Python, which is the bundled one in the release. The About block in a release says it's a release build, gives the bundle path and the GitHub repo as the source (no setup.sh/build_app.sh). The wizard's Permissions step gained a **Claude Code** row: sign-in status from the bundled CLI's `claude auth status`, a Sign in button (opens Terminal running the bundled CLI's `auth login`) and Check again. Verified: new `tests/release_paths_test.py` (13: dev unchanged, release identity, fake bundle in a temp folder, sign-in parsing and login script), UI smoke + wizard smoke (new Claude row checks), wizard, library, workspace-change, app-info and unit tests. |
+| P2. build_release.sh -> self-contained Voice Agent.app | todo | |
+| P3. Model download in the wizard from the release app | todo | |
+| P4. Voice Agent.dmg | todo | |
+| P5. Verify the release build on this Mac | todo | |
+| P6. Docs | todo | |
+
+## Round 3 decisions / notes
+- Release vs dev is decided by where the code runs (inside an .app's Contents/Resources = release), so `.venv/bin/python app/main.py` and `dist/Voice Agent Dev.app` keep the dev identity and data with no change.
+- Claude Code sign-in lives on the wizard's Permissions step (renamed "Permissions and sign-in") rather than a new step, so the step numbers stay the same. The login runs in Terminal because `claude auth login` may prompt there; status is read with `claude auth status --json` (no email is kept).

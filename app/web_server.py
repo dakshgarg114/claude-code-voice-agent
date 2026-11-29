@@ -37,8 +37,8 @@ from urllib.parse import parse_qs
 
 import numpy as np
 
-UI_DIR = Path(__file__).resolve().parent / "ui"
-ICON = Path(__file__).resolve().parent / "icon.png"
+from paths import ICON_PNG as ICON, UI_DIR
+
 COOKIE = "va_phone"
 STOP_LEN, END_LEN = 0, 0xFFFFFFFF
 MAX_FRAME = 8 * 1024 * 1024
