@@ -113,6 +113,81 @@ AV_CHECK = r"""
 """
 
 
+R4_JS = r"""
+(() => {
+  const out = {};
+  const t = (name, fn) => { try { out[name] = fn(); } catch (e) { out[name] = "ERR " + e; } };
+  // 4.3/4.4: confirm popup with custom buttons, app notes, paused + interrupted tree states
+  t("confirm_card", () => { window.__engine({type: "prompt", prompt: {id: "c9", kind: "confirm", title: "worker was interrupted",
+        detail: "worker was interrupted. Continue from where it left off?", yes: "Continue", no: "Discard"}});
+      const c = document.querySelector('.prompt-card[data-kind="confirm"]');
+      const ok = !!c && c.textContent.includes("Continue") && c.textContent.includes("Discard") && c.textContent.includes("was interrupted");
+      window.__engine({type: "prompt_done", id: "c9"}); return ok && !document.querySelector('.prompt-card[data-kind="confirm"]'); });
+  t("app_note", () => { window.__engine({type: "message", chat_id: S.chat.id, index: 50, message: {role: "app", kind: "limit", text: "coder paused: usage limit, resets 7:30pm."}});
+      const n = [...document.querySelectorAll(".app-note.limit")].pop(); return !!n && n.textContent.includes("resets 7:30pm"); });
+  t("paused_state", () => { const p = document.getElementById("agents-panel");
+      const li = p.querySelector('li[data-id="r1"]'); return li.querySelector(".ag-status").textContent + "|" + li.querySelector(".ag-card").classList.contains("paused"); });
+  t("interrupted_state", () => document.querySelector('#agents-panel li[data-id="r2"] .ag-status').textContent);
+  // 4.5: Usage panel window section
+  t("usage_window", () => { window.__engine({type: "usage_window", window: {active: true, start: Date.now() / 1000 - 3600, reset: Date.now() / 1000 + 4 * 3600, source: "warmup", warmed_at: Date.now() / 1000 - 3600}});
+      const u = document.getElementById("usage-window").textContent; return u.includes("Next reset") && u.includes("warm-up"); });
+  t("settings_toggles", () => ["set-autoapprove", "set-autoresume", "set-warmup"].every((id) => !!document.getElementById(id)));
+  // 4.6: full tree
+  t("full_btn", () => { const b = document.querySelector("#agents-panel [data-full]"); b.click(); return !!document.getElementById("full-tree"); });
+  t("full_nodes", () => { const f = document.getElementById("full-tree");
+      const internal = f.querySelector('li[data-id="r1#toolu_x1"]');
+      return [!!f.querySelector('li[data-id="r1"] > ul > li[data-id="r1#toolu_x1"]'), !!internal && internal.textContent.includes("internal"),
+              internal && internal.querySelector(".ag-status").textContent, !!f.querySelector('li[data-id="r3"]'),
+              f.querySelector(".ft-stats").textContent].join("|"); });
+  t("internal_open", () => { document.querySelector('#full-tree [data-open="r1#toolu_x1"]').click(); return !!document.getElementById("agent-view"); });
+  return JSON.stringify(out);
+})()
+"""
+R4_JS2 = r"""
+(() => {
+  const out = {};
+  const v = document.getElementById("agent-view");
+  out.internal_view = !!v && v.querySelector(".av-sub").textContent.includes("internal sub-agent of lead")
+    && v.querySelector(".av-msgs").textContent.includes("Counting the files") && v.querySelector(".av-msgs").textContent.includes("7 files")
+    && v.querySelector(".av-foot .av-col").style.display === "none";
+  window.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape"}));
+  out.esc_view_first = !document.getElementById("agent-view") && !!document.getElementById("full-tree");
+  window.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape"}));
+  out.esc_tree = !document.getElementById("full-tree");
+  return JSON.stringify(out);
+})()
+"""
+
+
+def round4_checks(win, engine):
+    import orchestrator
+    hub = engine.hub
+    lead = orchestrator.Agent("r1", "lead", "root", 1, "Lead task", "why")
+    lead.status, lead.activity, lead.paused = "paused", "paused: limit, resets 7:30pm", {"reset": time.time() + 600}
+    lead.log("tool", "Started sub-agent: count files", sub_start="toolu_x1", subagent_type="Explore", prompt="count the files")
+    lead.log("text", "Counting the files now.", sub="toolu_x1")
+    lead.log("sub_done", "There are 7 files.", sub="toolu_x1", status="completed")
+    stuck = orchestrator.Agent("r2", "stuck", "root", 1, "t", "w")
+    stuck.status = "interrupted"
+    kid = orchestrator.Agent("r3", "kid", "r1", 2, "t", "w")
+    kid.status = "running"
+    for a in (lead, stuck, kid):
+        hub.agents[a.id] = a
+    win.evaluate_js(f"window.__engine({json.dumps({'type': 'agents', 'tree': hub.tree()})})")
+    time.sleep(0.5)
+    win.evaluate_js('openPanel("agents")')
+    time.sleep(0.3)
+    r = json.loads(win.evaluate_js(R4_JS))
+    time.sleep(1.0)
+    r.update(json.loads(win.evaluate_js(R4_JS2)))
+    for a in ("r1", "r2", "r3"):
+        hub.agents.pop(a, None)
+    win.evaluate_js(f"window.__engine({json.dumps({'type': 'agents', 'tree': hub.tree()})})")
+    expect = {"paused_state": "paused: limit|true", "interrupted_state": "interrupted",
+              "full_nodes": "true|true|done|true|3 helpers · 1 internal sub-agent · 3 active"}
+    return {k: (v == expect[k]) if k in expect else v for k, v in r.items()}, r
+
+
 def main():
     api = appmain.Api()
     engine = appmain.Engine(lambda ev: None)
@@ -162,7 +237,10 @@ def main():
         print("MODE + WORKSPACE CHANGE:", json.dumps(wsc), flush=True)
         lib = library_checks(win)
         print("LIBRARY:", json.dumps(lib), flush=True)
+        r4, r4raw = round4_checks(win, engine)
+        print("ROUND 4:", json.dumps(r4raw), flush=True)
         result["fail"] = [k for k, v in lib.items() if v is not True]
+        result["fail"] += [f"round4.{k}" for k, v in r4.items() if v is not True]
         result["fail"] += [f"ws_change.{k}" for k, v in wsc.items() if v is not True]
         try:   # R1, R3 and R4 checks count too
             ui = json.loads(result["r"])

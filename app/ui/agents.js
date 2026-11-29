@@ -129,10 +129,11 @@
       container.replaceChildren(wrap);
       return;
     }
-    wrap.innerHTML = `<div class="ag-legend">
+    wrap.innerHTML = `<div style="display:flex;justify-content:flex-end;margin-bottom:6px"><button class="ag-fullbtn" data-full>⤢ Full tree</button></div><div class="ag-legend">
         <span><i class="ag-dot running"></i>working</span><span><i class="ag-dot done"></i>done / idle</span>
         <span><i class="ag-dot error"></i>failed</span><span><i class="ag-dot waiting_approval"></i>needs approval</span>
         <span><i class="ag-dot paused"></i>paused: limit</span></div>`;
+    wrap.querySelector("[data-full]").onclick = () => window.openFullTree && window.openFullTree();
     const kids = childrenMap(tree);
     const root = document.createElement("ul");
     root.className = "ag-tree";
@@ -207,7 +208,7 @@
     view.el.querySelector(".av-dot").className = `ag-dot av-dot ${d.status}`;
     view.el.querySelector(".av-name").textContent = d.name + (d.agent_type ? ` (${d.agent_type})` : "");
     view.el.querySelector(".av-sub").innerHTML =
-      `<span class="ag-status ${esc(d.status)}">${esc(label)}</span> · from ${esc(d.parent_name || "orchestrator")} · ${fmtElapsed(t)}`;
+      `<span class="ag-status ${esc(d.status)}">${esc(label)}</span> · ${view.internal ? `internal sub-agent of ${esc(d.parent_name || "")}` : `from ${esc(d.parent_name || "orchestrator")}`} · ${fmtElapsed(t)}`;
   }
 
   function bubble(cls, side, from, text) {
@@ -254,6 +255,10 @@
     if (atBottom || !view.rendered) body.scrollTop = body.scrollHeight;
     view.rendered = true;
     const st = typeof S !== "undefined" ? S : {};   // the page's state (index.html)
+    if (view.internal) {
+      view.el.querySelector(".av-hint").textContent = `An internal sub-agent that ${d.parent_name || "a helper"} started itself. Read-only: message ${d.parent_name || "its parent"} instead.`;
+      return;
+    }
     view.el.querySelector(".av-hint").textContent = st.listening
       ? `The mic is on: what you say now goes to ${d.name}, not the orchestrator.`
       : `Messages go straight to ${d.name}. The orchestrator can see them when asked, but they don't appear in the main chat.`;
@@ -300,7 +305,8 @@
       <div class="av-foot"><div class="av-col"><textarea class="av-input" rows="1" placeholder="Message this agent directly…"></textarea>
         <button class="av-send">Send</button></div><div class="av-hint"></div></div>`;
     document.body.appendChild(el);
-    view = { id, el, data: null, openTools: new Set(), rendered: false };
+    view = { id, el, data: null, openTools: new Set(), rendered: false, internal: String(id).includes("#") };
+    if (view.internal) el.querySelector(".av-foot .av-col").style.display = "none";
     el.querySelector(".av-close").onclick = window.closeAgentView;
     el.querySelector(".av-send").onclick = send;
     el.querySelector(".av-input").addEventListener("keydown", (e) => {
@@ -319,7 +325,7 @@
     view.timer = setInterval(() => view && view.data && header(view.data), 1000);
     const cached = (window.AGENTS || []).find((a) => a.id === id);
     if (cached) render({ ...cached, parent_name: cached.parent === "root" ? "orchestrator" : ((window.AGENTS || []).find((x) => x.id === cached.parent) || {}).name });
-    api() && api().set_direct_agent(id);
+    if (!view.internal) api() && api().set_direct_agent(id);
     refresh();
     setTimeout(() => el.querySelector(".av-input").focus(), 0);
   };
@@ -334,8 +340,116 @@
   window.renderAgents = function (container, tree) {
     orig(container, tree);
     if (view) {
-      if (!(tree || []).some((a) => a.id === view.id)) { window.closeAgentView(); return; }
+      const base = String(view.id).split("#")[0];
+      if (!(tree || []).some((a) => a.id === base)) { window.closeAgentView(); return; }
       refresh();
     }
+    if (window.fullTreeOpen && window.fullTreeOpen()) window.renderFullTree();
   };
+})();
+
+// 4.6: full-screen tree of every agent: app-spawned helpers and their children, plus the internal
+// sub-agents helpers start themselves (Task/Agent tool), marked "internal". Same status colours as the
+// sidebar (plus paused). Clicking a node opens its chat view; Esc closes.
+(function () {
+  const css = `
+.ft-overlay { position: fixed; inset: 0; z-index: 900; background: var(--bg, #F7F6F2); display: flex; flex-direction: column; }
+.ft-head { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-bottom: 1px solid var(--border); background: var(--surface); }
+.ft-head b { flex: 1; font-size: 15px; color: var(--text-2); }
+.ft-body { flex: 1; overflow: auto; padding: 22px 26px 40px; }
+.ft-body .ag-wrap { font-size: 14px; max-width: 980px; margin: 0 auto; }
+.ft-body .ag-card { padding: 9px 12px; }
+.ft-body .ag-act { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.ft-body .ag-tree ul { margin-left: 16px; padding-left: 20px; }
+.ft-body .ag-tree ul > li::before { left: -20px; width: 18px; }
+.ag-card.internal { border-style: dashed; background: transparent; }
+.ag-badge { font-size: 10px; letter-spacing: .04em; text-transform: uppercase; color: var(--text-3); border: 1px dashed var(--border-strong, var(--border)); border-radius: 5px; padding: 0 4px; }
+.ag-fullbtn { border: 1px solid var(--border); background: var(--surface); color: var(--text-2); border-radius: 8px; font-size: 12px; padding: 4px 9px; cursor: pointer; }
+.ft-stats { font-size: 12px; color: var(--text-3); }
+`;
+  const style = document.createElement("style");
+  style.textContent = css;
+  document.head.appendChild(style);
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  let el = null;
+  const LIVE = ["waiting_approval", "running", "idle", "paused", "interrupted"];
+
+  function node(n) {
+    const label = (window.AGENT_LABEL || {})[n.status] || n.status;
+    const li = document.createElement("li");
+    li.dataset.id = n.id;
+    li.innerHTML = `<div class="ag-card ${n.internal ? "internal" : ""} ${n.status === "paused" ? "paused" : ""}" data-open="${esc(n.id)}" title="Open ${esc(n.name)}">
+        <span class="ag-dot ${esc(n.status)}"></span>
+        <div class="ag-main"><div class="ag-line1"><span class="ag-name">${esc(n.name)}</span>
+          ${n.agent_type ? `<span class="ag-type">${esc(n.agent_type)}</span>` : ""}
+          ${n.internal ? `<span class="ag-badge">internal</span>` : ""}
+          <span class="ag-status ${esc(n.status)}">${esc(label)}</span></div>
+          <div class="ag-act">${esc(n.activity || "")}</div></div></div>`;
+    return li;
+  }
+
+  window.renderFullTree = function () {
+    if (!el) return;
+    const tree = window.AGENTS || [];
+    const ids = new Set(tree.map((a) => a.id));
+    const kids = {};
+    for (const a of tree) {
+      const p = ids.has(a.parent) ? a.parent : "__top";
+      (kids[p] = kids[p] || []).push(a);
+    }
+    for (const k in kids) kids[k].sort((x, y) => x.created - y.created);
+    const nInternal = tree.reduce((n, a) => n + (a.internal || []).length, 0);
+    const live = tree.filter((a) => LIVE.includes(a.status)).length;
+    el.querySelector(".ft-stats").textContent = `${tree.length} helper${tree.length === 1 ? "" : "s"} · ${nInternal} internal sub-agent${nInternal === 1 ? "" : "s"} · ${live} active`;
+    const build = (a) => {
+      const li = node(a);
+      const children = (kids[a.id] || []).map(build).concat((a.internal || []).map(node));
+      if (children.length) { const ul = document.createElement("ul"); children.forEach((c) => ul.appendChild(c)); li.appendChild(ul); }
+      return li;
+    };
+    const wrap = document.createElement("div");
+    wrap.className = "ag-wrap";
+    wrap.innerHTML = `<div class="ag-legend">
+        <span><i class="ag-dot running"></i>working</span><span><i class="ag-dot done"></i>done / idle</span>
+        <span><i class="ag-dot error"></i>failed</span><span><i class="ag-dot waiting_approval"></i>needs approval</span>
+        <span><i class="ag-dot paused"></i>paused: limit</span><span><i class="ag-dot interrupted"></i>interrupted</span>
+        <span><span class="ag-badge">internal</span> started by a helper itself</span></div>`;
+    const root = document.createElement("ul");
+    root.className = "ag-tree";
+    const rli = document.createElement("li");
+    rli.innerHTML = `<div class="ag-card root"><span class="ag-dot done"></span><div class="ag-main"><div class="ag-line1">
+        <span class="ag-name">orchestrator</span><span class="ag-status" style="color:var(--text-3)">${live} active</span></div></div></div>`;
+    const ul = document.createElement("ul");
+    (kids.__top || []).forEach((a) => ul.appendChild(build(a)));
+    if (!tree.length) ul.innerHTML = `<li><div class="ag-empty">No helper agents yet.</div></li>`;
+    rli.appendChild(ul);
+    root.appendChild(rli);
+    wrap.appendChild(root);
+    el.querySelector(".ft-body").replaceChildren(wrap);
+  };
+
+  window.fullTreeOpen = () => !!el;
+  window.closeFullTree = function () { if (el) { el.remove(); el = null; } };
+  window.openFullTree = function () {
+    if (el) return window.renderFullTree();
+    el = document.createElement("div");
+    el.className = "ft-overlay";
+    el.id = "full-tree";
+    el.innerHTML = `<div class="ft-head"><b>All agents</b><span class="ft-stats"></span>
+      <button class="av-close" title="Close (Esc)">✕</button></div><div class="ft-body"></div>`;
+    document.body.appendChild(el);
+    el.querySelector(".av-close").onclick = window.closeFullTree;
+    el.querySelector(".ft-body").onclick = (e) => {
+      const c = e.target.closest("[data-open]");
+      if (c && window.openAgentView) window.openAgentView(c.dataset.open);
+    };
+    window.renderFullTree();
+  };
+  // Esc: the agent view (z-index above) closes first; then the full tree
+  window.addEventListener("keydown", (e) => {
+    if (el && e.key === "Escape" && !(window.agentViewOpen && window.agentViewOpen())) {
+      e.stopImmediatePropagation(); e.preventDefault(); window.closeFullTree();
+    }
+  }, true);
 })();

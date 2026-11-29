@@ -207,12 +207,55 @@ class Agent:
         msgs = [m for m in self.messages if not m.get("sub")]
         return msgs[-n:] if n else msgs
 
+    def internal(self) -> list[dict]:
+        """4.6: the sub-agents this helper started itself with the Task/Agent tool (from its stream)."""
+        subs, order = {}, []
+        for m in self.messages:
+            sid = m.get("sub_start")
+            if sid and sid not in subs:
+                subs[sid] = {"id": f"{self.id}#{sid}", "sub": sid, "parent": self.id, "internal": True,
+                             "name": (m.get("text") or "").replace("Started sub-agent: ", "") or "sub-agent",
+                             "agent_type": m.get("subagent_type"), "prompt": m.get("prompt") or m.get("detail") or "",
+                             "status": "running", "activity": "Starting…", "created": m.get("t", 0), "ended": None}
+                order.append(sid)
+                continue
+            sid = m.get("sub")
+            if sid in subs:
+                n = subs[sid]
+                if m.get("kind") == "sub_done":
+                    st = m.get("status") or "completed"
+                    n["status"] = "done" if st == "completed" else "stopped" if st in ("killed", "stopped") else "error"
+                    n["activity"], n["ended"] = (m.get("text") or "").splitlines()[0][:160] if m.get("text") else st, m.get("t")
+                elif n["status"] == "running":
+                    n["activity"] = (m.get("text") or "").splitlines()[0][:160] if m.get("text") else n["activity"]
+        out = []
+        for sid in order:
+            n = subs[sid]
+            if n["status"] == "running" and self.status not in ACTIVE:
+                n["status"] = "done" if self.status == "done" else "stopped"   # parent finished without a report
+            out.append(n)
+        return out
+
+    def internal_detail(self, sid: str) -> dict | None:
+        node = next((n for n in self.internal() if n["sub"] == sid), None)
+        if not node:
+            return None
+        msgs = [{"kind": "task", "text": node["prompt"] or node["name"], "from": self.name}]
+        for m in self.messages:
+            if m.get("sub") == sid:
+                if m.get("kind") == "sub_done":
+                    msgs.append({**m, "kind": "result" if node["status"] == "done" else "error"})
+                else:
+                    msgs.append(m)
+        return {**node, "task": node["prompt"], "messages": msgs, "parent_name": self.name, "depth": self.depth + 1}
+
     def public(self) -> dict:
         return {"id": self.id, "name": self.name, "parent": self.parent, "depth": self.depth,
                 "agent_type": self.agent_type, "notify": self.notify, "status": self.status,
                 "activity": self.activity, "task": self.task, "why": self.why,
                 "result": self.result, "messages": self.main_messages(20), "created": self.created,
-                "ended": self.ended, "cost": round(self.cost, 4), "paused": self.paused}
+                "ended": self.ended, "cost": round(self.cost, 4), "paused": self.paused,
+                "internal": self.internal()}
 
     def detail(self, name_of) -> dict:
         """R4: everything the agent view shows (the full transcript)."""
@@ -264,6 +307,12 @@ class AgentHub:
         return {"ok": True, "id": m.group(1) if m else None, "message": text}
 
     def detail(self, agent_id: str) -> dict | None:
+        agent_id = str(agent_id)
+        if "#" in agent_id:                      # 4.6: an internal sub-agent, "<agent id>#<tool use id>"
+            aid, _, sid = agent_id.partition("#")
+            a = self.agents.get(aid)
+            d = a.internal_detail(sid) if a else None
+            return {**d, "id": agent_id} if d else None
         a = self.agents.get(agent_id)
         return a.detail(self._name_of) if a else None
 
