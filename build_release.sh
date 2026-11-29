@@ -216,7 +216,8 @@ plutil -lint "$APP_STAGE/Contents/Info.plist" >/dev/null
 # ---- 6. check imports with the bundled Python (clean env, outside the repo) ---------------------
 if [ "$DO_CHECK" = 1 ]; then
   step "Import check with the bundled Python"
-  (cd /tmp && env -i HOME="$HOME" PATH=/usr/bin:/bin HF_HUB_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1 \
+  CHECK_HOME="$(mktemp -d)"      # a throwaway HOME: the check leaves nothing in ~/Library
+  (cd /tmp && env -i HOME="$CHECK_HOME" PATH=/usr/bin:/bin HF_HUB_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1 \
      KOKORO_MUTE=1 "$PY" -I -B -c '
 import sys
 sys.path[:0] = [sys.argv[1] + "/app", sys.argv[1]]
@@ -237,6 +238,7 @@ assert paths.claude_cli(), "no bundled claude CLI"
 print("\n".join(bad) if bad else f"all {len(mods)} imports OK, identity {paths.APP_NAME} {paths.APP_VERSION}")
 sys.exit(1 if bad else 0)
 ' "$RES")
+  rm -rf "$CHECK_HOME"
   find "$APP_STAGE" -name __pycache__ -prune -exec rm -rf {} +
 fi
 
