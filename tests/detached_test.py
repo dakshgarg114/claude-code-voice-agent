@@ -47,6 +47,7 @@ class FakeEngine:
         self.events, self.background, self.prompts_seen = [], [], []
         self.prompts = {}
         self.rate_limits = []
+        self.notes = []
         self.loop = asyncio.new_event_loop()
         self.loop_thread = threading.Thread(target=self.loop.run_forever, daemon=True)
         self.loop_thread.start()
@@ -63,6 +64,9 @@ class FakeEngine:
 
     def on_rate_limit(self, info, who):
         self.rate_limits.append((who, info))
+
+    def limit_note(self, name, limit, speak=False):
+        self.notes.append((name, limit, speak))
 
     async def _open_prompt(self, data):
         self.prompts_seen.append(data)
@@ -294,6 +298,11 @@ def limit():
     check("4.3 a usage-limit stop pauses the helper (not a failure)", ok and a.paused
           and a.paused.get("reset"), a.paused)
     check("4.3 rate-limit events reach the engine", any(i.get("status") == "rejected" for _, i in eng.rate_limits))
+    check("4.4 a chat note is posted for the paused helper (not spoken: notify is off)",
+          eng.notes and eng.notes[0][0] == a.name and eng.notes[0][2] is False and "paused: limit" in a.activity)
+    eng.call(eng.hub.resume_paused(a))
+    ok = wait(lambda: a.status == "done", 10)
+    check("4.4 resume_paused carries on in the same session", ok and "usage limit has reset" in (a.result or ""), a.result)
     eng.stop()
 
 

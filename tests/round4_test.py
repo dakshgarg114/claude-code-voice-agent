@@ -231,6 +231,109 @@ def notify():
           "mcp__app__notify_when_done" in tpl and skills.count("mcp__app__notify_when_done") == 2)
 
 
+# ---------------------------------------------------------------- 4.4 usage limits
+
+def loop_engine(settings=None):
+    """A real Engine with its loop running in a thread, but no models, mic or Claude session."""
+    import threading
+    from engine import Engine
+    events = []
+    eng = Engine(events.append)
+    eng.settings.update({"mute": True, **(settings or {})})
+    eng.turns = None
+
+    def runner():
+        asyncio.set_event_loop(eng.loop)
+        eng.turns = asyncio.Queue()
+        eng.client_lock = asyncio.Lock()
+        eng.turn_idle = asyncio.Event()
+        eng.turn_idle.set()
+        eng.loop.run_forever()
+    threading.Thread(target=runner, daemon=True).start()
+    while eng.turns is None:
+        time.sleep(0.01)
+    eng.loop_thread = None
+    return eng, events
+
+
+def on_loop(eng, fn, *a):
+    async def go():
+        r = fn(*a)
+        if asyncio.iscoroutine(r):
+            r = await r
+        return r
+    return asyncio.run_coroutine_threadsafe(go(), eng.loop).result(10)
+
+
+@group
+def limits():
+    import usage
+    from datetime import datetime
+    now = datetime(2026, 11, 29, 16, 0).timestamp()          # local 4pm
+    r = usage.parse_reset("You've hit your 5-hour limit · resets 7:30pm", now)
+    check("4.4 parse_reset: 'resets 7:30pm' -> today 19:30", datetime.fromtimestamp(r).strftime("%H:%M %d") == "19:30 29")
+    r = usage.parse_reset("resets 9am", now)
+    check("4.4 parse_reset: an earlier time means tomorrow", datetime.fromtimestamp(r).strftime("%H:%M %d") == "09:00 30")
+    r = usage.parse_reset("You've hit your 5-hour limit · resets 7:30pm (Asia/Calcutta)", now)
+    from zoneinfo import ZoneInfo
+    check("4.4 parse_reset honours the time zone in brackets",
+          datetime.fromtimestamp(r, ZoneInfo("Asia/Kolkata")).strftime("%H:%M") == "19:30")
+    check("4.4 fmt_time", usage.fmt_time(datetime(2026, 11, 29, 19, 30).timestamp(), now) == "7:30pm"
+          and usage.fmt_time(datetime(2026, 11, 30, 9, 0).timestamp(), now) == "tomorrow 9am")
+    check("4.4 is_limit_text", usage.is_limit_text("You've hit your 5-hour limit · resets 1am")
+          and not usage.is_limit_text("all good"))
+
+    from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
+    eng, events = loop_engine()
+    sent = []
+    eng.send_text = lambda text, via="text", audio=None: sent.append((text, via))
+    eng.last_query = ("find the three biggest files", "user")
+    eng.busy, eng.turn_mode = True, "user"
+    lim = "You've hit your 5-hour limit · resets 7:30pm"
+    on_loop(eng, eng._handle, AssistantMessage(content=[TextBlock(text=lim)], model="<synthetic>", error="rate_limit"))
+    on_loop(eng, eng._handle, ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=True,
+                                            num_turns=1, session_id="s1", total_cost_usd=0, usage={}, result=lim))
+    msgs = eng.chat["messages"]
+    notes = [m for m in msgs if m.get("role") == "app"]
+    check("4.4 orchestrator limit: a visible chat note with the reset time", notes and notes[0]["kind"] == "limit"
+          and notes[0]["text"].startswith("Orchestrator paused: usage limit, resets ") and not notes[0].get("hidden"),
+          notes and notes[0]["text"])
+    check("4.4 the raw limit message isn't shown as a reply", not any(m.get("role") == "assistant" and "hit your"
+                                                                       in m.get("text", "") for m in msgs))
+    check("4.4 orchestrator is marked paused with the cut-off request", eng.orch_paused
+          and eng.orch_paused["query"] == "find the three biggest files")
+    reset = eng.orch_paused["reset"]
+    on_loop(eng, eng._usage_tick, reset + 10)
+    check("4.4 nothing happens before reset + a minute", not eng.prompts and eng.orch_paused)
+    on_loop(eng, eng._usage_tick, reset + 61)
+    time.sleep(0.2)
+    pr = [p["data"] for p in eng.prompts.values()]
+    check("4.4 auto-resume off: 'Usage limit has reset. Resume Orchestrator?' with a Resume button",
+          pr and pr[0]["kind"] == "confirm" and pr[0]["yes"] == "Resume" and "Resume Orchestrator?" in pr[0]["detail"]
+          and any("Resume Orchestrator?" in m["text"] for m in eng.chat["messages"] if m.get("role") == "app"))
+    on_loop(eng, eng._answer_prompt_by_voice, "yes resume it")
+    time.sleep(0.3)
+    check("4.4 answered by voice: the orchestrator carries on (spoken, trigger hidden)",
+          not eng.orch_paused and sent and sent[-1][1] == "agent" and "find the three biggest files" in sent[-1][0])
+    on_loop(eng, eng._usage_tick, reset + 999)
+    check("4.4 it asks only once", len(eng.prompts) == 0)
+
+    eng2, _ = loop_engine({"auto_resume_after_limit": True})
+    sent2 = []
+    eng2.send_text = lambda text, via="text", audio=None: sent2.append((text, via))
+    eng2.last_query = ("x", "background")
+    on_loop(eng2, eng2._orchestrator_paused, {"text": lim, "reset": time.time() - 100})
+    on_loop(eng2, eng2._usage_tick)
+    check("4.4 auto-resume on: resumes by itself, no popup, a note says so", not eng2.prompts and sent2
+          and sent2[0][1] == "background" and any("Resuming Orchestrator" in m["text"] for m in eng2.chat["messages"]))
+    eng.busy, eng.turn_mode = True, "background"
+    on_loop(eng, eng.note, "a note in a background turn")
+    check("4.4 notes stay visible during silent background turns", not eng.chat["messages"][-1].get("hidden"))
+    tools = app_tools_for(SettingsEngine())
+    check("4.4 change_setting knows auto_resume_after_limit", "auto_resume_after_limit" in
+          run(tools["get_settings"]({}))["content"][0]["text"])
+
+
 # ---------------------------------------------------------------- main
 
 def main():
