@@ -18,3 +18,5 @@ description: Turn a spoken request into a well-scoped task for a helper agent an
 5. Carry on with the conversation. The helper's result reaches you silently in the background: don't
    announce it. Report it only when the user asks, or right away (out loud, a sentence or two) if you
    set `notify_when_done`.
+6. If the user asks later to be told when it's done, call `mcp__app__notify_when_done` with the
+   helper's name; don't start a second helper.

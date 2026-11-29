@@ -194,6 +194,43 @@ def auto_approve():
     check("4.1 setting off: the popup is shown", len(eng.prompts) == 1 and eng.prompts[0]["tool"] == "spawn_agent")
 
 
+# ---------------------------------------------------------------- 4.2 notify when done, asked later
+
+@group
+def notify():
+    async def go():
+        hub, eng, started = _hub({"auto_approve_helpers": True})
+        await hub._spawn("root", "coder", "write code", "long job")
+        a = hub._find("coder", hub.agents.values())
+        await hub._spawn(a.id, "sub", "sub job", "split")
+        sub = hub._find("sub", hub.agents.values())
+        tools = {t.name: t.handler for t in hub.root_tools()}
+        r1 = await tools["notify_when_done"]({"agent": "coder"})
+        flag = a.notify
+        await hub._report(a, "[agent coder finished] all done")
+        a.notify = False
+        r2 = await tools["notify_when_done"]({"agent": "sub"})
+        a.status, a.result = "done", "the answer is 42"
+        r3 = await tools["notify_when_done"]({"agent": "coder"})
+        r4 = await tools["notify_when_done"]({"agent": "nobody"})
+        helper_tools = {t.name for t in hub._make_tools(a.id)}
+        return hub, eng, a, sub, flag, r1, r2, r3, r4, helper_tools
+    hub, eng, a, sub, flag, r1, r2, r3, r4, helper_tools = run(go())
+    check("4.2 notify_when_done flips the flag on a running helper", flag is True, r1["content"][0]["text"][:70])
+    check("4.2 its result is then a spoken (notify) turn", eng.background and eng.background[0][1] is True
+          and "tell them the result out loud" in eng.background[0][0])
+    check("4.2 for a sub-helper the top-level parent is flagged", a.notify is True and "helper of 'coder'"
+          in r2["content"][0]["text"])
+    check("4.2 already finished: the result comes back to tell now", "the answer is 42" in r3["content"][0]["text"])
+    check("4.2 unknown agent is an error", r4.get("is_error"))
+    check("4.2 only the orchestrator has the tool", "notify_when_done" not in helper_tools)
+    tpl = (ROOT / "workspace-template" / "CLAUDE.md").read_text()
+    skills = "".join((ROOT / "workspace-template" / ".claude" / "skills" / n / "SKILL.md").read_text()
+                     for n in ("delegate-task", "status-report"))
+    check("4.2 template CLAUDE.md and both skills mention notify_when_done",
+          "mcp__app__notify_when_done" in tpl and skills.count("mcp__app__notify_when_done") == 2)
+
+
 # ---------------------------------------------------------------- main
 
 def main():

@@ -336,7 +336,46 @@ class AgentHub:
             return _ok(f"Stopped {a.id} '{a.name}'.")
 
         tools = [spawn_agent, message_agent, list_agents, get_agent_result, stop_agent]
+
+        if caller == ROOT:
+            @tool("notify_when_done",
+                  "Use when the user asks to be told when an ALREADY RUNNING helper is done ('tell me when "
+                  "it's done', 'let me know when the coder finishes'). Flips that helper's notify flag, so "
+                  "its result comes to you as a turn you answer out loud with the speak tool instead of a "
+                  "silent update. `agent` is the helper's id or name; on=false turns it back off. If it "
+                  "has already finished, you get its result now: tell the user.",
+                  {"type": "object", "properties": {
+                      "agent": {"type": "string", "description": "The helper's id or name."},
+                      "on": {"type": "boolean", "description": "Default true."}},
+                   "required": ["agent"]})
+            async def notify_when_done(args):
+                return hub._set_notify(args.get("agent") or "", args.get("on", True) is not False
+                                       and _truthy(args.get("on", True)))
+
+            tools.append(notify_when_done)
         return tools
+
+    def _set_notify(self, key: str, on: bool = True) -> dict:
+        """4.2: the user asked (later) to be told when a running helper is done. Only results that reach
+        the orchestrator can be spoken, so for a sub-helper the flag goes on its top-level ancestor."""
+        a = self._find(key, self.agents.values())
+        if not a:
+            return _err(f"No agent {key!r}. Use list_agents to see the helpers.")
+        top = a
+        while top.parent in self.agents:
+            top = self.agents[top.parent]
+        top.notify = bool(on)
+        top.log("note", "You'll be told when it's done" if on else "No spoken report when done")
+        self._emit()
+        via = "" if top is a else f" (it's a helper of '{top.name}', so you'll hear when '{top.name}' is done)"
+        if not on:
+            return _ok(f"OK: '{top.name}' will report silently again.")
+        if top.status in ACTIVE:
+            return _ok(f"OK: when '{top.name}' finishes, its result comes to you as a turn you answer out "
+                       f"loud{via}. Tell the user you'll let them know.")
+        body = top.result or "(no result)"
+        return _ok(f"'{top.name}' has already {'finished' if top.status == 'done' else top.status}{via}. "
+                   f"Its result: {body[:RESULT_CHARS]}\nTell the user now, out loud, in a sentence or two.")
 
     async def _spawn(self, caller: str, name: str, task: str, why: str, agent_type: str | None = None,
                      notify: bool = False, approved: bool = False):
