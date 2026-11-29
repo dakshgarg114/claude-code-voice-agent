@@ -273,6 +273,35 @@ R5_CHATS_JS = r"""
   out.slash_complete = input.value === "/compact ";
   input.value = ""; input.dispatchEvent(new Event("input"));
   out.slash_closed = !document.getElementById("slash-menu").classList.contains("open");
+  // 5.7: readable tool activity
+  const base = S.chat.messages.length;
+  const send = (m) => window.__engine({type: "message", chat_id: cur, message: m, index: S.chat.messages.length});
+  send({role: "user", text: "check the repo"});
+  send({role: "assistant", kind: "tool", text: "Terminal: List files", icon: "term", group: "command", tool_id: "a", input: '{"command": "ls"}'});
+  send({role: "assistant", kind: "tool", text: "Terminal: Run tests", icon: "term", group: "command", tool_id: "b", input: '{"command": "pytest"}'});
+  send({role: "assistant", kind: "tool", text: "Terminal: Show status", icon: "term", group: "command", tool_id: "c", input: '{"command": "git status"}'});
+  const box = [...document.querySelectorAll(".tgroup")].pop();
+  out.tools_grouped = !!box && box.querySelectorAll(".tl").length === 3 && box.querySelector(".tg-sum").textContent === "Ran 3 commands"
+    && box.classList.contains("multi") && !box.classList.contains("open");
+  box.querySelector(".tg-head").click();
+  out.group_expands = box.classList.contains("open");
+  const idx = base + 2;
+  const upd = {...S.chat.messages[idx], output: "FAILED test_x", error: true, done: true};
+  window.__engine({type: "message_update", chat_id: cur, index: idx, message: upd});
+  const trow = box.querySelector(`.tl[data-mi="${idx}"]`);
+  out.error_state = trow.classList.contains("err") && !!trow.querySelector(".tl-state.err") && box.querySelector(".tg-sum").textContent.includes("1 failed");
+  trow.querySelector(".tl-row").click();
+  out.details = trow.classList.contains("open") && trow.querySelector(".tl-detail").textContent.includes("pytest")
+    && trow.querySelector(".tl-detail pre.out").textContent === "FAILED test_x" && box.classList.contains("open");
+  out.icon = !!trow.querySelector(".tl-row svg");
+  send({role: "assistant", kind: "refused", text: "Write file notes.md"});
+  const nots = [...document.querySelectorAll(".notice")];
+  out.refused_notice = nots.length > 0 && nots.pop().textContent.includes("Not allowed: Write file notes.md");
+  send({role: "app", kind: "interrupted", text: "Interrupted"});
+  out.interrupted_notice = !!document.querySelector(".app-note.interrupted");
+  send({role: "assistant", kind: "tool", text: "Read file a.py", icon: "file", group: "read", tool_id: "d", input: "{}"});
+  const solo = [...document.querySelectorAll(".tgroup")].pop();
+  out.single_tool_no_header = solo !== box && !solo.classList.contains("multi");
   document.querySelectorAll("#toasts .toast").forEach((t) => t.remove());
   return JSON.stringify(out);
 })()
@@ -280,8 +309,10 @@ R5_CHATS_JS = r"""
 
 
 def round5_checks(win, engine):
-    out = json.loads(win.evaluate_js(R5_CHATS_JS))
-    return out
+    try:                       # a JS error must fail the test, not hang it
+        return json.loads(win.evaluate_js(R5_CHATS_JS))
+    except Exception as e:
+        return {"js_error": str(e)[:300]}
 
 
 def main():

@@ -463,6 +463,49 @@ def nested():
         check(f"{'5.6' if k.startswith('model') else '5.5'} {k.replace('_', ' ')}", v)
 
 
+# ---------------------------------------------------------------- 5.7 readable tool activity
+
+@group
+def tools():
+    import labels
+    d = labels.describe
+    check("5.7 Terminal uses the command's description", d("Bash", {"command": "ls -la", "description": "List files"})["label"]
+          == "Terminal: List files" and d("Bash", {"command": "ls"})["icon"] == "term")
+    check("5.7 Read / Edit / Write / search / web labels", d("Read", {"file_path": "/a/b/x.py"})["label"] == "Read file x.py"
+          and d("Edit", {"file_path": "/a/y.md"})["label"] == "Edit file y.md" and d("Write", {"file_path": "z"})["group"] == "edit"
+          and d("Grep", {"pattern": "foo"})["label"] == "Search files for “foo”"
+          and d("WebSearch", {"query": "owls"})["label"] == "Web search: owls"
+          and d("WebFetch", {"url": "https://example.com/a"})["label"] == "Open web page example.com")
+    check("5.7 app tools in plain words", d("mcp__app__rename_chat", {"title": "Trip"})["label"] == "Rename chat: Trip"
+          and d("mcp__app__spawn_agent", {"name": "poet", "model": "haiku"})["label"] == "Start helper 'poet' (haiku)"
+          and d("mcp__app__schedule_reminder", {"text": "stretch"})["label"] == "Reminder: stretch")
+    check("5.7 other MCP tools as 'server › tool'", d("mcp__github__create_issue", {})["label"] == "Github › create issue"
+          and d("mcp__claude_ai_Claude_Docs__batch", {})["label"] == "Claude Docs › batch")
+    check("5.7 speak calls are hidden", d("mcp__kokoro-tts__speak", {"text": "hi"}).get("hidden") is True)
+    check("5.7 refusals are recognised", labels.is_refusal("Bash is not allowed in voice mode")
+          and not labels.is_refusal("file not found"))
+
+    from claude_agent_sdk import AssistantMessage, ToolResultBlock, ToolUseBlock, UserMessage
+    eng, events = loop_engine()
+    eng.chat["messages"].clear()
+    on_loop(eng, eng._begin_turn)
+    on_loop(eng, eng._handle, AssistantMessage(content=[ToolUseBlock(id="tu1", name="Bash", input={
+        "command": "ls /nope", "description": "List a folder"})], model="m"))
+    m = eng.chat["messages"][-1]
+    check("5.7 tool line has label, icon, group and input", m["text"] == "Terminal: List a folder" and m["icon"] == "term"
+          and m["group"] == "command" and '"ls /nope"' in m["input"] and m["tool_id"] == "tu1")
+    on_loop(eng, eng._handle, UserMessage(content=[ToolResultBlock(tool_use_id="tu1", content="ls: /nope: No such file",
+                                                                   is_error=True)]))
+    check("5.7 its output and error state are attached", m.get("output", "").startswith("ls: /nope") and m["error"] is True
+          and any(e.get("type") == "message_update" and e["message"] is m for e in events))
+    on_loop(eng, eng._handle, AssistantMessage(content=[ToolUseBlock(id="tu2", name="Write", input={"file_path": "/x"})], model="m"))
+    on_loop(eng, eng._handle, UserMessage(content=[ToolResultBlock(tool_use_id="tu2", content="The user doesn't want to proceed with this tool use.", is_error=True)]))
+    check("5.7 a refused call is marked refused", eng.chat["messages"][-1].get("refused") is True)
+    n = len(eng.chat["messages"])
+    on_loop(eng, eng._handle, AssistantMessage(content=[ToolUseBlock(id="tu3", name="mcp__kokoro-tts__speak", input={"text": "hey"})], model="m"))
+    check("5.7 a speak call is a spoken line, not a tool line", eng.chat["messages"][-1]["kind"] == "speech" and len(eng.chat["messages"]) == n + 1)
+
+
 def main():
     want = [a for a in sys.argv[1:] if not a.startswith("-")] or list(GROUPS)
     for name in want:

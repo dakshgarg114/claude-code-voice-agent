@@ -185,6 +185,32 @@ button.spk:hover { background: var(--accent-soft); }
 }
 .chip span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .chip.refused { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
+/* 5.7: readable tool activity */
+.tgroup { margin: 4px 0 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow: hidden; max-width: 100%; }
+.tgroup .tg-head { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 7px 11px; font-size: 13px; color: var(--text-2); }
+.tgroup .tg-head .caret { margin-left: auto; transition: transform .15s; color: var(--text-3); }
+.tgroup.open .tg-head .caret { transform: rotate(90deg); }
+.tgroup.multi:not(.open) .tg-list { display: none; }
+.tgroup.multi .tg-list { border-top: 1px solid var(--border); }
+.tgroup:not(.multi) .tg-head { display: none; }
+.tl { border-top: 1px solid var(--border); }
+.tl:first-child { border-top: none; }
+.tl-row { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 7px 11px; font-size: 13px; color: var(--text-2); min-width: 0; }
+.tl-row > span.tl-label { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tl-row svg { flex: none; color: var(--text-3); }
+.tl-state { flex: none; font-size: 12px; color: var(--text-3); }
+.tl-state.run::after { content: "…"; }
+.tl-state.ok::after { content: "✓"; color: #2fa84f; }
+.tl-state.err::after { content: "✗"; color: var(--danger); }
+.tl.err .tl-label { color: var(--danger); }
+.tl-detail { display: none; padding: 0 11px 10px 33px; font-size: 12px; }
+.tl.open .tl-detail { display: block; }
+.tl-detail b { display: block; font-size: 11px; color: var(--text-3); font-weight: 600; margin: 6px 0 3px; text-transform: uppercase; letter-spacing: .04em; }
+.tl-detail pre { margin: 0; white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto; background: var(--surface-2); border-radius: 8px; padding: 7px 9px; font-size: 11.5px; }
+.tl.err .tl-detail pre.out { color: var(--danger); }
+.notice { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; padding: 4px 10px; border-radius: 999px; margin: 4px 0 8px;
+  background: var(--warn-soft); color: var(--warn); }
+.app-note.interrupted { font-size: 12px; padding: 3px 10px; margin: 6px auto; opacity: .85; }
 .note-error { background: var(--danger-soft); color: var(--danger); padding: 8px 12px; border-radius: 10px; font-size: 13.5px; margin: 6px 0; }
 .app-note { display: flex; gap: 8px; align-items: baseline; justify-content: center; margin: 14px auto; max-width: 92%;
   font-size: 13px; color: var(--text-2); background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 7px 12px; width: fit-content; }
@@ -395,6 +421,7 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
 .phone #model-chip { min-width: 44px; min-height: 44px; padding: 0; justify-content: center; border-radius: 22px; flex: none; }
 .phone #model-chip-name { display: none; }
 .phone .pop-menu { left: 0; right: 0; max-width: none; }
+.phone .tl-row, .phone .tgroup .tg-head { min-height: 44px; }
 .phone .send { width: 44px; height: 44px; order: 2; flex: none; }
 .phone .mic { width: 60px; height: 60px; order: 3; flex: none; background: var(--accent); color: var(--accent-text); border: 0; }
 .phone .mic svg { width: 26px; height: 26px; }
@@ -822,25 +849,27 @@ function renderMessage(m, idx) {
     el = document.createElement("div");
     el.className = "written";
     el.innerHTML = md(m.text);
-  } else if (m.kind === "tool" || m.kind === "refused") {
-    let chips = g.lastElementChild && g.lastElementChild.classList.contains("chips") ? g.lastElementChild : null;
-    if (typing && chips === typing) chips = null;
-    if (!chips) {
-      chips = document.createElement("div");
-      chips.className = "chips";
-      g.insertBefore(chips, typing);
+  } else if (m.kind === "refused") {   // 5.7: a small, clear notice
+    el = document.createElement("div");
+    el.innerHTML = `<span class="notice">${ICON.lock}<span>Not allowed: ${esc(m.text)}</span></span>`;
+  } else if (m.kind === "tool") {
+    if (m.refused) return;          // the "Not allowed" notice says it
+    let box = g.lastElementChild && g.lastElementChild !== typing && g.lastElementChild.classList.contains("tgroup")
+      ? g.lastElementChild : (typing && typing.previousElementSibling && typing.previousElementSibling.classList.contains("tgroup") ? typing.previousElementSibling : null);
+    if (!box) {
+      box = document.createElement("div");
+      box.className = "tgroup";
+      box.innerHTML = `<button class="tg-head"><span class="tg-sum"></span><span class="caret">›</span></button><div class="tg-list"></div>`;
+      box.querySelector(".tg-head").onclick = () => box.classList.toggle("open");
+      g.insertBefore(box, typing);
     }
-    const c = document.createElement("span");
-    if (m.kind === "refused") {
-      c.className = "chip refused";
-      c.innerHTML = `${ICON.lock}<span>Not allowed: ${esc(m.text)}</span>`;
-    } else {
-      const icon = /^(Read|Edited|Wrote)/.test(m.text) ? ICON.file : /^Ran/.test(m.text) ? ICON.term : ICON.tool;
-      c.className = "chip";
-      c.innerHTML = `${icon}<span>${esc(m.text)}</span>`;
-    }
-    c.title = m.text;
-    chips.appendChild(c);
+    const row = document.createElement("div");
+    row.className = "tl";
+    row.dataset.mi = m._i;
+    row.innerHTML = toolRowHTML(m);
+    row.querySelector(".tl-row").onclick = () => row.classList.toggle("open");
+    box.querySelector(".tg-list").appendChild(row);
+    updateToolGroup(box);
     return;
   } else if (m.kind === "error") {
     el = document.createElement("div");
@@ -848,6 +877,63 @@ function renderMessage(m, idx) {
     el.textContent = m.text;
   } else return;
   g.insertBefore(el, typing);
+}
+
+// 5.7: tool lines
+const TOOL_ICON = {
+  term: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-5-6-5M12 19h8"/></svg>',
+  file: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>',
+  edit: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
+  search: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>',
+  globe: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg>',
+  list: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>',
+  agent: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4.5-6 8-6s7 2 8 6"/></svg>',
+  chat: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/></svg>',
+  plug: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></svg>',
+  app: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>',
+  clock: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+};
+const TOOL_GROUPS = { command: ["Ran", "command", "commands"], read: ["Read", "file", "files"], edit: ["Edited", "file", "files"],
+  search: ["Searched", "time", "times"], web: ["Looked up", "web page", "web pages"], agent: ["Started", "sub-agent", "sub-agents"],
+  app: ["Used", "app tool", "app tools"], mcp: ["Used", "tool", "tools"], tool: ["Used", "tool", "tools"] };
+function toolIcon(m) {
+  if (m.icon && TOOL_ICON[m.icon]) return TOOL_ICON[m.icon];
+  return /^(Read|Edited|Wrote)/.test(m.text) ? ICON.file : /^Ran/.test(m.text) ? ICON.term : ICON.tool;   // older chats
+}
+function toolRowHTML(m) {
+  const state = m.error ? "err" : (m.done || m.output != null) ? "ok" : (S.busy ? "run" : "");
+  const det = (m.input ? `<b>Input</b><pre>${esc(m.input)}</pre>` : "") +
+    (m.output != null && m.output !== "" ? `<b>${m.error ? "Error" : "Output"}</b><pre class="out">${esc(m.output)}</pre>` : (m.error ? "<b>Error</b>" : ""));
+  return `<button class="tl-row" title="${esc(m.text)}">${toolIcon(m)}<span class="tl-label">${esc(m.text)}</span><span class="tl-state ${state}"></span></button>` +
+    `<div class="tl-detail">${det || "<b>No details</b>"}</div>`;
+}
+function updateToolGroup(box) {
+  const rows = [...box.querySelectorAll(".tl")];
+  const items = rows.map((r) => S.chat && S.chat.messages[Number(r.dataset.mi)]).filter(Boolean);
+  box.classList.toggle("multi", rows.length > 1);
+  rows.forEach((r, i) => r.classList.toggle("err", !!(items[i] && items[i].error)));
+  if (rows.length < 2) return;
+  const groups = new Set(items.map((m) => m.group || "tool"));
+  const errs = items.filter((m) => m.error).length;
+  let sum;
+  if (groups.size === 1) {
+    const g = TOOL_GROUPS[[...groups][0]] || TOOL_GROUPS.tool;
+    sum = `${g[0]} ${rows.length} ${g[2]}`;
+  } else sum = `Used ${rows.length} tools`;
+  if (errs) sum += ` · ${errs} failed`;
+  box.querySelector(".tg-sum").textContent = sum;
+}
+function updateToolLine(idx, m) {   // a result arrived: update the row in place (keeps it open/closed)
+  const row = msgs.querySelector(`.tl[data-mi="${idx}"]`);
+  if (!row) return false;
+  const open = row.classList.contains("open");
+  m._i = idx;
+  if (m.refused) { const box = row.closest(".tgroup"); row.remove(); if (box && !box.querySelector(".tl")) box.remove(); else if (box) updateToolGroup(box); return true; }
+  row.innerHTML = toolRowHTML(m);
+  row.querySelector(".tl-row").onclick = () => row.classList.toggle("open");
+  row.classList.toggle("open", open);
+  updateToolGroup(row.closest(".tgroup"));
+  return true;
 }
 
 function showTyping() {
@@ -1302,12 +1388,14 @@ window.__engine = (ev) => {
     case "message_update":
       if (!S.chat || ev.chat_id !== S.chat.id) break;
       S.chat.messages[ev.index] = ev.message;
+      if (ev.message.kind === "tool" && updateToolLine(ev.index, ev.message)) break;   // 5.7
       renderChat();
       break;
     case "turn_done":
       if (ev.chats) { S.chats = ev.chats; ev.chats.forEach((c) => { if ("busy" in c) CHAT_INFO[c.id] = { ...(CHAT_INFO[c.id] || {}), ...c }; }); renderChats(); }
       if (ev.chat_id && S.chat && ev.chat_id !== S.chat.id) break;   // 5.4: a background chat
       S.busy = false; removeTyping();
+      msgs.querySelectorAll(".tl-state.run").forEach((e) => e.classList.remove("run"));   // 5.7
       renderState();
       break;
     case "chat":

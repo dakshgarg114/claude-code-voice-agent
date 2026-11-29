@@ -23,6 +23,7 @@ import voice_agent as va
 import aec
 import fuzzy
 import intents
+import labels
 import recordings
 import turn_end
 import vocab
@@ -1123,7 +1124,8 @@ class Engine:
                                       "agent": getattr(ctx, "agent_id", None)})
         if ok is True:
             return PermissionResultAllow()
-        self._add_message({"role": "assistant", "kind": "refused", "text": name})
+        self._add_message({"role": "assistant", "kind": "refused", "text": labels.describe(name, tool_input)["label"],
+                           "tool": name})
         why = "The user said no." if ok is False else (
             f"The user did not approve. They said: {ok!r}" if isinstance(ok, str) else
             "Nobody answered the permission popup in time.")
@@ -1438,6 +1440,8 @@ class Engine:
                 limit = self._limit_info(msg.result or "")
             if limit:
                 self._orchestrator_paused(limit)
+            elif interrupted and self.busy and self.turn_mode != "background":   # 5.7: a small notice
+                self._add_message({"role": "app", "kind": "interrupted", "text": "Interrupted"})
             elif msg.is_error and msg.subtype != "success" and not interrupted:
                 self._cur().failed = True
                 self._add_message({"role": "assistant", "kind": "error",
@@ -1460,8 +1464,12 @@ class Engine:
                        "label": self.model_label(self.chat_model()), "resolved": msg.model})
         if not self.busy and isinstance(msg, AssistantMessage):
             self._begin_turn()          # Claude started on its own, e.g. a background task finished
+        from claude_agent_sdk import UserMessage
+        if isinstance(msg, UserMessage) and not getattr(msg, "parent_tool_use_id", None):
+            self._tool_results(msg)     # 5.7: output / errors of the tool lines shown in the chat
+            return
         if not isinstance(msg, AssistantMessage) or getattr(msg, "parent_tool_use_id", None):
-            return                      # system/user frames, and subagents' inner messages
+            return                      # system frames, and subagents' inner messages
         for block in msg.content:
             if isinstance(block, ToolUseBlock):
                 if block.name == "mcp__kokoro-tts__speak":
@@ -1470,10 +1478,32 @@ class Engine:
                     self._add_message({"role": "assistant", "kind": "speech",
                                        "text": block.input.get("text", "")})
                 elif not block.name.startswith("mcp__kokoro-tts__"):
-                    self._add_message({"role": "assistant", "kind": "tool",
-                                       "text": _tool_label(block.name, block.input)})
+                    info = labels.describe(block.name, block.input)   # 5.7: friendly label, icon, group
+                    self._add_message({"role": "assistant", "kind": "tool", "text": info["label"],
+                                       "tool": block.name, "tool_id": block.id, "icon": info["icon"],
+                                       "group": info["group"], "input": labels.compact_json(block.input)})
             elif isinstance(block, TextBlock) and block.text.strip():
                 self._add_message({"role": "assistant", "kind": "text", "text": block.text.strip()})
+
+    def _tool_results(self, msg):
+        """5.7: attach each tool result (output, error, refusal) to its tool line."""
+        from claude_agent_sdk import ToolResultBlock
+        content = msg.content if isinstance(msg.content, list) else []
+        msgs = self.chat["messages"]
+        for block in content:
+            if not isinstance(block, ToolResultBlock):
+                continue
+            for i in range(len(msgs) - 1, max(-1, len(msgs) - 200), -1):
+                m = msgs[i]
+                if m.get("kind") == "tool" and m.get("tool_id") == block.tool_use_id:
+                    out = labels.result_text(block.content)
+                    m["output"] = out
+                    m["error"] = bool(block.is_error)
+                    if block.is_error and labels.is_refusal(out):
+                        m["refused"] = True
+                    m["done"] = True
+                    self.emit({"type": "message_update", "chat_id": self.chat["id"], "index": i, "message": m})
+                    break
 
     # ------------------------------------------------------------ 4.4: usage limits
 
