@@ -55,6 +55,15 @@ except ImportError:  # pragma: no cover
     from tts.remote_sink import RemoteSink
 
 MODEL_ID = "mlx-community/Kokoro-82M-bf16"
+MLX_CACHE_LIMIT_MB = 128
+
+
+def _clear_mlx_cache():
+    try:
+        import mlx.core as mx
+        mx.clear_cache()
+    except Exception:
+        pass
 SR = 24000  # Kokoro's native rate; the stream is opened at this rate (CoreAudio resamples if needed)
 DEFAULT_VOICE = os.environ.get("KOKORO_VOICE", "af_heart")
 DEFAULT_SPEED = float(os.environ.get("KOKORO_SPEED", "1.0"))
@@ -417,6 +426,11 @@ class Speaker:
     def _load(self):
         from mlx_audio.tts.utils import load_model
 
+        try:   # 5.1: MLX's buffer cache is unbounded by default; cap it and empty it after each job
+            import mlx.core as mx
+            mx.set_cache_limit(MLX_CACHE_LIMIT_MB * 2**20)
+        except Exception:
+            pass
         t = time.perf_counter()
         self.model = load_model(MODEL_ID)
         # warm up the pipeline and default voice so the first real request is fast
@@ -469,6 +483,7 @@ class Speaker:
                 log.exception("synthesis failed")
             finally:
                 self.generating = False
+                _clear_mlx_cache()
                 if self.cancel.is_set() or remote:
                     job.done.set()
                 else:

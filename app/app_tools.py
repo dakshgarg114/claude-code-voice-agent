@@ -67,6 +67,7 @@ def build_app_server(engine):
         "smart_end_of_turn": ("smart_turn", _bool),
         "barge_in": ("barge_in", _bool),
         "aec_mode": ("aec_mode", aec.parse_mode),    # 4.9: auto / vpio / gate
+        "noise_reduction": ("noise_reduction", _bool),   # 5.3
         "record_my_voice": ("record_voice", _bool),
         "keep_recordings_days": ("keep_recordings_days", _keep_days),
         "full_access": ("full_access", _bool),
@@ -77,6 +78,7 @@ def build_app_server(engine):
         "usage_warmup": ("usage_warmup", _bool),
         "max_agent_depth": ("max_agent_depth", lambda v: min(max(int(float(v)), 1), 5)),
         "max_agents": ("max_agents", lambda v: min(max(int(float(v)), 0), 20)),
+        "unload_voice_models_after_minutes": ("unload_models_min", lambda v: min(max(int(float(v)), 0), 240)),
     }
     ALIASES = {"phone_access": "phone_enabled", "phone": "phone_enabled", "allow_lan": "phone_lan",
                "lan": "phone_lan", "tailscale": "phone_lan", "mute": "speak_replies",
@@ -85,7 +87,13 @@ def build_app_server(engine):
                "live_transcript": "live_transcription", "auto_listen": "mic_on_at_launch",
                "record_voice": "record_my_voice", "auto_resume": "auto_resume_after_limit",
                "echo_cancellation": "aec_mode", "aec": "aec_mode",
-               "warm_up": "usage_warmup", "warmup": "usage_warmup", "warm_up_usage_window": "usage_warmup"}
+               "warm_up": "usage_warmup", "warmup": "usage_warmup", "warm_up_usage_window": "usage_warmup",
+               "unload_models_min": "unload_voice_models_after_minutes",
+               "unload_voice_models_after": "unload_voice_models_after_minutes",
+               "unload_models": "unload_voice_models_after_minutes",
+               "model_unload_minutes": "unload_voice_models_after_minutes",
+               "noise_suppression": "noise_reduction", "denoise": "noise_reduction",
+               "background_noise_reduction": "noise_reduction", "noise_cancellation": "noise_reduction"}
     CONFIRM_ON = {
         "full_access": ("Turn on full access", "Let Claude (and the helpers it starts) use every tool "
                         "without asking?"),

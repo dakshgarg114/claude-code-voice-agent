@@ -300,3 +300,26 @@ All silent (muted TTS, no mic, throwaway data dirs, hidden windows); the live on
 
 ## Round 4 spoken summary
 All ten round 4 items are built, tested and committed: helpers now keep running when the app closes and ask before continuing if they were interrupted, there's auto-approve, usage-limit pauses with resume, a usage warm-up, a full agent tree, reminders and scheduled tasks, a proper phone layout, and the app is now called CVA. Echo cancellation for barge-in on speakers is built but needs your ears to test it. To try everything, quit the app, run build app, and open CVA Dev; it copies your old settings and will ask for the microphone again.
+
+# Round 5 (BUILD_PLAN_5.md)
+
+Status line: in progress (started 2026-11-29 22:31). One line per item, so it can be read aloud. Status: todo / in progress / done / blocked.
+
+| Item | Status | What changed / how verified |
+|---|---|---|
+| 5.1 Memory leak | in progress | |
+| 5.2 Unload models when idle | todo | |
+| 5.3 Noise reduction | todo | |
+| 5.4 Chats keep running in the background | todo | |
+| 5.5 Agent hub: parent finished too early | todo | |
+| 5.6 Model picker and slash commands | todo | |
+| 5.7 Readable tool activity | todo | |
+| 5.8 Settings in tabs | todo | |
+| 5.9 Tools tab (and the missing Grep) | todo | |
+| 5.10 Better custom vocabulary | todo | |
+| 5.11 Permissions name CVA | todo | |
+| 5.12 Release script | todo | |
+| 5.13 Open-source export | todo | |
+| 5.14 Orchestrator kit repo | todo | |
+
+## Round 5 decisions / notes

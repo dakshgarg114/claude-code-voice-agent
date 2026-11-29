@@ -549,6 +549,18 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
       </select>
     </div>
     <div class="field">
+      <div class="label"><b>Noise reduction</b><small>Remove background noise (fans, typing, street) from the mic before speech detection and transcription</small></div>
+      <label class="switch"><input type="checkbox" id="set-noise"><span class="track"></span></label>
+    </div>
+    <div class="field">
+      <div class="label"><b>Unload voice models after</b><small>Free the speech recognition and voice models' memory (about 2 GB) when they haven't been used for a while. They load again in a second or two when you next talk or Claude next speaks; nothing you say is lost.</small></div>
+      <select id="set-unload" class="btn">
+        <option value="0">Never</option><option value="1">1 minute</option><option value="2">2 minutes</option>
+        <option value="5">5 minutes</option><option value="10">10 minutes</option><option value="15">15 minutes</option>
+        <option value="30">30 minutes</option><option value="60">1 hour</option>
+      </select>
+    </div>
+    <div class="field">
       <div class="label"><b>Keep my recordings</b><small>Each thing you say is saved as audio next to its transcript (play button on your message)</small></div>
       <select id="set-keep" class="btn">
         <option value="-1">Don't record</option><option value="0">Forever</option><option value="1">1 day</option>
@@ -1297,6 +1309,10 @@ function fillSettings() {
   $("set-smart").checked = !!s.smart_turn;
   $("set-barge").checked = !!s.barge_in;
   $("set-aec").value = s.aec_mode || "auto";   // 4.9
+  $("set-noise").checked = s.noise_reduction !== false;   // 5.3
+  const um = String(s.unload_models_min ?? 5);            // 5.2
+  if (![...$("set-unload").options].some((o) => o.value === um)) $("set-unload").add(new Option(`${um} minutes`, um));
+  $("set-unload").value = um;
   $("set-keep").value = s.record_voice === false ? "-1" : String(s.keep_recordings_days || 0);
   document.querySelectorAll(".tool-toggle").forEach((b) => b.disabled = !!s.full_access);
   $("set-silence").value = s.silence;
@@ -1326,6 +1342,8 @@ $("set-live").onchange = (e) => save({ live_transcript: e.target.checked });
 $("set-smart").onchange = (e) => save({ smart_turn: e.target.checked });
 $("set-barge").onchange = (e) => save({ barge_in: e.target.checked });
 $("set-aec").onchange = (e) => save({ aec_mode: e.target.value });   // 4.9
+$("set-noise").onchange = (e) => save({ noise_reduction: e.target.checked });   // 5.3
+$("set-unload").onchange = (e) => save({ unload_models_min: Number(e.target.value) });   // 5.2
 $("set-keep").onchange = (e) => {
   const v = Number(e.target.value);
   save(v < 0 ? { record_voice: false } : { record_voice: true, keep_recordings_days: v });

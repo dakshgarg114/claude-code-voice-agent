@@ -94,42 +94,103 @@ def status(msg: str):
 # ---------------------------------------------------------------- speech to text
 
 
+# 5.1: MLX keeps freed GPU buffers in a cache for reuse, with no size limit by default. Live
+# transcription runs Parakeet every 0.4 s on inputs of a new length each time, so almost no buffer is
+# ever reused and the cache grew by ~2 GB a minute while talking (12 GB "IOAccelerator" footprint after
+# a few hours). Cap the cache, and empty it after each final transcript and when the models go idle.
+MLX_CACHE_LIMIT_MB = 256
+
+
+def limit_mlx_cache(mb: int = MLX_CACHE_LIMIT_MB):
+    import mlx.core as mx
+
+    mx.set_cache_limit(int(mb) * 2**20)
+
+
+def clear_mlx_cache():
+    try:
+        import mlx.core as mx
+
+        mx.clear_cache()
+    except Exception:
+        pass
+
+
 class Transcriber:
     def __init__(self):
+        limit_mlx_cache()
+        self.lock = threading.Lock()
+        self.model = None
+        self.last_used = time.monotonic()
+        self.load()
+
+    @property
+    def loaded(self) -> bool:
+        return self.model is not None
+
+    def load(self):
+        """(Re)load Parakeet and warm it up. 5.2: called again after an idle unload."""
         from parakeet_mlx import from_pretrained
 
-        self.model = from_pretrained(STT_MODEL)
-        self.lock = threading.Lock()
-        self.transcribe(np.zeros(SR // 2, dtype=np.float32))  # warm up
+        with self.lock:
+            if self.model is None:
+                self.model = from_pretrained(STT_MODEL)
+        self.transcribe(np.zeros(SR // 2, dtype=np.float32), release=True)  # warm up
 
-    def transcribe(self, audio: np.ndarray) -> str:
+    def transcribe(self, audio: np.ndarray, release: bool = False) -> str:
+        """release=True (final transcripts): empty MLX's buffer cache afterwards."""
         import mlx.core as mx
         from parakeet_mlx.audio import get_logmel
 
-        # get_logmel is wrapped in an unbounded lru_cache that would keep every utterance in RAM
-        # forever; call the undecorated function. Input must be float32 (the STFT relies on it).
+        # older parakeet-mlx wrapped get_logmel in an unbounded lru_cache that would keep every
+        # utterance in RAM forever; call the undecorated function. Input must be float32.
         logmel = getattr(get_logmel, "__wrapped__", get_logmel)
         with self.lock:
-            mel = logmel(mx.array(audio.astype(np.float32)), self.model.preprocessor_config)
-            return self.model.generate(mel)[0].text.strip()
+            self.last_used = time.monotonic()
+            if self.model is None:
+                raise RuntimeError("speech recognition is unloaded")
+            try:
+                mel = logmel(mx.array(audio.astype(np.float32)), self.model.preprocessor_config)
+                text = self.model.generate(mel)[0].text.strip()
+                del mel
+                return text
+            finally:
+                if release:
+                    mx.clear_cache()
+
+    def unload(self):
+        """5.2: drop the model and free its GPU memory."""
+        with self.lock:
+            self.model = None
+        import gc
+
+        gc.collect()
+        clear_mlx_cache()
 
 
 # ---------------------------------------------------------------- microphone + end-of-turn detection
 
 
-def _aec_module():
-    """app/aec.py (4.9), importable whether or not app/ is on sys.path."""
-    try:
-        import aec
-        return aec
-    except ImportError:
-        import importlib.util
+def _app_module(name: str):
+    """app/<name>.py, importable whether or not app/ is on sys.path."""
+    if name in sys.modules:
+        return sys.modules[name]
+    import importlib
+    import importlib.util
 
-        spec = importlib.util.spec_from_file_location("aec", HERE / "app" / "aec.py")
+    try:
+        return importlib.import_module(name)
+    except ImportError:
+        spec = importlib.util.spec_from_file_location(name, HERE / "app" / f"{name}.py")
         mod = importlib.util.module_from_spec(spec)
-        sys.modules["aec"] = mod
+        sys.modules[name] = mod
         spec.loader.exec_module(mod)
         return mod
+
+
+def _aec_module():
+    """app/aec.py (4.9)."""
+    return _app_module("aec")
 
 
 def _default_stream_factory(kind, callback):
@@ -146,7 +207,7 @@ class Listener:
 
     def __init__(self, on_utterance, silence_s: float, is_speaking, on_speech_start=None,
                  on_partial=None, needed_silence=None, barge_in=False, on_barge_in=None,
-                 aec_mode="off", stream_factory=None, on_aec_sink=None):
+                 aec_mode="off", stream_factory=None, on_aec_sink=None, denoise=False):
         """on_partial(audio): called every PARTIAL_EVERY_S with the utterance so far (live text).
         needed_silence(audio) -> seconds: asked at each pause (smart end of turn); None = fixed.
         barge_in: keep listening while Claude speaks and call on_barge_in() when the user talks
@@ -155,13 +216,16 @@ class Listener:
         voice-processing echo canceller (falls back to the sounddevice stream + echo gate if that
         fails), "gate" / "off" use the sounddevice stream. stream_factory(kind, callback) -> stream
         (kind "vpio" or "sd") is a test hook. on_aec_sink(port | None): the vpio stream's playback
-        sink opened / closed (the app points the TTS at it)."""
+        sink opened / closed (the app points the TTS at it). denoise (5.3): RNNoise background-noise
+        reduction on every frame before the VAD (app/denoise.py); after the echo canceller."""
         import torch
         from silero_vad import load_silero_vad
 
         torch.set_num_threads(1)
         self.torch = torch
+        self._load_silero = load_silero_vad
         self.vad = load_silero_vad()
+        self.last_frame = time.monotonic()   # 5.2: when the VAD last processed audio
         self.on_utterance = on_utterance
         self.silence_frames = int(silence_s / FRAME_S)
         self.is_speaking = is_speaking
@@ -185,6 +249,38 @@ class Listener:
         self.stream_factory = stream_factory
         self.on_aec_sink = on_aec_sink
         self._vpio_failed = False
+        self.denoise = bool(denoise)
+        self.denoise_stt = False     # 5.3: True = speech recognition also gets the denoised audio
+        self._denoiser = None
+
+    def _denoise(self, frame: np.ndarray) -> np.ndarray:
+        """5.3: noise reduction (if on and available); any failure turns it off for this stream."""
+        if not getattr(self, "denoise", False):
+            if getattr(self, "_denoiser", None) is not None:
+                self._denoiser = None
+            return frame
+        try:
+            if self._denoiser is None:
+                self._denoiser = _app_module("denoise").Denoiser()
+            return self._denoiser.process(frame)
+        except Exception as e:
+            print(f"noise reduction off: {e}", file=sys.stderr, flush=True)
+            self.denoise = False
+            self._denoiser = None
+            return frame
+
+    def unload_vad(self) -> bool:
+        """5.2: free the Silero model while no audio is coming in (mic off). It is loaded again
+        before the next frame is processed."""
+        if self.vad is None or self.stream is not None:
+            return False
+        self.vad = None
+        return True
+
+    def _ensure_vad(self):
+        if self.vad is None:
+            self.vad = self._load_silero()
+        return self.vad
 
     def _on_audio(self, data, *_):
         mono = data[:, 0].copy()
@@ -315,6 +411,8 @@ class Listener:
         in_speech, voiced, silent = False, 0, 0
         muted_until = 0.0
         pending = np.zeros(0, dtype=np.float32)
+        pending_raw = np.zeros(0, dtype=np.float32)   # 5.3: the original audio, paired with `pending`
+        raw_q = np.zeros(0, dtype=np.float32)         # original samples the denoiser still holds
         partial_frames = max(1, int(PARTIAL_EVERY_S / FRAME_S))
         barge_frames = max(1, int(BARGE_S / FRAME_S))
         barge_run = 0
@@ -327,7 +425,8 @@ class Listener:
             utter, in_speech, voiced, silent, barge_run, needed = [], False, 0, 0, 0, None
             self.hearing = False
             pre_roll.clear()
-            self.vad.reset_states()
+            if self.vad is not None:
+                self.vad.reset_states()
 
         def begin(frames):
             nonlocal utter, in_speech, voiced, silent, needed
@@ -340,12 +439,29 @@ class Listener:
             if self._reset_pending:
                 self._reset_pending = False
                 pending = np.zeros(0, dtype=np.float32)
+                pending_raw = raw_q = np.zeros(0, dtype=np.float32)
+                if self._denoiser is not None:
+                    self._denoiser.reset()
                 reset()
                 if not self.stream:
                     continue
-            pending = np.concatenate([pending, frame_in])
+            # 5.3: the VAD (and barge-in) decide on the denoised audio; the utterance sent to speech
+            # recognition is the original audio (Parakeet copes with noise better than with RNNoise's
+            # artefacts: measured in tests/noise_test.py), unless denoise_stt is set.
+            den = self._denoise(frame_in)
+            if den is frame_in:
+                raw = frame_in
+                raw_q = raw_q[:0]
+            else:
+                raw_q = np.concatenate([raw_q, frame_in])
+                raw, raw_q = raw_q[:len(den)], raw_q[len(den):]
+                if getattr(self, "denoise_stt", False):
+                    raw = den
+            pending = np.concatenate([pending, den])
+            pending_raw = np.concatenate([pending_raw, raw])
             while len(pending) >= FRAME:
                 frame, pending = pending[:FRAME], pending[FRAME:]
+                keep_frame, pending_raw = pending_raw[:FRAME], pending_raw[FRAME:]
 
                 now = time.monotonic()
                 if self.is_speaking():
@@ -359,9 +475,10 @@ class Listener:
                         reset()
                     continue
 
-                prob = self.vad(self.torch.from_numpy(frame), SR).item()
+                self.last_frame = time.monotonic()
+                prob = self._ensure_vad()(self.torch.from_numpy(frame), SR).item()
                 if not in_speech:
-                    pre_roll.append(frame)
+                    pre_roll.append(keep_frame)
                     if echo:
                         # Barge-in: Claude is talking. Only a confident voice clearly louder than
                         # Claude's own echo counts, for BARGE_S in a row.
@@ -384,7 +501,7 @@ class Listener:
                         begin(list(pre_roll))
                     continue
 
-                utter.append(frame)
+                utter.append(keep_frame)
                 if prob >= START_PROB:
                     voiced += 1
                     silent, needed = 0, None
@@ -573,7 +690,7 @@ async def main():
 
         def on_utterance(audio: np.ndarray):
             t = time.perf_counter()
-            text = stt.transcribe(audio)
+            text = stt.transcribe(audio, release=True)
             if text:
                 print(f"{CYAN}{BOLD}You:{RESET}{CYAN} {text}{RESET} "
                       f"{DIM}({len(audio)/SR:.1f}s audio, transcribed in {time.perf_counter()-t:.2f}s){RESET}",

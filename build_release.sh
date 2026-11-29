@@ -91,6 +91,7 @@ export PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONNOUSERSITE=1
 unset PYTHONPATH PYTHONHOME VIRTUAL_ENV
 "$PY" -m pip --version >/dev/null 2>&1 || "$PY" -m ensurepip -q
 "$PY" -m pip install -q --no-warn-script-location -r "$HERE/requirements.txt"
+"$PY" -m pip install -q --no-warn-script-location --no-deps -r "$HERE/requirements-nodeps.txt"   # 5.3 RNNoise
 "$PY" -m pip install -q --no-warn-script-location --no-deps "$SPACY_MODEL_URL"
 CLI="$PY_DIR/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude"
 [ -x "$CLI" ] || { echo "claude-agent-sdk didn't bring its Claude Code CLI ($CLI)"; exit 1; }
@@ -224,7 +225,7 @@ import sys
 sys.path[:0] = [sys.argv[1] + "/app", sys.argv[1]]
 import importlib
 mods = ["paths", "engine", "app_info", "setup_wizard", "orchestrator", "app_tools", "library", "web_server",
-        "agent_runner", "labels", "usage", "schedules", "aec",
+        "agent_runner", "labels", "usage", "schedules", "aec", "denoise",
         "voice", "workspace", "voice_agent", "webview", "claude_agent_sdk", "mlx.core", "parakeet_mlx",
         "mlx_audio.tts.models.kokoro", "misaki.en", "spacy", "en_core_web_sm", "silero_vad", "torch",
         "sounddevice", "soundfile", "huggingface_hub", "mcp", "AppKit", "WebKit", "certifi"]
@@ -237,6 +238,9 @@ for m in mods:
 import paths
 assert paths.IN_BUNDLE and paths.RELEASE and paths.APP_NAME == "CVA", paths.ROOT
 assert paths.claude_cli(), "no bundled claude CLI"
+import denoise
+if not denoise.available():
+    bad.append(f"denoise: RNNoise library unavailable: {denoise.error()}")
 print("\n".join(bad) if bad else f"all {len(mods)} imports OK, identity {paths.APP_NAME} {paths.APP_VERSION}")
 sys.exit(1 if bad else 0)
 ' "$RES")

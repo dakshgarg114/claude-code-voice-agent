@@ -1,0 +1,6 @@
+# Installed with `pip install --no-deps -r requirements-nodeps.txt` (setup.sh, build_release.sh).
+# 5.3 noise reduction: only the prebuilt RNNoise library (BSD-3-Clause, Xiph) inside this wheel is
+# used (app/denoise.py loads it with ctypes). Its Python wrapper's dependencies (matplotlib,
+# audiolab, ...) are not needed, hence --no-deps. Wrapper licence: Apache-2.0. 0.4.3 is the newest
+# release whose library supports macOS 15 (0.4.6 needs macOS 26).
+pyrnnoise==0.4.3

@@ -33,7 +33,7 @@ import schedules
 import setup_wizard
 import usage
 import workspace
-from voice import AppVoice
+from voice import AppVoice, build_tts_server
 
 import paths
 
@@ -73,6 +73,8 @@ DEFAULT_SETTINGS = {
     "auto_approve_helpers": False,   # 4.1: spawn_agent skips the approval popup (still logged)
     "auto_resume_after_limit": False,  # 4.4: resume paused agents just after a usage-limit reset (off = ask)
     "usage_warmup": False,       # 4.5: a tiny hidden "hi" starts the 5-hour window at launch / after each reset
+    "noise_reduction": True,     # 5.3: RNNoise on the mic before VAD/STT (app/denoise.py)
+    "unload_models_min": 5,      # 5.2: free the STT/VAD/TTS models after this many idle minutes (0 = never)
 }
 
 TYPING_PROMPT = """\
@@ -117,12 +119,12 @@ class Engine:
         tmp = tempfile.gettempdir()
         self.state_file = os.path.join(tmp, f"voice-agent-dev-speaking-{os.getpid()}")
         self.stop_file = os.path.join(tmp, f"voice-agent-dev-stop-{os.getpid()}")
-        # the app's own voice (replay etc.) has separate files so the two servers never fight
-        self.voice_state_file = os.path.join(tmp, f"voice-agent-dev-appvoice-speaking-{os.getpid()}")
-        self.voice_stop_file = os.path.join(tmp, f"voice-agent-dev-appvoice-stop-{os.getpid()}")
+        # 5.1: one shared TTS server (replay and Claude's speak tool), so one set of state/stop files
+        self.voice_state_file = self.state_file
+        self.voice_stop_file = self.stop_file
         # item 15: holds "host:port" of the phone audio sink while a phone is listening (TTS reads it)
         self.sink_file = os.path.join(tmp, f"voice-agent-dev-sink-{os.getpid()}")
-        self.voice = AppVoice(self.voice_state_file, self.voice_stop_file,
+        self.voice = AppVoice(self.state_file, self.stop_file, sink_file=self.sink_file,
                               mute=os.environ.get("VOICE_AGENT_TEST_MUTE") == "1")
 
         self.loop = asyncio.new_event_loop()
@@ -162,6 +164,9 @@ class Engine:
         self.direct_agent = None             # R4: while an agent view is open, speech goes to that agent
         self.pending_note = None             # R8: told to Claude with the next message (mode switches)
         self.phone = None                    # 4.1: web_server.PhoneServer (main.py), restarted on phone_* changes
+        self._model_lock = threading.Lock()  # 5.2: idle unload / reload of the voice models
+        self._stt_reload = None
+        self.model_stats = {"unloads": 0, "reloads": 0, "stt_reload_s": None}
 
     def extra_app_tools(self):
         """Extra in-process tools for the orchestrator (mcp__app__spawn_agent etc.)."""
@@ -187,11 +192,14 @@ class Engine:
             "usage_window": self.usage_window.public(),
             "schedules": self.schedules.public(),
             "orch_paused": self.orch_paused,
+            "models": self.models_info(),
         }
 
     def send_text(self, text: str, via: str = "text", audio: str | None = None):
         text = (text or "").strip()
         if text:
+            if via in ("text", "voice", "agent"):
+                self.wake_voice()          # 5.2: reload Kokoro while Claude thinks
             self.loop.call_soon_threadsafe(self.turns.put_nowait, (text, via, audio))
 
     def send_background(self, text: str, notify: bool = False):
@@ -256,9 +264,12 @@ class Engine:
         return self.ui_playing or os.path.exists(self.state_file) or os.path.exists(self.voice_state_file)
 
     def stop_speech(self):
-        Path(self.stop_file).touch()
-        if os.path.exists(self.voice_state_file):
-            Path(self.voice_stop_file).touch()
+        if self.voice.running or os.path.exists(self.state_file):
+            Path(self.stop_file).touch()
+
+    def tts_muted(self) -> bool:
+        """Claude's speak tool answers without sound (Speak replies off, or typing mode)."""
+        return bool(self.settings.get("mute")) or self.typing()
 
     def replay(self, index: int):
         """Item 3: speak a message again, regenerated from its text (audio is never stored)."""
@@ -321,6 +332,8 @@ class Engine:
                 self.listener.barge_in = bool(changes["barge_in"])
             if "barge_in" in changes or "aec_mode" in changes:
                 self.listener.set_aec_mode(self._aec_mode())   # 4.9: reopens the mic only if needed
+            if "noise_reduction" in changes:
+                self.listener.denoise = self._noise_reduction()
             if "smart_turn" in changes:
                 self.listener.needed_silence = self._needed_silence if changes["smart_turn"] else None
         if "silence" in changes and self.listener:
@@ -394,7 +407,7 @@ class Engine:
         try:
             if self.listener:
                 self.listener.stop()
-            Path(self.stop_file).touch()
+            self.stop_speech()
             try:     # 4.3: helpers keep running on their own; the next launch reattaches to them
                 asyncio.run_coroutine_threadsafe(self.hub.detach_all(), self.loop).result(timeout=5)
             except Exception:
@@ -426,6 +439,7 @@ class Engine:
         self.loop.create_task(self._ensure_client())   # warm up Claude + TTS so the first reply is fast
         self.loop.create_task(self._restore_agents())  # 4.3: reattach to helpers that kept running
         self.loop.create_task(self._usage_watch())     # 4.4: resume (or ask) after a usage-limit reset
+        self.loop.create_task(self._idle_unload_watch())  # 5.2: free the voice models when idle
         self.loop.run_forever()
 
     async def _restore_agents(self):
@@ -460,6 +474,7 @@ class Engine:
                 on_barge_in=self._on_barge_in,
                 aec_mode=self._aec_mode(),
                 on_aec_sink=self._on_aec_sink,
+                denoise=self._noise_reduction(),
             )
             threading.Thread(target=self._partial_worker, daemon=True, name="partials").start()
             self.models_ready = True
@@ -496,6 +511,112 @@ class Engine:
 
     def _on_speech_start(self):
         self.utt_gen += 1
+        if self.stt is not None and not self.stt.loaded:
+            self._reload_stt_async()      # 5.2: the audio keeps buffering meanwhile (nothing is lost)
+        self.wake_voice()
+
+    # ------------------------------------------------------------ 5.2: unload the voice models when idle
+
+    def _unload_after_s(self) -> float:
+        try:
+            return max(float(self.settings.get("unload_models_min") or 0), 0.0) * 60
+        except (TypeError, ValueError):
+            return 0.0
+
+    def stt_ready(self, wait: bool = True, timeout: float = 120) -> bool:
+        """Is speech recognition loaded? wait=True reloads it now (blocking) if it was unloaded."""
+        st = self.stt
+        if st is None:
+            return False
+        if st.loaded:
+            return True
+        if not wait:
+            self._reload_stt_async()
+            return False
+        done = self._reload_stt_async()
+        done.wait(timeout)
+        return st.loaded
+
+    def _reload_stt_async(self) -> threading.Event:
+        with self._model_lock:
+            if self._stt_reload is None:
+                ev = threading.Event()
+                self._stt_reload = ev
+
+                def run():
+                    t = time.perf_counter()
+                    try:
+                        self.stt.load()
+                        secs = time.perf_counter() - t
+                        self.model_stats["stt_reload_s"] = round(secs, 2)
+                        self.model_stats["reloads"] += 1
+                        print(f"models: speech recognition reloaded in {secs:.2f}s", flush=True)
+                    except Exception:
+                        traceback.print_exc()
+                    finally:
+                        with self._model_lock:
+                            self._stt_reload = None
+                        ev.set()
+                        self._push_state(force=True)
+                threading.Thread(target=run, daemon=True, name="stt-reload").start()
+            return self._stt_reload
+
+    def wake_voice(self):
+        """Start the shared TTS server again (after an idle unload) unless speech is off."""
+        if self.tts_muted() or self.voice.running:
+            return
+        try:
+            self._call(self._warm_voice())
+        except Exception:
+            pass
+
+    def models_info(self) -> dict:
+        st = self.stt
+        return {"stt_loaded": bool(st and st.loaded), "tts_running": self.voice.running,
+                "vad_loaded": bool(self.listener and self.listener.vad is not None),
+                "unload_after_min": self.settings.get("unload_models_min"), **self.model_stats}
+
+    def unload_idle_models(self, force: bool = False) -> list[str]:
+        """Free whatever has been idle longer than the setting (force: everything idle right now)."""
+        after = self._unload_after_s()
+        if not force and after <= 0:
+            return []
+        now = time.monotonic()
+        out = []
+        lst = self.listener
+        busy_audio = bool(lst and lst.hearing) or self.transcribing
+        st = self.stt
+        if st is not None and st.loaded and not busy_audio and self._stt_reload is None and \
+                (force or now - st.last_used >= after):
+            st.unload()
+            out.append("speech recognition")
+        if lst is not None and lst.vad is not None and lst.stream is None and not busy_audio and \
+                (force or now - lst.last_frame >= after):
+            if lst.unload_vad():
+                out.append("voice detection")
+        if self.voice.running and not self.speaking() and (force or now - self.voice.last_used >= after):
+            try:
+                self._call(self.voice.close()).result(timeout=5)
+                out.append("text to speech")
+            except Exception:
+                traceback.print_exc()
+        if out:
+            import gc
+            gc.collect()
+            va.clear_mlx_cache()
+            self.model_stats["unloads"] += 1
+            print(f"models: unloaded {', '.join(out)} (idle)", flush=True)
+        return out
+
+    async def _idle_unload_watch(self):
+        every = float(os.environ.get("CVA_IDLE_CHECK_S") or 15)
+        while True:
+            await asyncio.sleep(every)
+            if self._unload_after_s() > 0 and self.models_ready:
+                try:
+                    await asyncio.get_running_loop().run_in_executor(None, self.unload_idle_models)
+                except Exception:
+                    traceback.print_exc()
 
     def _on_partial(self, audio: np.ndarray):
         """Item 5: called by the VAD thread with the utterance so far; transcribed on another thread
@@ -512,6 +633,8 @@ class Engine:
             if not item or item[0] <= self.final_gen:
                 continue
             gen, audio = item
+            if not self.stt_ready(wait=False):
+                continue                  # 5.2: reloading; the final transcript waits for it
             try:
                 text = self.vocab.apply(self.stt.transcribe(audio))
             except Exception:
@@ -521,11 +644,23 @@ class Engine:
 
     def _needed_silence(self, audio: np.ndarray) -> float:
         """Item 20: at a pause, transcribe what was said; if it sounds unfinished, wait longer."""
+        if not self.stt_ready(wait=True):
+            return 0.0
         text = self.vocab.apply(self.stt.transcribe(audio))
         if text:
             self.emit({"type": "partial", "gen": self.utt_gen, "text": text})
         policy = turn_end.TurnEndPolicy(float(self.settings["silence"]), smart=True)
         return policy.needed_silence(text)
+
+    def _noise_reduction(self) -> bool:
+        """5.3: noise reduction on (setting) and the RNNoise library available."""
+        if not self.settings.get("noise_reduction", True):
+            return False
+        import denoise
+        if not denoise.available():
+            print(f"noise reduction unavailable: {denoise.error()}", file=sys.stderr, flush=True)
+            return False
+        return True
 
     def _aec_mode(self) -> str:
         """4.9: the resolved echo handling for the Listener ("off" while barge-in is off)."""
@@ -554,7 +689,8 @@ class Engine:
         self.transcribing = True
         self._push_state()
         try:
-            text = self.vocab.apply(self.stt.transcribe(audio))   # item 17: fix known mis-hearings
+            self.stt_ready(wait=True)      # 5.2: the first utterance after an unload waits for the reload
+            text = self.vocab.apply(self.stt.transcribe(audio, release=True))   # item 17: fix known mis-hearings
         finally:
             self.transcribing = False
         hook = self.utterance_hook
@@ -658,7 +794,8 @@ class Engine:
         opts = va.build_options(args, self.state_file, stop_file=self.stop_file,
                                 resume=self.chat.get("session_id"), sink_file=self.sink_file)
         app_server, app_tool_names = build_app_server(self)
-        opts.mcp_servers = {**opts.mcp_servers, "app": app_server}
+        # 5.1: kokoro-tts is served in-process and forwards to the one shared TTS server (engine.voice)
+        opts.mcp_servers = {**opts.mcp_servers, "kokoro-tts": build_tts_server(self), "app": app_server}
         APP_TOOLS.clear()
         APP_TOOLS.update(app_tool_names)
         opts.system_prompt = {**opts.system_prompt,
@@ -676,9 +813,17 @@ class Engine:
             self.emit({"type": "error", "text": f"Could not start Claude Code: {e}"})
             raise
         self.client, self.client_key = client, key
+        if not self.tts_muted() and not self.voice.running:   # load Kokoro before the first reply
+            asyncio.get_running_loop().create_task(self._warm_voice())
         self.reader = asyncio.get_running_loop().create_task(self._read(client))
         asyncio.get_running_loop().create_task(self._remote_availability())
         return client
+
+    async def _warm_voice(self):
+        try:
+            await self.voice.warm()
+        except Exception as e:
+            print(f"tts warm-up failed: {e}", file=sys.stderr, flush=True)
 
     async def _can_use_tool(self, name, tool_input, ctx):
         """Called by Claude Code for every tool call its rules would ask about (main agent and its
@@ -791,7 +936,7 @@ class Engine:
             pass
 
     async def _switch_chat(self, rec: dict):
-        Path(self.stop_file).touch()
+        self.stop_speech()
         if self.busy and self.client:
             await self._interrupt()
             try:                             # let the interrupted turn finish (up to 5 s)
@@ -865,7 +1010,7 @@ class Engine:
             for pid in list(self.prompts) if not hidden else []:   # a new message dismisses popups
                 self._resolve_prompt(pid, None)
             if self.busy:
-                Path(self.stop_file).touch()          # stop any speech from the old turn
+                self.stop_speech()          # stop any speech from the old turn
                 await self._interrupt()
                 try:
                     await asyncio.wait_for(self.turn_idle.wait(), 5)
