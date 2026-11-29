@@ -21,7 +21,7 @@ from app import fuzzy, intents, turn_end, vocab  # noqa: E402
 def test_vocab_defaults_and_apply():
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "sub" / "vocabulary.json"
-        v = vocab.Vocabulary(path)
+        v = vocab.Vocabulary(path, fuzzy=False)   # the exact matcher (5.10 fuzzy is tested in round5_test)
         v.load()
         assert path.exists()
         data = json.loads(path.read_text())

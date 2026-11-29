@@ -68,6 +68,7 @@ def build_app_server(engine):
         "barge_in": ("barge_in", _bool),
         "aec_mode": ("aec_mode", aec.parse_mode),    # 4.9: auto / vpio / gate
         "noise_reduction": ("noise_reduction", _bool),   # 5.3
+        "fuzzy_vocabulary": ("vocab_fuzzy", _bool),       # 5.10
         "record_my_voice": ("record_voice", _bool),
         "keep_recordings_days": ("keep_recordings_days", _keep_days),
         "full_access": ("full_access", _bool),
@@ -94,7 +95,8 @@ def build_app_server(engine):
                "unload_models": "unload_voice_models_after_minutes",
                "model_unload_minutes": "unload_voice_models_after_minutes",
                "noise_suppression": "noise_reduction", "denoise": "noise_reduction",
-               "background_noise_reduction": "noise_reduction", "noise_cancellation": "noise_reduction",
+               "background_noise_reduction": "noise_reduction", "vocab_fuzzy": "fuzzy_vocabulary",
+               "fix_near_misses": "fuzzy_vocabulary", "fuzzy_matching": "fuzzy_vocabulary", "noise_cancellation": "noise_reduction",
                "running_chats": "max_running_chats", "chats_at_once": "max_running_chats",
                "running_chats_at_once": "max_running_chats", "max_chats": "max_running_chats"}
     CONFIRM_ON = {

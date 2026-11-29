@@ -688,6 +688,10 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
       <div class="label"><b>Custom vocabulary</b><small id="set-vocab-label">Fixes for words speech recognition gets wrong. Claude adds entries when you correct it.</small></div>
       <button class="btn" id="set-vocab-btn">Edit…</button>
     </div>
+    <div class="field" data-tab="audio">
+      <div class="label"><b>Fix near-misses</b><small>Also correct words that sound close to a vocabulary word or a known name (“clawed code” → Claude Code, “C V A” → CVA). Ordinary words on their own are never changed.</small></div>
+      <label class="switch"><input type="checkbox" id="set-fuzzy"><span class="track"></span></label>
+    </div>
     <div class="field" data-tab="permissions">
       <div class="label"><b>Full access</b><small>Claude (and the helpers it starts) may use every tool without asking. Off: tools outside the list below ask with a popup.</small></div>
       <label class="switch"><input type="checkbox" id="set-full"><span class="track"></span></label>
@@ -1669,6 +1673,7 @@ function fillSettings() {
   $("set-barge").checked = !!s.barge_in;
   $("set-aec").value = s.aec_mode || "auto";   // 4.9
   $("set-noise").checked = s.noise_reduction !== false;   // 5.3
+  $("set-fuzzy").checked = s.vocab_fuzzy !== false;        // 5.10
   $("set-maxchats").value = String(s.max_running_chats || 3);   // 5.4
   $("set-mode").value = s.mode === "typing" ? "typing" : "voice";   // 5.8
   const ma = String(s.max_agents ?? 6); if (![...$("set-maxagents").options].some((o) => o.value === ma)) $("set-maxagents").add(new Option(ma, ma));
@@ -1761,6 +1766,7 @@ $("set-smart").onchange = (e) => save({ smart_turn: e.target.checked });
 $("set-barge").onchange = (e) => save({ barge_in: e.target.checked });
 $("set-aec").onchange = (e) => save({ aec_mode: e.target.value });   // 4.9
 $("set-noise").onchange = (e) => save({ noise_reduction: e.target.checked });   // 5.3
+$("set-fuzzy").onchange = (e) => save({ vocab_fuzzy: e.target.checked });        // 5.10
 $("set-maxchats").onchange = (e) => save({ max_running_chats: Number(e.target.value) });   // 5.4
 $("set-mode").onchange = (e) => { api.set_mode(e.target.value); };   // 5.8
 $("set-maxagents").onchange = (e) => save({ max_agents: Number(e.target.value) });

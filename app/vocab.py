@@ -5,6 +5,20 @@ A user-editable JSON file maps mis-heard phrases to the right spelling, for exam
 treated as comments and ignored. The file is re-read automatically when its mtime
 changes, so edits by the user or by Claude take effect without a restart.
 
+5.10: on top of the exact replacements, near-misses of known terms are corrected with fuzzy
+matching, adapted from the open-source dictation app Handy (github.com/cjpais/Handy, MIT,
+src-tauri/src/audio_toolkit/text.rs `apply_custom_words`): every run of 1-3 words is reduced to a
+key (lowercase letters and digits, joined: "C V A" -> "cva", "clawed code" -> "clawedcode") and
+scored against each known term's key by Levenshtein distance divided by the longer length; when
+both keys share a Soundex code (untruncated: see `soundex`) the score is multiplied by 0.3; the best score under the threshold
+(0.18, Handy's default) wins; candidates whose length differs by more than 25% (at least 2 letters)
+are skipped, matches never cross punctuation, and punctuation around the match is kept. The known
+terms are the right-hand sides of the vocabulary plus a few built-in ones (Claude Code, Tailscale,
+CVA). Safeguards added here against over-correcting ordinary speech: a single word that is in the
+system dictionary (/usr/share/dict/words) is never changed, a run made only of dictionary words
+needs a far closer match (score below 0.10, i.e. it must sound alike and differ by at most
+three letters), and words of fewer than 3 letters on their own are left alone.
+
 Stdlib only.
 """
 
@@ -26,6 +40,167 @@ DEFAULT_VOCABULARY: dict[str, str] = {
     "TL scale": "Tailscale",
     "tail scale": "Tailscale",
 }
+
+BUILTIN_TERMS = ["Claude Code", "Tailscale", "CVA"]
+FUZZY_THRESHOLD = 0.18          # Handy's default word_correction_threshold
+STRICT_THRESHOLD = 0.10         # for runs made only of ordinary dictionary words
+DICT_PATH = "/usr/share/dict/words"
+_DICT: set | None = None
+_DICT_LOCK = threading.Lock()
+
+
+def _dictionary() -> set:
+    global _DICT
+    with _DICT_LOCK:
+        if _DICT is None:
+            words = set()
+            try:
+                with open(DICT_PATH, encoding="utf-8", errors="ignore") as f:
+                    words = {w.strip().lower() for w in f if w.strip()}
+            except OSError:
+                pass
+            words |= {"a", "i", "the", "and", "to", "of", "in", "it", "is", "on", "for", "you", "that", "with",
+                      "code", "data", "plot", "cloud", "scale", "tail", "see", "be", "we", "are", "this"}
+            _DICT = words
+        return _DICT
+
+
+def _key(word: str) -> str:
+    return "".join(ch for ch in word.lower() if ch.isalnum())
+
+
+def levenshtein(a: str, b: str) -> int:
+    if a == b:
+        return 0
+    if len(a) < len(b):
+        a, b = b, a
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+_SOUNDEX = {**dict.fromkeys("bfpv", "1"), **dict.fromkeys("cgjkqsxz", "2"), **dict.fromkeys("dt", "3"),
+            "l": "4", **dict.fromkeys("mn", "5"), "r": "6"}
+
+
+def soundex(word: str, full: bool = True) -> str:
+    """American Soundex (letters only). full=True keeps every code instead of the usual 4 characters:
+    the keys here join several words, and 4-character codes made "Claude stops" sound like
+    "Claude Code" (both C432); untruncated they differ (C43213 vs C4323)."""
+    w = "".join(ch for ch in word.lower() if ch.isalpha())
+    if not w:
+        return ""
+    out, last = w[0].upper(), _SOUNDEX.get(w[0], "")
+    for ch in w[1:]:
+        code = _SOUNDEX.get(ch, "")
+        if code and code != last:
+            out += code
+        if ch not in "hw":
+            last = code
+    return out if full else (out + "000")[:4]
+
+
+def _split_punct(word: str) -> tuple[str, str, str]:
+    """(leading punctuation, core, trailing punctuation incl. a possessive 's)."""
+    i, j = 0, len(word)
+    while i < j and not word[i].isalnum():
+        i += 1
+    while j > i and not word[j - 1].isalnum():
+        j -= 1
+    core = word[i:j]
+    for poss in ("'s", "’s"):
+        if core.lower().endswith(poss) and len(core) > 3:
+            return word[:i], core[:-2], core[-2:] + word[j:]
+    return word[:i], core, word[j:]
+
+
+_WORD_OK = set("'’-")
+
+
+def _wordlike(token: str) -> bool:
+    pre, core, post = _split_punct(token)
+    if "`" in pre or "`" in post or "/" in pre or "~" in pre:
+        return False
+    return bool(core) and all(ch.isalnum() or ch in _WORD_OK for ch in core)
+
+
+def best_term(candidate: str, terms: list[tuple[str, str]], threshold: float) -> tuple[str, float] | None:
+    """(term, score) of the closest known term to a candidate key, Handy-style."""
+    if not candidate or len(candidate) > 50 or not candidate.isalnum():
+        return None
+    best = None
+    for term, key in terms:
+        n, m = len(candidate), len(key)
+        longest = max(n, m)
+        if abs(n - m) > max(longest * 0.25, 2.0):
+            continue
+        score = levenshtein(candidate, key) / longest
+        if candidate.isalpha() and key.isalpha() and soundex(candidate) == soundex(key):
+            score *= 0.3
+        if score < threshold and (best is None or score < best[1]):
+            best = (term, score)
+    return best
+
+
+def fuzzy_correct(text: str, terms, threshold: float = FUZZY_THRESHOLD) -> str:
+    """Correct near-misses of known terms (see the module docstring)."""
+    terms = [(t, _key(t)) for t in dict.fromkeys(terms) if len(_key(t)) >= 3]
+    if not text or not terms:
+        return text
+    parts = re.split(r"(\s+)", text)        # words at even indexes, the original spacing between them
+    words = parts[0::2]
+    gaps = parts[1::2]
+    if words and words[0] == "":
+        lead, words, gaps = gaps[0] if gaps else "", words[1:], gaps[1:]
+    else:
+        lead = ""
+    trail = ""
+    if words and words[-1] == "":
+        words, trail = words[:-1], (gaps[-1] if gaps else "")
+        gaps = gaps[:-1]
+    dictionary = _dictionary()
+    out, i = [lead], 0
+    while i < len(words):
+        best = None
+        for n in (3, 2, 1):
+            if i + n > len(words):
+                continue
+            run = words[i:i + n]
+            if any(_split_punct(w)[2] for w in run[:-1]) or any(_split_punct(w)[0] for w in run[1:]):
+                continue                     # never across punctuation
+            cores = [_split_punct(w)[1] for w in run]
+            if not all(cores) or any(not _wordlike(w) for w in run):
+                continue                     # paths, code, URLs, `quoted` names are left alone
+            cand = "".join(_key(c) for c in cores)
+            ordinary = all(c.lower() in dictionary for c in cores)
+            if n == 1 and (ordinary or len(cand) < 3):
+                continue                     # a real word on its own is never changed
+            hit = best_term(cand, terms, STRICT_THRESHOLD if ordinary else threshold)
+            if hit and (best is None or hit[1] < best[2]):
+                best = (n, hit[0], hit[1])
+        if best:
+            n, term, _ = best
+            run = words[i:i + n]
+            pre = _split_punct(run[0])[0]
+            post = _split_punct(run[-1])[2]
+            if " ".join(_split_punct(w)[1] for w in run) == term:
+                piece = "".join(w + (gaps[i + k] if k < n - 1 else "") for k, w in enumerate(run))
+            else:
+                piece = f"{pre}{term}{post}"
+            out.append(piece)
+            i += n
+        else:
+            out.append(words[i])
+            i += 1
+        if i - 1 < len(gaps) and i <= len(words) - 1:
+            out.append(gaps[i - 1])
+    out.append(trail)
+    return "".join(out)
+
 
 # Between the words of a key we accept whitespace, or one of - _ , . (with optional spaces).
 _SEP = r"(?:\s*[-_,.]\s*|\s+)"
@@ -51,8 +226,9 @@ def vocab_prompt(path) -> str:
 
 
 class Vocabulary:
-    def __init__(self, path, defaults: dict[str, str] | None = None):
+    def __init__(self, path, defaults: dict[str, str] | None = None, fuzzy: bool = True):
         self.path = Path(path)
+        self.fuzzy = fuzzy               # 5.10: correct near-misses of known terms too
         self.defaults = dict(DEFAULT_VOCABULARY if defaults is None else defaults)
         self._lock = threading.RLock()
         self._entries: dict[str, str] = {}
@@ -125,14 +301,21 @@ class Vocabulary:
         with self._lock:
             self.load()
             rx, lookup = self._regex, self._lookup
-        if rx is None:
-            return text
+        if rx is not None:
+            def repl(m: re.Match) -> str:
+                norm = " ".join(w for w in re.split(r"[\s\-_,.]+", m.group(0).lower()) if w)
+                return lookup.get(norm, m.group(0))
 
-        def repl(m: re.Match) -> str:
-            norm = " ".join(w for w in re.split(r"[\s\-_,.]+", m.group(0).lower()) if w)
-            return lookup.get(norm, m.group(0))
+            text = rx.sub(repl, text)
+        if self.fuzzy:
+            text = fuzzy_correct(text, self.terms())
+        return text
 
-        return rx.sub(repl, text)
+    def terms(self) -> list[str]:
+        """The known terms fuzzy matching corrects towards (vocabulary targets + built-in ones)."""
+        with self._lock:
+            vals = list(self._entries.values())
+        return list(dict.fromkeys(vals + BUILTIN_TERMS))
 
     def add(self, wrong: str, right: str) -> None:
         wrong, right = (wrong or "").strip(), (right or "").strip()

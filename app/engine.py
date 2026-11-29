@@ -80,6 +80,7 @@ DEFAULT_SETTINGS = {
     "disabled_tools": [],        # 5.9: built-in tools turned off in Settings > Tools
     "disabled_mcp": [],          # 5.9: MCP servers turned off in Settings > Tools
     "max_running_chats": 3,      # 5.4: chats that keep a live Claude Code process at once
+    "vocab_fuzzy": True,         # 5.10: also correct near-misses of known terms (Handy-style fuzzy matching)
     "noise_reduction": True,     # 5.3: RNNoise on the mic before VAD/STT (app/denoise.py)
     "unload_models_min": 5,      # 5.2: free the STT/VAD/TTS models after this many idle minutes (0 = never)
 }
@@ -170,7 +171,7 @@ class Engine:
         if setup_wizard.setup_done_by_migration(saved):   # R6: pre-wizard install with a workspace
             self.settings["setup_completed"] = True          # in memory only; the file isn't written
         self.utterance_hook = None  # R6: wizard voice test takes the next transcript (not sent to Claude)
-        self.vocab = vocab.Vocabulary(VOCAB_FILE)
+        self.vocab = vocab.Vocabulary(VOCAB_FILE, fuzzy=bool(self.settings.get("vocab_fuzzy", True)))
         self.vocab.load()
         self.ui_playing = False     # the UI is playing a recording (mic ignores it, like speech)
         self.utt_gen = 0            # utterance counter, so stale live transcripts are dropped
@@ -538,6 +539,8 @@ class Engine:
         new_cwd = changes.get("cwd")
         self.settings.update(changes)
         self._write_json(SETTINGS_FILE, self.settings)
+        if "vocab_fuzzy" in changes:
+            self.vocab.fuzzy = bool(changes["vocab_fuzzy"])
         if "keep_recordings_days" in changes:
             threading.Thread(target=self._cleanup_recordings, daemon=True).start()
         if self.listener:
