@@ -196,6 +196,12 @@ class Api:
     def delete_chat(self, chat_id):
         return self._engine.delete_chat(chat_id)
 
+    def stop_chat(self, chat_id):          # 5.4: the Stop button of one chat
+        return self._engine.stop_chat(str(chat_id))
+
+    def chats_overview(self):              # 5.4
+        return self._engine.chats_overview()
+
     def update_settings(self, changes):
         res = self._engine.update_settings(changes or {})
         if self._phone and self._engine.phone is None and any(k.startswith("phone_") for k in (changes or {})):

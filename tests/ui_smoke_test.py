@@ -203,6 +203,67 @@ def round4_checks(win, engine):
     return {k: (v == expect[k]) if k in expect else v for k, v in r.items()}, r
 
 
+R5_CHATS_JS = r"""
+(() => {
+  const out = {};
+  const cur = S.chat.id;
+  const fake = [{id: "cx", title: "Tests chat", updated: 3, cwd: "/tmp"}, {id: "cy", title: "Notes chat", updated: 2, cwd: "/tmp"},
+                {id: "cz", title: "Ask chat", updated: 1, cwd: "/tmp"}];
+  window.__engine({type: "chats", chats: fake});
+  window.__engine({type: "chat_activity", chat_id: "cx", busy: true, unread: 0, activity: "Running the tests", prompts: 0, failed: false, waiting: false});
+  window.__engine({type: "chat_activity", chat_id: "cy", busy: false, unread: 3, activity: "Done: 3 notes", prompts: 0, failed: false, waiting: false});
+  window.__engine({type: "chat_activity", chat_id: "cz", busy: true, unread: 1, activity: "Waiting for your answer", prompts: 1, failed: false, waiting: false});
+  const row = (id) => document.querySelector(`.chat-item[data-chat="${id}"]`);
+  out.green_dot = !!row("cx").querySelector(".ci-dot.busy") && !row("cy").querySelector(".ci-dot.busy");
+  out.status_line = row("cx").querySelector(".ci-status").textContent === "Running the tests";
+  out.unread_badge = (row("cy").querySelector(".ci-badge") || {}).textContent === "3";
+  out.prompt_badge = !!row("cz").querySelector(".ci-badge.alert");
+  out.stop_button = !!row("cx").querySelector(".ci-stop") && !row("cy").querySelector(".ci-stop");
+  out.shortcut_hint = (row("cx").querySelector(".ci-key") || {}).textContent === "⌘1";
+  window.__engine({type: "toast", chat_id: "cy", title: "Notes chat", text: "Finished: 3 notes", failed: false});
+  out.toast = !!document.querySelector("#toasts .toast") && document.querySelector("#toasts .toast b").textContent === "Notes chat";
+  window.__engine({type: "toast", chat_id: cur, title: "x", text: "y"});
+  out.no_toast_for_current = document.querySelectorAll("#toasts .toast").length === 1;
+  // a background chat's popup doesn't show on this chat
+  const before = PROMPTS.length;
+  window.__engine({type: "prompt", chat_id: "cz", prompt: {id: "pz", kind: "permission", tool: "Bash", label: "Run ls", chat_id: "cz"}});
+  out.bg_prompt_hidden = PROMPTS.length === before;
+  // a background chat's turn_done doesn't clear this chat's typing state
+  S.busy = true;
+  window.__engine({type: "turn_done", chat_id: "cy", took: 1});
+  out.bg_turn_done_ignored = S.busy === true;
+  S.busy = false;
+  // shortcuts: Cmd+2 opens the 2nd chat, Cmd+] the next one
+  const real = openChatById; window.__opened = [];
+  openChatById = (id) => window.__opened.push(id);
+  document.dispatchEvent(new KeyboardEvent("keydown", {key: "2", metaKey: true, bubbles: true}));
+  document.dispatchEvent(new KeyboardEvent("keydown", {key: "]", metaKey: true, bubbles: true}));
+  openChatById = real;
+  out.shortcuts = window.__opened.join(",") === "cy,cx";
+  // per-chat draft
+  input.value = "half-typed for this chat"; saveChatView();
+  const keep = S.chat; S.chat = {id: "cy", title: "Notes chat", messages: []}; restoreChatView();
+  const other = input.value;
+  S.chat = keep; restoreChatView();
+  out.drafts = other === "" && input.value === "half-typed for this chat";
+  input.value = ""; saveChatView();
+  // the Agents panel only shows this chat's helpers
+  window.__engine({type: "agents", tree: [{id: "q1", name: "mine", parent: "root", depth: 1, status: "running", activity: "x", chat_id: cur, messages: [], internal: []},
+                                        {id: "q2", name: "theirs", parent: "root", depth: 1, status: "running", activity: "x", chat_id: "cx", messages: [], internal: []}]});
+  out.agents_filtered = window.AGENTS.length === 1 && window.AGENTS[0].name === "mine";
+  window.__engine({type: "agents", tree: []});
+  window.__engine({type: "chats", chats: []});
+  document.querySelectorAll("#toasts .toast").forEach((t) => t.remove());
+  return JSON.stringify(out);
+})()
+"""
+
+
+def round5_checks(win, engine):
+    out = json.loads(win.evaluate_js(R5_CHATS_JS))
+    return out
+
+
 def main():
     api = appmain.Api()
     engine = appmain.Engine(lambda ev: None)
@@ -254,8 +315,12 @@ def main():
         print("LIBRARY:", json.dumps(lib), flush=True)
         r4, r4raw = round4_checks(win, engine)
         print("ROUND 4:", json.dumps(r4raw), flush=True)
+        r5 = round5_checks(win, engine)
+        print("ROUND 5:", json.dumps(r5), flush=True)
+        result.setdefault("r5", r5)
         result["fail"] = [k for k, v in lib.items() if v is not True]
         result["fail"] += [f"round4.{k}" for k, v in r4.items() if v is not True]
+        result["fail"] += [f"round5.{k}" for k, v in r5.items() if v is not True]
         result["fail"] += [f"ws_change.{k}" for k, v in wsc.items() if v is not True]
         try:   # R1, R3 and R4 checks count too
             ui = json.loads(result["r"])

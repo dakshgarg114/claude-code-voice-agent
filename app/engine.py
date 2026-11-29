@@ -142,6 +142,7 @@ class ChatSession:
         self.failed = False          # the last turn ended with an error
         self.last_active = time.time()
         self.waiting_slot = False    # 5.4: waiting for a free "running chats" slot
+        self.held: list = []         # helper updates waiting for the current turn to end
 
     @property
     def id(self) -> str:
@@ -484,9 +485,14 @@ class Engine:
             return self._switch_wait(rec)
         return self.chat
 
+    async def _as_ui(self, coro):
+        """Run coro outside any chat's context (e.g. a switch asked for by a tool in one chat)."""
+        _CUR.set(None)                # this task's own context copy only
+        return await coro
+
     def _switch_wait(self, rec: dict) -> dict:
-        fut = self._call(self._switch_chat(rec))
-        if threading.current_thread() is not getattr(self, "loop_thread", None):
+        fut = self._call(self._as_ui(self._switch_chat(rec)))
+        if self.loop.is_running() and threading.current_thread() is not getattr(self, "loop_thread", None):
             try:
                 fut.result(timeout=10)
             except Exception:
@@ -633,14 +639,20 @@ class Engine:
         """Write the chats that are mid-turn (or have queued messages) so the next launch resumes them."""
         rows = []
         for x in self.sessions:
-            if not x.chat.get("messages") or not (x.busy or not x.turns.empty() or x.waiting_slot):
+            if not x.chat.get("messages") or not (x.busy or not x.turns.empty() or x.held or x.waiting_slot):
                 continue
             query, mode = x.last_query
-            if x.busy and mode == "background" and x.turns.empty():
+            queued = [i for i in list(x.turns._queue) + list(x.held) if i and i[0]]
+            if x.busy and mode == "background" and not queued:
                 continue                    # a silent helper update: nothing the user waits for
+            texts = ([query] if x.busy and query else []) + [i[0] for i in queued]
+            if any(i[1] not in BACKGROUND_VIAS for i in queued):
+                mode = "user"
+            elif queued and any(i[1] == "agent" for i in queued):
+                mode = "notify"
             x.chat["updated"] = _now()
             self._write_json(CHATS_DIR / f"{x.id}.json", x.chat)
-            rows.append({"chat_id": x.id, "query": query, "mode": mode, "active": x is self.active})
+            rows.append({"chat_id": x.id, "query": "\n\n".join(texts), "mode": mode, "active": x is self.active})
         self._write_json(RUNNING_FILE, {"saved": _now(), "chats": rows})
 
     async def _resume_running_chats(self):
@@ -1263,9 +1275,16 @@ class Engine:
                 await self._run_turn("\n".join(i[0] for i in bg), "agent", [], mode=mode)
 
     async def _requeue_when_idle(self, text, via, audio):
-        await self.turn_idle.wait()
-        await asyncio.sleep(0.3)
-        self.turns.put_nowait((text, via, audio))
+        held = self._cur().held
+        item = (text, via, audio)
+        held.append(item)
+        try:
+            await self.turn_idle.wait()
+            await asyncio.sleep(0.3)
+        finally:
+            if item in held:
+                held.remove(item)
+        self.turns.put_nowait(item)
 
     async def _run_turn(self, text: str, via: str, audios: list | None = None, context: str = "",
                         mode: str = "user"):
@@ -1331,6 +1350,10 @@ class Engine:
             fns, self.after_turn = self.after_turn, []
             self._call(self._run_deferred(fns))
         sess = self._cur()
+        if sess.activity in ("Thinking…", "Waiting for your answer", ""):
+            last = next((m for m in reversed(sess.chat["messages"]) if m.get("role") in ("assistant", "app")
+                         and not m.get("hidden") and not m.get("dup") and m.get("kind") != "tool"), None)
+            sess.activity = ((last or {}).get("text") or "").strip().replace("\n", " ")[:90]
         self.emit({"type": "turn_done", "took": round(took, 1), "mode": mode, "chat_id": sess.id,
                    "spoke_after": round(self.first_speak, 1) if self.first_speak else None,
                    "chats": self.list_chats()})

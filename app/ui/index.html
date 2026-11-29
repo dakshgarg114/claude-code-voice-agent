@@ -96,7 +96,29 @@ svg { display: block; }
   display: flex; align-items: center; width: 100%; text-align: left; padding: 7px 10px; border-radius: 9px;
   font-size: 14px; color: var(--text-2); gap: 6px;
 }
-.chat-item span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-item > span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* 5.4: chats keep running in the background */
+.chat-item .ci-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.chat-item .ci-title, .chat-item .ci-status { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-item .ci-status { font-size: 11.5px; color: var(--text-3); }
+.chat-item .ci-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: transparent; }
+.chat-item .ci-dot.busy { background: #2fa84f; box-shadow: 0 0 0 0 rgba(47,168,79,.5); animation: ciPulse 1.6s infinite; }
+@keyframes ciPulse { 0% { box-shadow: 0 0 0 0 rgba(47,168,79,.45); } 70% { box-shadow: 0 0 0 6px rgba(47,168,79,0); } 100% { box-shadow: 0 0 0 0 rgba(47,168,79,0); } }
+.chat-item .ci-badge { flex: none; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; font-size: 11px; font-weight: 600;
+  display: grid; place-items: center; background: var(--accent); color: var(--accent-text); }
+.chat-item .ci-badge.alert { background: #d9822b; color: #fff; }
+.chat-item .ci-badge.fail { background: var(--danger); color: #fff; }
+.chat-item .ci-stop { flex: none; padding: 2px 6px; border-radius: 6px; font-size: 11px; border: 1px solid var(--border); color: var(--text-2); }
+.chat-item .ci-stop:hover { color: var(--danger); border-color: var(--danger); }
+.chat-item .ci-key { flex: none; font-size: 10.5px; color: var(--text-3); opacity: 0; }
+.chat-item:hover .ci-key { opacity: .8; }
+#toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 60; max-width: 340px; }
+.toast { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; box-shadow: 0 8px 30px rgba(0,0,0,.14);
+  font-size: 13px; color: var(--text-2); cursor: pointer; animation: toastIn .18s ease; }
+.toast b { display: block; color: var(--text); margin-bottom: 2px; font-weight: 600; }
+.toast.fail b { color: var(--danger); }
+@keyframes toastIn { from { transform: translateY(8px); opacity: 0; } to { transform: none; opacity: 1; } }
+.phone #toasts { left: 12px; right: 12px; bottom: calc(env(safe-area-inset-bottom) + 90px); max-width: none; }
 .chat-item.active { background: rgba(127, 120, 105, .18); color: var(--text); }
 .chat-item .del { opacity: 0; padding: 2px; border-radius: 6px; color: var(--text-3); }
 .chat-item:hover .del { opacity: 1; }
@@ -366,6 +388,7 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
 .phone .prompt-card input.pfree { min-height: 44px; font-size: 16px; }
 .phone .chat-item { min-height: 48px; padding: 10px 12px; font-size: 15.5px; }
 .phone .chat-item .del { opacity: 1; padding: 12px; margin: -10px -8px -10px 0; }
+.phone .chat-item .ci-stop { min-height: 36px; padding: 6px 10px; }
 .phone .new-chat { min-height: 48px; font-size: 16px; }
 .phone .foot-btn { min-height: 48px; min-width: 48px; justify-content: center; font-size: 15px; }
 .phone .speech .spk { width: 44px; height: 44px; display: inline-grid; place-items: center; vertical-align: middle; margin: -14px 0 -14px -12px; }
@@ -546,6 +569,13 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
       <div class="label"><b>Echo cancellation</b><small>How barge-in keeps Claude's own voice out of the mic. Auto uses macOS voice processing when available, else the echo gate</small></div>
       <select id="set-aec" class="btn">
         <option value="auto">Auto</option><option value="vpio">Voice processing</option><option value="gate">Echo gate</option>
+      </select>
+    </div>
+    <div class="field">
+      <div class="label"><b>Running chats at once</b><small>Chats keep working in the background when you switch. This many may keep a live Claude Code session at once (idle ones give theirs up first; a chat beyond the limit waits).</small></div>
+      <select id="set-maxchats" class="btn">
+        <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option>
+        <option value="5">5</option><option value="6">6</option><option value="8">8</option><option value="10">10</option>
       </select>
     </div>
     <div class="field">
@@ -828,6 +858,9 @@ function renderChat() {
   scrollDown();
 }
 
+// 5.4: every chat keeps running; the sidebar shows what each one is doing
+const CHAT_INFO = {};      // chat id -> {busy, unread, activity, prompts, failed, waiting}
+function chatInfo(c) { return { ...(c || {}), ...(CHAT_INFO[c.id] || {}) }; }
 function renderChats() {
   const list = $("chat-list");
   list.innerHTML = "";
@@ -835,11 +868,25 @@ function renderChats() {
     list.innerHTML = '<div class="empty-list">Your conversations will show up here.</div>';
     return;
   }
-  for (const c of S.chats) {
+  S.chats.forEach((c0, i) => {
+    const c = chatInfo(c0);
+    const active = S.chat && c.id === S.chat.id;
     const b = document.createElement("button");
-    b.className = "chat-item" + (S.chat && c.id === S.chat.id ? " active" : "");
+    b.className = "chat-item" + (active ? " active" : "");
+    b.dataset.chat = c.id;
     b.title = `${c.title}\n${c.cwd}`;
-    b.innerHTML = `<span>${esc(c.title)}</span><i class="del" title="Delete chat">${ICON.trash}</i>`;
+    const unread = active ? 0 : (c.unread || 0);
+    let badge = "";
+    if (!active && c.prompts) badge = `<i class="ci-badge alert" title="Waiting for your answer">!</i>`;
+    else if (!active && c.failed && unread) badge = `<i class="ci-badge fail" title="Failed">!</i>`;
+    else if (unread) badge = `<i class="ci-badge" title="${unread} new repl${unread === 1 ? "y" : "ies"}">${unread > 99 ? "99+" : unread}</i>`;
+    const status = c.waiting ? "Waiting for a free slot" : (c.activity || "");
+    b.innerHTML = `<i class="ci-dot${c.busy ? " busy" : ""}" title="${c.busy ? "Working" : ""}"></i>` +
+      `<span class="ci-main"><span class="ci-title">${esc(c.title)}</span>` +
+      (status ? `<span class="ci-status">${esc(status)}</span>` : "") + `</span>` + badge +
+      (c.busy ? `<i class="ci-stop" title="Stop this chat">Stop</i>` : "") +
+      (i < 9 && !isPhone() ? `<i class="ci-key">⌘${i + 1}</i>` : "") +
+      `<i class="del" title="Delete chat">${ICON.trash}</i>`;
     b.onclick = async (e) => {
       if (e.target.closest(".del")) {
         e.stopPropagation();
@@ -848,14 +895,68 @@ function renderChats() {
         renderChats();
         return;
       }
+      if (e.target.closest(".ci-stop")) { e.stopPropagation(); api.stop_chat(c.id); return; }
       if (isPhone()) app.classList.remove("chats-open");
-      if (S.chat && c.id === S.chat.id) return;
-      S.chat = await api.open_chat(c.id);
-      USAGE = S.chat.usage || {}; renderUsage();
-      renderChat(); renderChats();
+      openChatById(c.id);
     };
     list.appendChild(b);
-  }
+  });
+}
+// per-chat draft and scroll position (kept across switches and restarts)
+const DRAFTS = (() => { try { return JSON.parse(localStorage.getItem("cva-drafts") || "{}"); } catch (e) { return {}; } })();
+function saveChatView() {
+  if (!S.chat || !S.chat.id) return;
+  const atBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
+  DRAFTS[S.chat.id] = { text: input.value, scroll: atBottom ? -1 : msgs.scrollTop };
+  try { localStorage.setItem("cva-drafts", JSON.stringify(DRAFTS)); } catch (e) {}
+}
+function restoreChatView() {
+  const d = (S.chat && DRAFTS[S.chat.id]) || {};
+  input.value = d.text || "";
+  input.dispatchEvent(new Event("input"));
+  requestAnimationFrame(() => { msgs.scrollTop = (d.scroll == null || d.scroll < 0) ? msgs.scrollHeight : d.scroll; });
+}
+async function openChatById(id) {
+  if (S.chat && id === S.chat.id) return;
+  saveChatView();
+  const chat = await api.open_chat(id);
+  if (chat && chat.id === id) applyChat({ chat });
+}
+function applyChat(ev) {
+  const switched = !S.chat || S.chat.id !== ev.chat.id;
+  S.chat = ev.chat; if (ev.chats) S.chats = ev.chats;
+  if (CHAT_INFO[S.chat.id]) CHAT_INFO[S.chat.id].unread = 0;
+  if (ev.prompts) { PROMPTS = ev.prompts; renderPrompts(); }
+  if (typeof ev.busy === "boolean") S.busy = ev.busy;
+  USAGE = S.chat.usage || {}; renderUsage();
+  if (libraryOpen()) renderLibrary($("library-panel"));
+  window.AGENTS = chatAgents(window.ALL_AGENTS);
+  if (window.renderAgents && $("agents-panel")) renderAgents($("agents-panel"), window.AGENTS);
+  renderChat(); renderChats();
+  if (switched) restoreChatView();
+  if (S.busy) showTyping(); else removeTyping();
+  renderState();
+}
+function chatAgents(tree) {   // 5.4: the Agents panel shows the helpers of the chat on screen
+  const id = S.chat && S.chat.id;
+  return (tree || []).filter((a) => !a.chat_id || a.chat_id === id);
+}
+function chatStep(delta) {
+  if (!S.chats.length) return;
+  const i = S.chats.findIndex((c) => S.chat && c.id === S.chat.id);
+  const j = i < 0 ? 0 : (i + delta + S.chats.length) % S.chats.length;
+  openChatById(S.chats[j].id);
+}
+function toast(ev) {
+  let box = $("toasts");
+  if (!box) { box = document.createElement("div"); box.id = "toasts"; document.body.appendChild(box); }
+  const t = document.createElement("div");
+  t.className = "toast" + (ev.failed ? " fail" : "");
+  t.innerHTML = `<b>${esc(ev.title || "Chat")}</b>${esc(ev.text || "")}`;
+  t.onclick = () => { t.remove(); if (ev.chat_id) openChatById(ev.chat_id); };
+  box.appendChild(t);
+  setTimeout(() => t.remove(), 6000);
+  while (box.children.length > 3) box.firstChild.remove();
 }
 
 function renderFolder() {
@@ -1103,6 +1204,16 @@ window.__engine = (ev) => {
     case "models_ready":
       S.models_ready = true; renderState();
       break;
+    case "chat_activity": {     // 5.4
+      CHAT_INFO[ev.chat_id] = { busy: ev.busy, unread: ev.unread, activity: ev.activity, prompts: ev.prompts,
+                                failed: ev.failed, waiting: ev.waiting };
+      if (!S.chats.some((c) => c.id === ev.chat_id) && api) api.get_state().then((st) => { S.chats = st.chats; renderChats(); });
+      else renderChats();
+      break;
+    }
+    case "toast":
+      if (!S.chat || ev.chat_id !== S.chat.id) toast(ev);
+      break;
     case "message":
       if (!S.chat || ev.chat_id !== S.chat.id) break;
       if (ev.message.role === "user" && $("partial-bubble")) $("partial-bubble").remove();
@@ -1163,17 +1274,17 @@ window.__engine = (ev) => {
       renderChat();
       break;
     case "turn_done":
+      if (ev.chats) { S.chats = ev.chats; ev.chats.forEach((c) => { if ("busy" in c) CHAT_INFO[c.id] = { ...(CHAT_INFO[c.id] || {}), ...c }; }); renderChats(); }
+      if (ev.chat_id && S.chat && ev.chat_id !== S.chat.id) break;   // 5.4: a background chat
       S.busy = false; removeTyping();
-      if (ev.chats) { S.chats = ev.chats; renderChats(); }
       renderState();
       break;
     case "chat":
-      S.chat = ev.chat; S.chats = ev.chats || S.chats;
-      USAGE = S.chat.usage || {}; renderUsage();
-      if (libraryOpen()) renderLibrary($("library-panel"));
-      renderChat(); renderChats();
+      if (S.chat && S.chat.id !== ev.chat.id) saveChatView();
+      applyChat(ev);
       break;
     case "prompt":
+      if (ev.chat_id && S.chat && ev.chat_id !== S.chat.id) break;   // 5.4: waits on its own chat (badge)
       PROMPTS = PROMPTS.filter((p) => p.id !== ev.prompt.id).concat([ev.prompt]);
       renderPrompts(); scrollDown();
       break;
@@ -1182,7 +1293,8 @@ window.__engine = (ev) => {
       renderPrompts();
       break;
     case "agents":
-      window.AGENTS = ev.tree;
+      window.ALL_AGENTS = ev.tree;
+      window.AGENTS = chatAgents(ev.tree);
       window.renderAgents && document.getElementById("agents-panel") && renderAgents(document.getElementById("agents-panel"), ev.tree);
       break;
     case "prompt_done":
@@ -1234,8 +1346,9 @@ $("mic-btn").onclick = async () => {
 $("new-chat").onclick = newChat;
 async function newChat() {
   if (isPhone()) app.classList.remove("chats-open");
-  S.chat = await api.new_chat();
-  renderChat(); renderChats();
+  saveChatView();
+  const chat = await api.new_chat();
+  applyChat({ chat, prompts: [], busy: false });
   input.focus();
 }
 $("chat-title").ondblclick = async () => {
@@ -1291,6 +1404,11 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && api && !$("settings").open) api.stop();
   if (e.metaKey && e.key.toLowerCase() === "n") { e.preventDefault(); newChat(); }
   if (e.metaKey && e.key === ",") { e.preventDefault(); openSettings(); }
+  if (e.metaKey && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key)) {   // 5.4: Cmd+1..9 opens that chat
+    const c = S.chats[Number(e.key) - 1];
+    if (c) { e.preventDefault(); openChatById(c.id); }
+  }
+  if (e.metaKey && (e.key === "[" || e.key === "]")) { e.preventDefault(); chatStep(e.key === "]" ? 1 : -1); }
 });
 
 // ---------------------------------------------------------------- settings
@@ -1310,6 +1428,7 @@ function fillSettings() {
   $("set-barge").checked = !!s.barge_in;
   $("set-aec").value = s.aec_mode || "auto";   // 4.9
   $("set-noise").checked = s.noise_reduction !== false;   // 5.3
+  $("set-maxchats").value = String(s.max_running_chats || 3);   // 5.4
   const um = String(s.unload_models_min ?? 5);            // 5.2
   if (![...$("set-unload").options].some((o) => o.value === um)) $("set-unload").add(new Option(`${um} minutes`, um));
   $("set-unload").value = um;
@@ -1343,6 +1462,7 @@ $("set-smart").onchange = (e) => save({ smart_turn: e.target.checked });
 $("set-barge").onchange = (e) => save({ barge_in: e.target.checked });
 $("set-aec").onchange = (e) => save({ aec_mode: e.target.value });   // 4.9
 $("set-noise").onchange = (e) => save({ noise_reduction: e.target.checked });   // 5.3
+$("set-maxchats").onchange = (e) => save({ max_running_chats: Number(e.target.value) });   // 5.4
 $("set-unload").onchange = (e) => save({ unload_models_min: Number(e.target.value) });   // 5.2
 $("set-keep").onchange = (e) => {
   const v = Number(e.target.value);
@@ -1370,7 +1490,9 @@ async function boot() {
   if (!S.state || S.state === "loading") S.state = snap.models_ready ? (snap.listening ? "listening" : "idle") : "loading";
   PROMPTS = snap.prompts || [];
   USAGE = snap.usage || {}; REMOTE = snap.remote || {}; UWIN = snap.usage_window || {}; SCHED = snap.schedules || [];
-  window.AGENTS = snap.agents || [];
+  window.ALL_AGENTS = snap.agents || [];
+  window.AGENTS = chatAgents(window.ALL_AGENTS);
+  (snap.chats || []).forEach((c) => { if ("busy" in c) CHAT_INFO[c.id] = c; });
   if (window.renderAgents && window.AGENTS.length) renderAgents($("agents-panel"), window.AGENTS);
   renderUsage(); renderRemote();
   renderChat(); renderChats(); renderState(); renderPrompts();

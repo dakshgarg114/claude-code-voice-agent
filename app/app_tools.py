@@ -135,14 +135,38 @@ def build_app_server(engine):
         return _ok("A new chat will open when this reply finishes.")
 
     @add
-    @tool("switch_chat", "Open another saved chat by id or (part of) its title. Happens right after "
-          "your current reply finishes.", {"chat": str})
+    @tool("switch_chat", "Open another saved chat by id or (part of) its title ('switch to the X "
+          "chat'). Happens right after your current reply finishes. Chats keep running in the "
+          "background, so nothing is lost by switching.", {"chat": str})
     async def switch_chat(args):
         c = find_chat(args["chat"])
         if not c:
             return _err("No saved chats.")
         engine.defer(lambda: engine.open_chat(c["id"]))
         return _ok(f"Will open '{c['title']}' when this reply finishes.")
+
+    @add
+    @tool("chats_status", "What's happening in the user's other chats ('what's happening in my other "
+          "chats?'): for each live chat, whether it is working, its current activity, unread replies, "
+          "popups waiting for an answer, and its last reply. Summarise it in a sentence or two.", {})
+    async def chats_status(_args):
+        rows = [r for r in (engine.chats_overview() if hasattr(engine, "chats_overview") else [])
+                if not r.get("active")]
+        if not rows:
+            return _ok("No other chats are open or running.")
+        lines = []
+        for r in rows:
+            state = ("waiting for a free slot" if r.get("waiting") else "working" if r.get("busy")
+                     else "failed" if r.get("failed") else "idle")
+            extra = []
+            if r.get("unread"):
+                extra.append(f"{r['unread']} unread repl{'y' if r['unread'] == 1 else 'ies'}")
+            if r.get("prompts"):
+                extra.append(f"{r['prompts']} popup(s) waiting for the user")
+            lines.append(f"- '{r['title']}': {state}" + (f" ({', '.join(extra)})" if extra else "")
+                         + (f"; now: {r['activity']}" if r.get("activity") else "")
+                         + (f"; last reply: {r['last_reply'][:160]}" if r.get("last_reply") else ""))
+        return _ok("\n".join(lines))
 
     @add
     @tool("delete_chat", "Delete a saved chat by id or title. The user must confirm in a popup "
