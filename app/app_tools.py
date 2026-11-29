@@ -253,6 +253,23 @@ def build_app_server(engine):
                    f"next reply if it changes permissions or speech.)")
 
     @add
+    @tool("set_tool_enabled", "Turn a tool on or off for Claude (Settings > Tools): a built-in tool "
+          "(Bash, Read, Edit, Write, Grep, Glob, WebSearch, WebFetch, Task, ...) or a whole MCP server by name "
+          "(e.g. 'claude.ai Gmail'). Turning one on asks the user first.", {"tool": str, "on": bool})
+    async def set_tool_enabled(args):
+        name = str(args.get("tool") or "").strip()
+        if not name:
+            return _err("Name a tool or MCP server.")
+        on = args.get("on") is not False and _bool(args.get("on", True))
+        if on:
+            ok = await engine._open_prompt({"kind": "permission", "tool": name, "label": f"Turn on {name}",
+                                            "detail": f"Let Claude use {name} again?"})
+            if ok is not True:
+                return _ok("The user didn't confirm; nothing changed.")
+        engine.set_tool_enabled(name, on)
+        return _ok(f"{name} is now {'on' if on else 'off'}. It applies from the next reply.")
+
+    @add
     @tool("set_tool_allowed", "Allow or disallow a tool without a popup when full access is off, "
           "e.g. Edit, Write, Bash.", {"tool": str, "allowed": bool})
     async def set_tool_allowed(args):

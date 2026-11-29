@@ -48,7 +48,7 @@ TTS_SR = 24000
 # Api methods the phone may call. Never Mac dialogs (choose_folder, open_vocabulary).
 ALLOWED = {
     "get_state", "send_text", "set_listening", "stop", "new_chat", "open_chat", "delete_chat",
-    "stop_chat", "chats_overview", "set_chat_model", "cli_info",
+    "stop_chat", "chats_overview", "set_chat_model", "cli_info", "tools_overview", "audio_devices",
     "update_settings", "answer_prompt", "replay", "get_recording", "get_vocabulary", "stop_agent",
     "set_mode", "get_agents", "get_agent", "message_agent", "set_direct_agent", "phone_info", "set_ui_playing",
     "rename_chat", "ws_list", "ws_read", "lib_list", "lib_read",
@@ -59,7 +59,8 @@ ALLOWED = {
 # except lib_list/lib_read (writing CLAUDE.md, agents, skills and .claude/ files in the workspace could
 # change what the agent is allowed to run; lib_start_agent spawns helpers).
 # settings the phone may not change (exposure, auth, and the permission switch stay on the Mac)
-PROTECTED_KEYS = ("phone_", "full_access", "setup_", "auto_approve_helpers")   # R6 wizard; 4.1 auto-approve
+PROTECTED_KEYS = ("phone_", "full_access", "setup_", "auto_approve_helpers",   # R6 wizard; 4.1 auto-approve
+                  "disabled_tools", "disabled_mcp", "allow", "max_agent")             # 5.9: tool permissions
 
 
 def _lan_ip() -> str | None:

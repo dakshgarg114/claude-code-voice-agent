@@ -40,6 +40,8 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
+import tools_catalog
+
 ROOT = "root"
 ROOT_NAME = "orchestrator"
 USER = "user"            # R4: the user, writing to an agent directly from its agent view
@@ -804,7 +806,9 @@ class AgentHub:
             "id": a.id, "name": a.name, "run_id": a.run_id, "token": a.token, "cwd": eng.chat["cwd"],
             "model": self._model_id(a.model) or (kind or {}).get("model") or self._model_id(eng.settings.get("model")),
             "append": self._system_append(a),
-            "tools": (kind or {}).get("tools") or None,   # built-in tools only; hub tools stay available
+            # 5.9: an explicit built-in set (Claude Code's default lacks Grep/Glob/WebFetch), minus what's
+            # off in Settings > Tools; an agent type's own list is used as the base. Hub tools stay available.
+            "tools": tools_catalog.enabled(eng.settings.get("disabled_tools"), (kind or {}).get("tools") or None),
             "full_access": bool(eng.settings.get("full_access")),
             "safe_tools": sorted(set(SAFE_TOOLS) | set(eng.settings.get("allow") or [])),
             "resume": a.session_id, "prompt": prompt,

@@ -24,6 +24,7 @@ import aec
 import fuzzy
 import intents
 import labels
+import tools_catalog
 import recordings
 import turn_end
 import vocab
@@ -76,6 +77,8 @@ DEFAULT_SETTINGS = {
     "auto_approve_helpers": False,   # 4.1: spawn_agent skips the approval popup (still logged)
     "auto_resume_after_limit": False,  # 4.4: resume paused agents just after a usage-limit reset (off = ask)
     "usage_warmup": False,       # 4.5: a tiny hidden "hi" starts the 5-hour window at launch / after each reset
+    "disabled_tools": [],        # 5.9: built-in tools turned off in Settings > Tools
+    "disabled_mcp": [],          # 5.9: MCP servers turned off in Settings > Tools
     "max_running_chats": 3,      # 5.4: chats that keep a live Claude Code process at once
     "noise_reduction": True,     # 5.3: RNNoise on the mic before VAD/STT (app/denoise.py)
     "unload_models_min": 5,      # 5.2: free the STT/VAD/TTS models after this many idle minutes (0 = never)
@@ -218,7 +221,8 @@ class Engine:
         self._model_lock = threading.Lock()  # 5.2: idle unload / reload of the voice models
         self._stt_reload = None
         self.model_stats = {"unloads": 0, "reloads": 0, "stt_reload_s": None}
-        self.cli_info: dict = {"commands": [], "models": []}   # 5.6: from Claude Code (get_server_info)
+        self.cli_info: dict = {"commands": [], "models": []}
+        self.mcp_status: list = []           # 5.9: MCP servers of the chat on screen (get_mcp_status)   # 5.6: from Claude Code (get_server_info)
 
     def extra_app_tools(self):
         """Extra in-process tools for the orchestrator (mcp__app__spawn_agent etc.)."""
@@ -361,6 +365,7 @@ class Engine:
             "orch_paused": self.orch_paused,
             "models": self.models_info(),
             "cli_info": self.cli_info,
+            "tools": self.tools_overview(),
             "chat_model": {"model": self.chat_model(), "label": self.model_label(self.chat_model()),
                            "resolved": self.chat.get("last_model")},
         }
@@ -1016,7 +1021,7 @@ class Engine:
     def _client_key(self):
         s = self.settings
         return (self.chat["id"], self.chat["cwd"], bool(s["mute"]), tuple(s["allow"]),
-                bool(s.get("full_access")), self.typing())   # 5.6: the model is switched live (set_model)
+                bool(s.get("full_access")), self.typing(), tuple(sorted(s.get("disabled_tools") or [])))   # 5.6: the model is switched live (set_model)
 
     def typing(self) -> bool:
         """R8: typing mode: no mic, no speech, written replies."""
@@ -1065,6 +1070,11 @@ class Engine:
         app_server, app_tool_names = build_app_server(self)
         # 5.1: kokoro-tts is served in-process and forwards to the one shared TTS server (engine.voice)
         opts.mcp_servers = {**opts.mcp_servers, "kokoro-tts": build_tts_server(self), "app": app_server}
+        # 5.9: the user's own MCP servers too (this kokoro-tts overrides a user-level one of the same
+        # name), and an explicit built-in tool set: Claude Code's default set no longer has Grep, Glob
+        # or WebFetch, so the tools Claude has match Settings > Tools
+        opts.strict_mcp_config = False
+        opts.tools = tools_catalog.enabled(self.settings.get("disabled_tools"))
         APP_TOOLS.clear()
         APP_TOOLS.update(app_tool_names)
         opts.system_prompt = {**opts.system_prompt,
@@ -1086,7 +1096,112 @@ class Engine:
             asyncio.get_running_loop().create_task(self._warm_voice())
         self.reader = asyncio.get_running_loop().create_task(self._read(client))
         asyncio.get_running_loop().create_task(self._remote_availability())
+        asyncio.get_running_loop().create_task(self._apply_mcp(client))
         return client
+
+    # ------------------------------------------------------------ 5.9: Settings > Tools
+
+    async def _apply_mcp(self, client):
+        """Turn off the MCP servers the user disabled, then read every server's status and tools."""
+        for name in self.settings.get("disabled_mcp") or []:
+            try:
+                await asyncio.wait_for(client.toggle_mcp_server(name, False), 10)
+            except Exception as e:
+                print(f"mcp: could not turn off {name}: {e}", flush=True)
+        await self.refresh_mcp(client)
+
+    async def refresh_mcp(self, client=None):
+        client = client or self.active.client
+        if client is None:
+            return
+        try:
+            await asyncio.sleep(1.0)
+            st = await asyncio.wait_for(client.get_mcp_status(), 15)
+        except Exception as e:
+            print(f"mcp status unavailable: {e}", flush=True)
+            return
+        servers = []
+        for x in (st or {}).get("mcpServers") or []:
+            name = x.get("name")
+            tools = [t.get("name") if isinstance(t, dict) else str(t) for t in x.get("tools") or []]
+            servers.append({"name": name, "status": x.get("status"), "scope": x.get("scope"),
+                            "kind": (x.get("config") or {}).get("type") or x.get("source"),
+                            "tools": tools[:60], "error": x.get("error")})
+        if not any(x["name"] == "app" for x in servers):
+            servers.append({"name": "app", "status": "connected", "scope": "app", "kind": "sdk",
+                            "tools": sorted(APP_TOOLS)})
+        for x in servers:
+            if x["name"] in ("kokoro-tts", "app") and x.get("kind") == "sdk":
+                x["builtin"] = True
+                if not x["tools"]:
+                    x["tools"] = ["speak", "stop", "list_voices"] if x["name"] == "kokoro-tts" else sorted(APP_TOOLS)
+        self.mcp_status = servers
+        self.emit({"type": "tools", "tools": self.tools_overview()})
+
+    def tools_overview(self) -> dict:
+        off = set(self.settings.get("disabled_mcp") or [])
+        mcp = []
+        for x in self.mcp_status:
+            label = {"kokoro-tts": "Voice (kokoro-tts)", "app": "CVA app tools"}.get(x["name"], x["name"])
+            status = "off" if x["name"] in off else (x.get("status") or "unknown")
+            mcp.append({**x, "label": label, "enabled": x["name"] not in off, "status": status,
+                        "tool_labels": [labels.describe(f"mcp__{x['name']}__{t}", {})["label"] if x["name"] != "app"
+                                        else labels.describe(f"mcp__app__{t}", {})["label"] for t in x["tools"]]})
+        return {"builtin": tools_catalog.overview(self.settings, va.SAFE_TOOLS), "mcp": mcp,
+                "full_access": bool(self.settings.get("full_access"))}
+
+    def set_tool_enabled(self, name: str, on: bool) -> dict:
+        """Turn a built-in tool or an MCP server on/off (Settings > Tools, or by voice)."""
+        name = str(name or "").strip()
+        if name in tools_catalog.all_names():
+            off = [t for t in self.settings.get("disabled_tools") or [] if t != name]
+            if not on:
+                off.append(name)
+            self.update_settings({"disabled_tools": off})      # sessions rebuild with the new tool set
+        else:
+            off = [t for t in self.settings.get("disabled_mcp") or [] if t != name]
+            if not on:
+                off.append(name)
+            self.update_settings({"disabled_mcp": off})
+
+            async def toggle():
+                for sess in list(self.sessions):
+                    if sess.client is not None:
+                        try:
+                            await asyncio.wait_for(sess.client.toggle_mcp_server(name, bool(on)), 15)
+                        except Exception as e:
+                            print(f"mcp toggle {name}: {e}", flush=True)
+                await self.refresh_mcp()
+            self._call(toggle())
+        tv = self.tools_overview()
+        self.emit({"type": "tools", "tools": tv})
+        return tv
+
+    def audio_devices(self) -> dict:
+        """5.8: the input/output the app uses (it follows the macOS defaults)."""
+        out = {"input": None, "output": None, "echo": getattr(self.listener, "aec_active", None) if self.listener else None,
+               "noise_reduction": bool(self.listener and getattr(self.listener, "denoise", False))}
+        try:
+            from coreaudio import default_input_id, default_output_id, device_name
+            out["input"] = device_name(default_input_id())
+            out["output"] = device_name(default_output_id())
+        except Exception as e:
+            out["error"] = str(e)
+        return out
+
+    def set_tool_permission(self, name: str, allowed: bool) -> dict:
+        allow = set(self.settings.get("allow") or [])
+        (allow.add if allowed else allow.discard)(name)
+        self.update_settings({"allow": sorted(allow)})
+        return self.tools_overview()
+
+    def _tool_off(self, name: str) -> bool:
+        if tools_catalog.is_disabled(name, self.settings.get("disabled_tools")):
+            return True
+        if name.startswith("mcp__"):
+            server = name.split("__")[1] if name.count("__") >= 2 else ""
+            return server in (self.settings.get("disabled_mcp") or [])
+        return False
 
     async def _warm_voice(self):
         try:
@@ -1100,6 +1215,9 @@ class Engine:
         popup the user answers by click or voice. AskUserQuestion always becomes a popup."""
         from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
+        if self._tool_off(name):        # 5.9: turned off in Settings > Tools
+            return PermissionResultDeny(message=f"{name} is turned off in the app's Settings > Tools. Tell the "
+                                        "user, and don't retry it.")
         if self.typing() and not getattr(ctx, "agent_id", None) and name.startswith("mcp__kokoro-tts__"):
             return PermissionResultDeny(message="Typing mode: speech is off. Reply in writing instead.")
         if self.turn_mode == "background" and not getattr(ctx, "agent_id", None) and (

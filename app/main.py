@@ -208,6 +208,22 @@ class Api:
     def cli_info(self):                    # 5.6: slash commands + models for the composer
         return self._engine.cli_info
 
+    def tools_overview(self):              # 5.9: Settings > Tools
+        return self._engine.tools_overview()
+
+    def set_tool_enabled(self, name, on):
+        return self._engine.set_tool_enabled(str(name), bool(on))
+
+    def set_tool_permission(self, name, allowed):
+        return self._engine.set_tool_permission(str(name), bool(allowed))
+
+    def refresh_tools(self):
+        self._engine._call(self._engine.refresh_mcp())
+        return self._engine.tools_overview()
+
+    def audio_devices(self):               # 5.8: Settings > Audio
+        return self._engine.audio_devices()
+
     def update_settings(self, changes):
         res = self._engine.update_settings(changes or {})
         if self._phone and self._engine.phone is None and any(k.startswith("phone_") for k in (changes or {})):

@@ -299,6 +299,32 @@ dialog::backdrop { background: rgba(20, 18, 15, .35); }
 .dlg-head { display: flex; align-items: center; padding: 16px 18px 6px; }
 .dlg-head h2 { font: 500 17px/1.3 var(--sans); margin: 0; flex: 1; }
 .dlg-body { padding: 6px 18px 18px; max-height: 72vh; overflow-y: auto; }
+/* 5.8: settings tabs; 5.9: tools tab */
+.stabs { display: flex; gap: 4px; padding: 4px 14px 8px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+.stabs button { flex: none; font-size: 13px; padding: 6px 11px; border-radius: 8px; color: var(--text-2); white-space: nowrap; }
+.stabs button.on { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+.dlg-body [data-tab].off-tab { display: none !important; }
+#settings { width: min(640px, 94vw); }
+.dlg-body { min-height: 300px; }
+.tools-panel h4 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-3); margin: 14px 0 6px; font-weight: 600; }
+.tools-panel .tp-note { font-size: 12.5px; color: var(--text-3); margin: 4px 0 8px; }
+.tp-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.tp-row .tp-main { flex: 1; min-width: 0; }
+.tp-row .tp-main b { font-weight: 500; font-size: 13.5px; color: var(--text); }
+.tp-row .tp-main small { display: block; font-size: 12px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; }
+.tp-row .tp-main code { font-size: 11.5px; color: var(--text-3); margin-left: 6px; }
+.tp-perm { font-size: 12px; padding: 4px 6px; }
+.tp-badge { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: var(--surface-2); color: var(--text-3); white-space: nowrap; }
+.tp-badge.connected { background: rgba(47,168,79,.14); color: #2a8a45; }
+.tp-badge.failed, .tp-badge.needs-auth { background: var(--warn-soft); color: var(--warn); }
+.tp-server { border: 1px solid var(--border); border-radius: 10px; padding: 4px 12px; margin-bottom: 8px; }
+.tp-server .tp-row { border-bottom: none; }
+.tp-server details { font-size: 12px; color: var(--text-3); padding: 0 0 8px; }
+.tp-server details summary { cursor: pointer; }
+.tp-server details li { margin: 2px 0; }
+.phone .stabs { flex-wrap: wrap; overflow: visible; }
+.phone .stabs button { min-height: 44px; }
+.phone .tp-perm { min-height: 44px; }
 .field { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--border); }
 .field:last-child { border-bottom: 0; }
 .field .label { flex: 1; min-width: 0; }
@@ -585,53 +611,65 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
     <h2>Settings</h2>
     <button class="icon-btn" id="settings-close" title="Close"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </div>
+  <div class="stabs" id="stabs" role="tablist">
+    <button data-stab="general" class="on">General</button><button data-stab="audio">Audio</button>
+    <button data-stab="recording">Recording</button><button data-stab="permissions">Permissions &amp; Security</button>
+    <button data-stab="tools">Tools</button><button data-stab="advanced">Advanced</button>
+  </div>
   <div class="dlg-body">
-    <div class="field">
+    <div class="field" data-tab="general">
+      <div class="label"><b>Mode</b><small>Voice: talk and hear the replies. Typing: type and read; no mic, no speech.</small></div>
+      <select id="set-mode" class="btn"><option value="voice">Voice</option><option value="typing">Typing</option></select>
+    </div>
+    <div class="field" data-tab="audio">
+      <div class="label"><b>Devices</b><small id="set-devices">The app uses the Mac's current input and output (it follows them when they change; pick them in System Settings &gt; Sound).</small></div>
+    </div>
+    <div class="field" data-tab="general">
       <div class="label"><b>Workspace folder</b><span class="folder-path" id="set-folder"></span></div>
       <button class="btn" id="set-folder-btn">Choose…</button>
     </div>
-    <div class="field">
+    <div class="field" data-tab="general">
       <div class="label"><b>Speak replies</b><small>Read Claude's answers aloud</small></div>
       <label class="switch"><input type="checkbox" id="set-speak"><span class="track"></span></label>
     </div>
-    <div class="field">
+    <div class="field" data-tab="audio">
       <div class="label"><b>Mic on at launch</b><small>Start listening when the app opens</small></div>
       <label class="switch"><input type="checkbox" id="set-autolisten"><span class="track"></span></label>
     </div>
-    <div class="field">
+    <div class="field" data-tab="audio">
       <div class="label"><b>Pause to send</b><small id="set-silence-label">1.0 s of silence ends your turn</small></div>
       <input type="range" id="set-silence" min="0.5" max="2.5" step="0.1">
     </div>
-    <div class="field">
+    <div class="field" data-tab="audio">
       <div class="label"><b>Live transcription</b><small>Show your words while you speak</small></div>
       <label class="switch"><input type="checkbox" id="set-live"><span class="track"></span></label>
     </div>
-    <div class="field">
+    <div class="field" data-tab="audio">
       <div class="label"><b>Smart end of turn</b><small>At a pause that sounds unfinished (“and…”, “um”), wait about 3 s before sending</small></div>
       <label class="switch"><input type="checkbox" id="set-smart"><span class="track"></span></label>
     </div>
-    <div class="field">
+    <div class="field" data-tab="audio">
       <div class="label"><b>Barge-in</b><small>Talking over Claude stops it. Works on speakers too, with echo cancellation; off = the mic is ignored while Claude speaks</small></div>
       <label class="switch"><input type="checkbox" id="set-barge"><span class="track"></span></label>
     </div>
-    <div class="field">
+    <div class="field" data-tab="audio">
       <div class="label"><b>Echo cancellation</b><small>How barge-in keeps Claude's own voice out of the mic. Auto uses macOS voice processing when available, else the echo gate</small></div>
       <select id="set-aec" class="btn">
         <option value="auto">Auto</option><option value="vpio">Voice processing</option><option value="gate">Echo gate</option>
       </select>
     </div>
-    <div class="field">
+    <div class="field" data-tab="advanced">
       <div class="label"><b>Running chats at once</b><small>Chats keep working in the background when you switch. This many may keep a live Claude Code session at once (idle ones give theirs up first; a chat beyond the limit waits).</small></div>
       <select id="set-maxchats" class="btn">
         <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option>
         <option value="5">5</option><option value="6">6</option><option value="8">8</option><option value="10">10</option>
       </select>
     </div>
-    <div class="field">
+    <div class="field" data-tab="audio">
       <div class="label"><b>Noise reduction</b><small>Remove background noise (fans, typing, street) from the mic before speech detection and transcription</small></div>
       <label class="switch"><input type="checkbox" id="set-noise"><span class="track"></span></label>
     </div>
-    <div class="field">
+    <div class="field" data-tab="advanced">
       <div class="label"><b>Unload voice models after</b><small>Free the speech recognition and voice models' memory (about 2 GB) when they haven't been used for a while. They load again in a second or two when you next talk or Claude next speaks; nothing you say is lost.</small></div>
       <select id="set-unload" class="btn">
         <option value="0">Never</option><option value="1">1 minute</option><option value="2">2 minutes</option>
@@ -639,57 +677,61 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
         <option value="30">30 minutes</option><option value="60">1 hour</option>
       </select>
     </div>
-    <div class="field">
+    <div class="field" data-tab="recording">
       <div class="label"><b>Keep my recordings</b><small>Each thing you say is saved as audio next to its transcript (play button on your message)</small></div>
       <select id="set-keep" class="btn">
         <option value="-1">Don't record</option><option value="0">Forever</option><option value="1">1 day</option>
         <option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option>
       </select>
     </div>
-    <div class="field">
+    <div class="field" data-tab="audio">
       <div class="label"><b>Custom vocabulary</b><small id="set-vocab-label">Fixes for words speech recognition gets wrong. Claude adds entries when you correct it.</small></div>
       <button class="btn" id="set-vocab-btn">Edit…</button>
     </div>
-    <div class="field">
+    <div class="field" data-tab="permissions">
       <div class="label"><b>Full access</b><small>Claude (and the helpers it starts) may use every tool without asking. Off: tools outside the list below ask with a popup.</small></div>
       <label class="switch"><input type="checkbox" id="set-full"><span class="track"></span></label>
     </div>
-    <div class="field">
+    <div class="field" data-tab="permissions">
       <div class="label"><b>Auto-approve helper agents</b><small>Helpers start without the approval popup (they still show in the agent tree). Off: every new helper asks first.</small></div>
       <label class="switch"><input type="checkbox" id="set-autoapprove"><span class="track"></span></label>
     </div>
-    <div class="field">
+    <div class="field" data-tab="advanced">
       <div class="label"><b>Auto-resume after usage limit</b><small>When a usage limit stops Claude or a helper, carry on by itself just after the reset. Off: the chat asks “Resume?” at the reset.</small></div>
       <label class="switch"><input type="checkbox" id="set-autoresume"><span class="track"></span></label>
     </div>
-    <div class="field">
+    <div class="field" data-tab="advanced">
       <div class="label"><b>Warm up usage window</b><small>The 5-hour window starts at your first message. With this on, the app sends a tiny hidden “hi” (cheapest model) at launch and just after each reset, so the clock is already running when you start.</small></div>
       <label class="switch"><input type="checkbox" id="set-warmup"><span class="track"></span></label>
     </div>
-    <div class="field">
-      <div class="label"><b>Extra permissions</b><small>Claude can always read files and search. Allow these without a popup:</small>
-        <div class="tools" id="set-tools" style="margin-top:8px">
-          <button class="tool-toggle" data-tool="Edit">Edit files</button>
-          <button class="tool-toggle" data-tool="Write">Create files</button>
-          <button class="tool-toggle" data-tool="Bash">Run commands</button>
-        </div>
-      </div>
+    <div class="field" data-tab="permissions">
+      <div class="label"><b>Tool permissions</b><small>Which tools Claude may use, and which ask first, are in the Tools tab.</small></div>
+      <button class="btn" id="set-to-tools">Tools…</button>
     </div>
-    <div class="field" id="phone-fields">
+    <div class="field" data-tab="permissions">
+      <div class="label"><b>Helper agents at once</b><small>How many helper agents may be active at the same time</small></div>
+      <select id="set-maxagents" class="btn"><option value="0">None</option><option value="2">2</option><option value="4">4</option><option value="6">6</option><option value="8">8</option><option value="10">10</option><option value="15">15</option><option value="20">20</option></select>
+    </div>
+    <div class="field" data-tab="permissions">
+      <div class="label"><b>Helper tree depth</b><small>How many levels deep helpers may start their own helpers</small></div>
+      <select id="set-maxdepth" class="btn"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select>
+    </div>
+    <div class="field" data-tab="permissions" id="phone-fields">
       <div class="label"><b>Phone access</b><small>Use the app from your phone's browser (see README, Phone / Tailscale). Anyone with the link can control Claude on this Mac.</small></div>
       <label class="switch"><input type="checkbox" id="set-phone"><span class="track"></span></label>
     </div>
-    <div class="field">
+    <div class="field" data-tab="permissions">
       <div class="label"><b>Allow LAN / Tailscale</b><small>Listen on the network, not only this Mac. Not needed with <code>tailscale serve</code>.</small></div>
       <label class="switch"><input type="checkbox" id="set-phone-lan"><span class="track"></span></label>
     </div>
-    <div class="field">
+    <div class="field" data-tab="permissions">
       <div class="label"><b>Phone link</b><span class="folder-path" id="set-phone-url" style="user-select:all;white-space:pre-line;word-break:break-all">Off</span></div>
     </div>
-    <div class="field">
+    <div class="field" data-tab="general">
       <div class="label"><b>Setup</b><small>Workspace folder, speech models, microphone, voice test and defaults</small></div>
       <button class="btn" id="set-wizard-btn">Run setup again</button>
     </div>
+    <div class="tools-panel" data-tab="tools" id="tools-panel"><div class="empty-list">Loading the tools…</div></div>
   </div>
 </dialog>
 
@@ -1322,6 +1364,9 @@ window.__engine = (ev) => {
       else renderChats();
       break;
     }
+    case "tools":         // 5.9
+      TOOLS = ev.tools; if (dlg.open && SET_TAB === "tools") renderTools();
+      break;
     case "cli_info":      // 5.6
       CLI = { commands: ev.commands || [], models: ev.models || [] };
       break;
@@ -1625,6 +1670,11 @@ function fillSettings() {
   $("set-aec").value = s.aec_mode || "auto";   // 4.9
   $("set-noise").checked = s.noise_reduction !== false;   // 5.3
   $("set-maxchats").value = String(s.max_running_chats || 3);   // 5.4
+  $("set-mode").value = s.mode === "typing" ? "typing" : "voice";   // 5.8
+  const ma = String(s.max_agents ?? 6); if (![...$("set-maxagents").options].some((o) => o.value === ma)) $("set-maxagents").add(new Option(ma, ma));
+  $("set-maxagents").value = ma;
+  $("set-maxdepth").value = String(s.max_agent_depth || 3);
+  $("set-maxagents").disabled = $("set-maxdepth").disabled = !!window.__PHONE;
   const um = String(s.unload_models_min ?? 5);            // 5.2
   if (![...$("set-unload").options].some((o) => o.value === um)) $("set-unload").add(new Option(`${um} minutes`, um));
   $("set-unload").value = um;
@@ -1634,7 +1684,60 @@ function fillSettings() {
   $("set-silence-label").textContent = `${Number(s.silence).toFixed(1)} s of silence ends your turn`;
   document.querySelectorAll(".tool-toggle").forEach((b) => b.classList.toggle("on", (s.allow || []).includes(b.dataset.tool)));
 }
-function openSettings() { if (isPhone()) closeSheets(); fillSettings(); fillPhone(); dlg.showModal(); }
+function openSettings(tab) { if (isPhone()) closeSheets(); fillSettings(); fillPhone(); dlg.showModal(); showSettingsTab(tab || SET_TAB); }
+// 5.8: settings tabs
+let SET_TAB = "general";
+function showSettingsTab(tab) {
+  SET_TAB = tab;
+  document.querySelectorAll("#stabs [data-stab]").forEach((b) => b.classList.toggle("on", b.dataset.stab === tab));
+  document.querySelectorAll("#settings .dlg-body [data-tab]").forEach((f) => f.classList.toggle("off-tab", f.dataset.tab !== tab));
+  if (tab === "tools") loadTools();
+  if (tab === "audio") fillDevices();
+}
+document.querySelectorAll("#stabs [data-stab]").forEach((b) => b.onclick = () => showSettingsTab(b.dataset.stab));
+async function fillDevices() {
+  if (!api || !api.audio_devices) return;
+  const d = await api.audio_devices() || {};
+  const parts = [];
+  if (d.input) parts.push(`Microphone: ${d.input}`);
+  if (d.output) parts.push(`Speaker: ${d.output}`);
+  $("set-devices").textContent = (parts.length ? parts.join(" · ") + ". " : "") +
+    "The app follows the Mac's current input and output when they change (pick them in System Settings > Sound).";
+}
+// 5.9: the Tools tab
+let TOOLS = null;
+async function loadTools(refresh) {
+  if (!api) return;
+  TOOLS = await (refresh && api.refresh_tools ? api.refresh_tools() : api.tools_overview());
+  renderTools();
+}
+function renderTools() {
+  const box = $("tools-panel");
+  if (!box || !TOOLS) return;
+  const phone = !!window.__PHONE;
+  const permSel = (t) => {
+    if (t.permission === "always") return `<span class="tp-badge" title="Read-only or harmless: never asks">Always allowed</span>`;
+    if (t.permission === "full") return `<span class="tp-badge" title="Full access is on">Full access</span>`;
+    return `<select class="btn tp-perm" data-perm="${esc(t.name)}"${phone ? " disabled" : ""}><option value="ask"${t.permission === "ask" ? " selected" : ""}>Asks first</option><option value="allowed"${t.permission === "allowed" ? " selected" : ""}>Allowed</option></select>`;
+  };
+  const sw = (attr, name, on) => `<label class="switch"><input type="checkbox" ${attr}="${esc(name)}"${on ? " checked" : ""}${phone ? " disabled" : ""}><span class="track"></span></label>`;
+  let h = `<div class="tp-note">Every tool Claude can use in this app. Turned off = Claude doesn't have it at all. ` +
+    (TOOLS.full_access ? "Full access is on, so nothing asks first." : "“Asks first” tools show a popup you answer by voice or click.") + `</div>`;
+  h += `<h4>Built-in tools</h4>` + TOOLS.builtin.map((t) => `<div class="tp-row" data-tool="${esc(t.name)}"><div class="tp-main"><b>${esc(t.label)}</b><code>${esc(t.name)}</code><small>${esc(t.description || "")}</small></div>` +
+    (t.enabled ? permSel(t) : "") + sw("data-ton", t.name, t.enabled) + `</div>`).join("");
+  h += `<h4>MCP servers <button class="btn" id="tp-refresh" style="float:right;font-size:11.5px;padding:2px 8px;text-transform:none">Refresh</button></h4>`;
+  if (!TOOLS.mcp.length) h += `<div class="tp-note">No MCP servers yet (they show up once a Claude session has started).</div>`;
+  h += TOOLS.mcp.map((m) => `<div class="tp-server" data-server="${esc(m.name)}"><div class="tp-row"><div class="tp-main"><b>${esc(m.label)}</b>` +
+    `<small>${m.builtin ? "Part of the app" : esc(m.scope || "")}${m.error ? " · " + esc(m.error) : ""}</small></div>` +
+    `<span class="tp-badge ${esc(m.status || "")}">${esc(m.status || "unknown")}</span>` + (m.builtin ? "" : sw("data-mon", m.name, m.enabled)) + `</div>` +
+    (m.tools && m.tools.length ? `<details><summary>${m.tools.length} tool${m.tools.length === 1 ? "" : "s"}</summary><ul>${m.tools.map((t, i) => `<li>${esc((m.tool_labels || [])[i] || t)} <code>${esc(t)}</code></li>`).join("")}</ul></details>` : "") +
+    `</div>`).join("");
+  box.innerHTML = h;
+  box.querySelectorAll("[data-ton]").forEach((c) => c.onchange = async () => { TOOLS = await api.set_tool_enabled(c.dataset.ton, c.checked); renderTools(); });
+  box.querySelectorAll("[data-mon]").forEach((c) => c.onchange = async () => { TOOLS = await api.set_tool_enabled(c.dataset.mon, c.checked); renderTools(); });
+  box.querySelectorAll("[data-perm]").forEach((c) => c.onchange = async () => { TOOLS = await api.set_tool_permission(c.dataset.perm, c.value === "allowed"); S.settings.allow = (S.settings.allow || []); renderTools(); });
+  const rf = $("tp-refresh"); if (rf) rf.onclick = () => loadTools(true);
+}
 async function fillPhone() {   // item 15
   const p = (api.phone_info && await api.phone_info()) || {};
   $("set-phone").checked = !!p.enabled;
@@ -1659,6 +1762,10 @@ $("set-barge").onchange = (e) => save({ barge_in: e.target.checked });
 $("set-aec").onchange = (e) => save({ aec_mode: e.target.value });   // 4.9
 $("set-noise").onchange = (e) => save({ noise_reduction: e.target.checked });   // 5.3
 $("set-maxchats").onchange = (e) => save({ max_running_chats: Number(e.target.value) });   // 5.4
+$("set-mode").onchange = (e) => { api.set_mode(e.target.value); };   // 5.8
+$("set-maxagents").onchange = (e) => save({ max_agents: Number(e.target.value) });
+$("set-maxdepth").onchange = (e) => save({ max_agent_depth: Number(e.target.value) });
+$("set-to-tools").onclick = () => showSettingsTab("tools");
 $("set-unload").onchange = (e) => save({ unload_models_min: Number(e.target.value) });   // 5.2
 $("set-keep").onchange = (e) => {
   const v = Number(e.target.value);

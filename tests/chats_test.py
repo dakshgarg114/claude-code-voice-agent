@@ -69,6 +69,14 @@ class FakeClient:
     async def set_model(self, model=None):
         self.models.append(model)
 
+    async def toggle_mcp_server(self, name, enabled):
+        self.toggled = getattr(self, "toggled", []) + [(name, enabled)]
+
+    async def get_mcp_status(self):
+        return {"mcpServers": [{"name": "kokoro-tts", "status": "connected", "config": {"type": "sdk"}, "tools": [{"name": "speak"}]},
+                               {"name": "github", "status": "failed", "scope": "user", "config": {"type": "stdio"},
+                                "error": "spawn ENOENT", "tools": []}]}
+
     async def connect(self):
         self.ctx_chat = ENGINE._cur().id      # the chat whose context the client was created in
 
@@ -305,6 +313,29 @@ def main():
     r = asyncio.run_coroutine_threadsafe(tools["switch_model"]({"model": "opus"}), eng.loop).result(5)
     check("5.6 voice: switch_model ('switch to Opus')", sb.chat.get("model") == "opus" and "Opus" in r["content"][0]["text"])
     eng.set_chat_model("default")
+
+    # 5.9: the tool set matches Settings > Tools
+    opts = sb.client.options
+    check("5.9 sessions get an explicit tool set with Grep, Glob and WebFetch", all(t in opts.tools for t in ("Grep", "Glob", "WebFetch", "Bash"))
+          and opts.strict_mcp_config is False, opts.tools)
+    old_client = sb.client
+    eng.set_tool_enabled("Grep", False)
+    eng.send_text("after grep off")
+    check("5.9 turning Grep off rebuilds the session without it", wait_for(lambda: sb.client is not old_client and sb.client is not None
+          and "Grep" not in sb.client.options.tools, 8))
+    from claude_agent_sdk import PermissionResultDeny
+    r = asyncio.run_coroutine_threadsafe(eng._can_use_tool("Grep", {}, SimpleNamespace(agent_id=None)), eng.loop).result(5)
+    check("5.9 a turned-off tool is refused even if asked for", isinstance(r, PermissionResultDeny))
+    eng.set_tool_enabled("Grep", True)
+    eng.set_tool_enabled("github", False)
+    check("5.9 turning an MCP server off toggles it on the live sessions", wait_for(lambda: ("github", False) in getattr(sb.client, "toggled", []), 8)
+          and "github" in eng.settings["disabled_mcp"])
+    tv = eng.tools_overview()
+    gh = next((m for m in tv["mcp"] if m["name"] == "github"), None)
+    check("5.9 overview lists built-ins and MCP servers with status", any(t["name"] == "Grep" for t in tv["builtin"])
+          and gh and gh["status"] == "off" and gh["enabled"] is False
+          and any(m["name"] == "kokoro-tts" and m.get("builtin") for m in tv["mcp"]), [(m["name"], m["status"]) for m in tv["mcp"]])
+    eng.set_tool_enabled("github", True)
 
     # running-chats limit: idle background chats give up their process first
     eng.update_settings({"max_running_chats": 2})

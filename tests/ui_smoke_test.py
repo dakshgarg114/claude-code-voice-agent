@@ -308,9 +308,71 @@ R5_CHATS_JS = r"""
 """
 
 
+R5_SETTINGS_JS = r"""
+(() => {
+  const out = {};
+  openSettings("general");
+  const vis = () => [...document.querySelectorAll("#settings .dlg-body [data-tab]")].filter((f) => !f.classList.contains("off-tab") && f.offsetParent !== null);
+  const has = (id) => vis().some((f) => f.querySelector("#" + id));
+  out.tabs = [...document.querySelectorAll("#stabs [data-stab]")].map((b) => b.textContent).join("|") === "General|Audio|Recording|Permissions & Security|Tools|Advanced";
+  out.general = has("set-speak") && has("set-mode") && has("set-folder") && !has("set-barge");
+  showSettingsTab("audio");
+  out.audio = has("set-barge") && has("set-aec") && has("set-silence") && has("set-smart") && has("set-live") && has("set-noise") && has("set-devices") && !has("set-speak");
+  showSettingsTab("recording");
+  out.recording = has("set-keep") && vis().length === 1;
+  showSettingsTab("permissions");
+  out.permissions = has("set-full") && has("set-autoapprove") && has("set-maxagents") && has("set-maxdepth") && has("set-phone") && has("set-phone-lan");
+  showSettingsTab("advanced");
+  out.advanced = has("set-warmup") && has("set-autoresume") && has("set-unload") && has("set-maxchats");
+  return JSON.stringify(out);
+})()
+"""
+
+R5_TOOLS_JS = r"""
+(() => {
+  const out = {};
+  showSettingsTab("tools");
+  return "ok";
+})()
+"""
+
+R5_TOOLS_JS2 = r"""
+(() => {
+  const out = {};
+  const rows = [...document.querySelectorAll("#tools-panel .tp-row[data-tool]")].map((r) => r.dataset.tool);
+  out.builtin_listed = ["Bash", "Read", "Edit", "Write", "Grep", "Glob", "WebSearch", "WebFetch", "Task"].every((t) => rows.includes(t));
+  const grep = document.querySelector('#tools-panel .tp-row[data-tool="Grep"]');
+  out.grep_always = grep && grep.textContent.includes("Always allowed") && grep.querySelector("[data-ton]").checked;
+  const bash = document.querySelector('#tools-panel .tp-row[data-tool="Bash"]');
+  out.bash_asks = !!bash && !!bash.querySelector("[data-perm]");
+  window.__engine({type: "tools", tools: {...TOOLS, mcp: [
+    {name: "kokoro-tts", label: "Voice (kokoro-tts)", status: "connected", builtin: true, enabled: true, tools: ["speak", "stop"], tool_labels: ["Speak", "Stop speaking"]},
+    {name: "claude.ai Gmail", label: "claude.ai Gmail", status: "needs-auth", scope: "claudeai", enabled: true, tools: []},
+    {name: "github", label: "github", status: "failed", scope: "user", enabled: false, error: "spawn ENOENT", tools: ["create_issue"], tool_labels: ["Github › create issue"]}]}});
+  const servers = [...document.querySelectorAll("#tools-panel .tp-server")];
+  out.mcp_listed = servers.length === 3 && servers[0].textContent.includes("connected") && servers[1].textContent.includes("needs-auth")
+    && servers[2].textContent.includes("failed") && servers[2].textContent.includes("spawn ENOENT");
+  out.mcp_toggles = !servers[0].querySelector("[data-mon]") && servers[1].querySelector("[data-mon]").checked && !servers[2].querySelector("[data-mon]").checked;
+  out.mcp_tools = servers[2].querySelector("details").textContent.includes("Github › create issue");
+  return JSON.stringify(out);
+})()
+"""
+
+
 def round5_checks(win, engine):
     try:                       # a JS error must fail the test, not hang it
-        return json.loads(win.evaluate_js(R5_CHATS_JS))
+        out = json.loads(win.evaluate_js(R5_CHATS_JS))
+        out.update(json.loads(win.evaluate_js(R5_SETTINGS_JS)))
+        win.evaluate_js(R5_TOOLS_JS)
+        time.sleep(1.0)
+        out.update(json.loads(win.evaluate_js(R5_TOOLS_JS2)))
+        # turning a tool off from the Tools tab reaches the engine (and the session's tool list)
+        win.evaluate_js('(() => { const c = document.querySelector(\'#tools-panel [data-ton="WebFetch"]\'); c.checked = false; c.dispatchEvent(new Event("change")); })()')
+        time.sleep(1.0)
+        out["tool_off_saved"] = "WebFetch" in (engine.settings.get("disabled_tools") or [])
+        engine.set_tool_enabled("WebFetch", True)
+        win.evaluate_js('document.getElementById("settings").close()')
+        return out
     except Exception as e:
         return {"js_error": str(e)[:300]}
 

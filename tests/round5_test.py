@@ -506,6 +506,30 @@ def tools():
     check("5.7 a speak call is a spoken line, not a tool line", eng.chat["messages"][-1]["kind"] == "speech" and len(eng.chat["messages"]) == n + 1)
 
 
+# ---------------------------------------------------------------- 5.9 tools catalogue
+
+@group
+def catalog():
+    import tools_catalog as tc
+    import voice_agent as va
+    en = tc.enabled([])
+    check("5.9 the explicit set has Grep, Glob, WebFetch (Claude Code's default lacks them)",
+          all(t in en for t in ("Grep", "Glob", "WebFetch", "Read", "Bash", "AskUserQuestion")))
+    check("5.9 turning a tool off removes it and its tied names", "Bash" not in tc.enabled(["Bash"])
+          and "BashOutput" not in tc.enabled(["Bash"]) and "Agent" not in tc.enabled(["Task"]))
+    check("5.9 an agent type's list is the base (Grep added to old Glob-only lists)",
+          tc.enabled([], ["Read", "Glob"]) == ["Read", "Glob", "Grep"])
+    rows = {r["name"]: r for r in tc.overview({"allow": ["Edit"], "disabled_tools": ["WebFetch"]}, va.SAFE_TOOLS)}
+    check("5.9 overview: safe tools always allowed, others ask or are allowed, off is off",
+          rows["Grep"]["permission"] == "always" and rows["Edit"]["permission"] == "allowed"
+          and rows["Bash"]["permission"] == "ask" and rows["WebFetch"]["enabled"] is False and "Agent" not in rows)
+    check("5.9 full access shows as such", tc.overview({"full_access": True}, va.SAFE_TOOLS)[0]["permission"] == "full")
+    import web_server
+    check("5.9 the phone can't change tool permissions", all(k.startswith(web_server.PROTECTED_KEYS)
+          for k in ("disabled_tools", "disabled_mcp", "allow", "max_agents", "max_agent_depth"))
+          and "set_tool_enabled" not in web_server.ALLOWED)
+
+
 def main():
     want = [a for a in sys.argv[1:] if not a.startswith("-")] or list(GROUPS)
     for name in want:
