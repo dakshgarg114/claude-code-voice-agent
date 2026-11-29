@@ -1,26 +1,43 @@
-"""Items 9 + 11: multi-agent orchestration.
+"""Items 9 + 11: multi-agent orchestration; 4.3: helpers run detached and survive app restarts.
 
 The voice agent (the Engine's main session) is the root of a tree of helper agents. Every helper is
-its own Claude Code session (ClaudeSDKClient) with its own reader over receive_messages(). The app is
-the message hub: agents talk to their parent, children and siblings through hub tools, and every new
-agent needs the user's approval first (a popup answered by click or voice).
+its own Claude Code session, run by a detached process (app/agent_runner.py, its own process session)
+so it keeps working when the app quits or crashes. Its state, transcript and session id are kept in
+<data dir>/agents/<id>/ (agent.json written here, runner.json + log.jsonl by the runner), and the app
+talks to the runner over a local socket. When the app starts again it reattaches to runners that are
+still running; helpers that died while the app was down are never resumed automatically: a popup per
+helper asks "Continue from where it left off?" (Continue / Discard).
+
+The app is the message hub: agents talk to their parent, children and siblings through hub tools, and
+every new agent needs the user's approval first (a popup answered by click or voice), unless the
+"Auto-approve helper agents" setting is on (4.1).
 
 Tools (same set for every agent, bound to the calling agent):
   root (orchestrator):  mcp__app__spawn_agent, mcp__app__message_agent, mcp__app__list_agents,
-                        mcp__app__get_agent_result, mcp__app__stop_agent   (via engine.extra_app_tools)
-  helpers:              mcp__hub__spawn_agent ... (an in-process SDK MCP server "hub" per helper)
+                        mcp__app__get_agent_result, mcp__app__stop_agent, mcp__app__notify_when_done
+  helpers:              mcp__hub__spawn_agent ... (an SDK MCP server "hub" inside each runner whose
+                        calls come back here as requests)
 
 When a helper finishes (a turn ends and it has no active children) its result goes to its parent
 automatically. For the root (R1) that is engine.send_background(...): a silent background turn the
 orchestrator receives as context (nothing shown, nothing spoken), queued until it is idle. Only when
-the spawn asked for notify_when_done=true is it a turn the orchestrator answers out loud.
+notify is set (spawn with notify_when_done=true, or the notify_when_done tool later) is it a turn the
+orchestrator answers out loud.
 """
 
 import asyncio
+import json
+import os
 import re
+import secrets
+import signal
+import subprocess
+import sys
 import threading
 import time
 import traceback
+import uuid
+from pathlib import Path
 from types import SimpleNamespace
 
 ROOT = "root"
@@ -30,6 +47,9 @@ USER_TAG = "[Message from the user directly, not from the orchestrator]"
 ACTIVE = ("waiting_approval", "running", "idle")
 MAX_LOG = 400
 RESULT_CHARS = 4000
+RUNNER = Path(__file__).resolve().parent / "agent_runner.py"
+CONTINUE_PROMPT = ("[The voice app was restarted and your work was interrupted. Continue where you left off "
+                   "with your task; when you're done, end with your result as usual.]")
 
 
 def _ok(text: str) -> dict:
@@ -45,26 +65,55 @@ def _truthy(v) -> bool:
 
 
 def _detail(name: str, inp: dict) -> str:
-    try:
-        from engine import _tool_detail
-        return _tool_detail(name, inp or {})
-    except Exception:
-        return ""
+    from labels import tool_detail
+    return tool_detail(name, inp or {})
 
 
 def _label(name: str, inp: dict) -> str:
-    if name.startswith(("mcp__hub__", "mcp__app__")):
-        short = name.split("__", 2)[2]
-        if short == "spawn_agent":
-            return f"Asked for a helper '{inp.get('name', '')}'"
-        if short == "message_agent":
-            return f"Messaged {inp.get('to', '')}"
-        return short.replace("_", " ").capitalize()
+    from labels import tool_label
+    return tool_label(name, inp or {})
+
+
+def _write_json(path: Path, data):
+    tmp = Path(str(path) + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1))
+    tmp.replace(path)
+
+
+def _read_json(path: Path):
     try:
-        from engine import _tool_label
-        return _tool_label(name, inp or {})
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def _json_schema(schema) -> dict:
+    """An SDK tool's input schema as plain JSON schema (simple {"name": str} dicts are converted)."""
+    if isinstance(schema, dict) and schema.get("type") == "object":
+        return schema
+    types = {str: "string", int: "integer", float: "number", bool: "boolean", list: "array", dict: "object"}
+    props = {k: {"type": types.get(v, "string")} for k, v in (schema or {}).items()}
+    return {"type": "object", "properties": props, "required": list(props)}
+
+
+def _pid_alive(pid) -> bool:
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _is_runner(pid, adir) -> bool:
+    """pid is alive and is our agent runner for this folder (not a reused pid)."""
+    if not _pid_alive(pid):
+        return False
+    try:
+        out = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(int(pid))], capture_output=True,
+                             text=True, timeout=3).stdout
     except Exception:
-        return name
+        return True
+    return "agent_runner.py" in out and str(adir) in out
 
 
 def _parse_agent_file(text: str) -> tuple[dict, str]:
@@ -99,11 +148,15 @@ def load_agent_type(cwd, name: str) -> dict | None:
 
 
 class Agent:
+    META = ("id", "name", "parent", "depth", "task", "why", "agent_type", "notify", "status", "activity",
+            "result", "last_text", "created", "ended", "session_id", "reported", "turn_from", "cost",
+            "run_id", "handled", "archived", "paused")
+
     def __init__(self, aid, name, parent, depth, task, why, agent_type=None, notify=False):
         self.id, self.name, self.parent, self.depth = aid, name, parent, depth
         self.task, self.why = task, why
         self.agent_type = agent_type      # R5: a .claude/agents/ type, or None for a general helper
-        self.notify = bool(notify)        # R1: the user asked to be told when it's done
+        self.notify = bool(notify)        # R1/4.2: the user asked to be told when it's done
         self.status = "waiting_approval"
         self.activity = "Waiting for your approval"
         self.result = None
@@ -111,27 +164,59 @@ class Agent:
         self.messages: list[dict] = []
         self.created = time.time()
         self.ended = None
-        self.client = None
-        self.reader = None
         self.session_id = None
         self.lock = asyncio.Lock()
         self.reported = False
         self.turn_from = None
         self.cost = 0.0
+        # 4.3: the detached runner
+        self.run_id = None               # the current runner launch (None = no runner expected)
+        self.handled = 0                 # last runner turn whose result was processed
+        self.proc = None                 # Popen, when this app process started the runner
+        self.link = None                 # task reading the runner's socket
+        self.writer = None
+        self.token = None
+        self.archived = False
+        self.paused = None               # 4.4: {"reset": epoch, "text"} while paused by a usage limit
+        self.prompt_id = None            # an open "continue?" popup
+        self.sink = None                 # appends transcript entries to log.jsonl
+        self.seen: set = set()
 
     def log(self, kind: str, text: str, **extra):
-        self.messages.append({"t": time.time(), "kind": kind, "text": str(text)[:2000], **extra})
+        entry = {"u": uuid.uuid4().hex[:12], "t": time.time(), "kind": kind, "text": str(text)[:2000], **extra}
+        self.add(entry)
+        if self.sink:
+            try:
+                self.sink(entry)
+            except Exception:
+                traceback.print_exc()
+
+    def add(self, entry: dict):
+        u = entry.get("u")
+        if u and u in self.seen:
+            return
+        if u:
+            self.seen.add(u)
+        self.messages.append(entry)
         del self.messages[:-MAX_LOG]
+
+    def meta(self) -> dict:
+        return {k: getattr(self, k) for k in self.META}
+
+    def main_messages(self, n=None):
+        msgs = [m for m in self.messages if not m.get("sub")]
+        return msgs[-n:] if n else msgs
 
     def public(self) -> dict:
         return {"id": self.id, "name": self.name, "parent": self.parent, "depth": self.depth,
-                "agent_type": self.agent_type, "notify": self.notify, "status": self.status, "activity": self.activity, "task": self.task, "why": self.why,
-                "result": self.result, "messages": self.messages[-20:], "created": self.created,
-                "ended": self.ended, "cost": round(self.cost, 4)}
+                "agent_type": self.agent_type, "notify": self.notify, "status": self.status,
+                "activity": self.activity, "task": self.task, "why": self.why,
+                "result": self.result, "messages": self.main_messages(20), "created": self.created,
+                "ended": self.ended, "cost": round(self.cost, 4), "paused": self.paused}
 
     def detail(self, name_of) -> dict:
         """R4: everything the agent view shows (the full transcript)."""
-        return {**self.public(), "messages": list(self.messages), "parent_name": name_of(self.parent)}
+        return {**self.public(), "messages": self.main_messages(), "parent_name": name_of(self.parent)}
 
 
 class AgentHub:
@@ -139,6 +224,13 @@ class AgentHub:
         self.engine = engine
         self.agents: dict[str, Agent] = {}
         self.counter = 0
+        root = getattr(engine, "agents_dir", None)
+        if root is None:
+            import paths
+            root = paths.DATA_DIR / "agents"
+        self.root = Path(root)
+        self._saved: dict[str, str] = {}
+        self._tools_cache: dict[str, dict] = {}
 
     # ------------------------------------------------------------ public
 
@@ -199,21 +291,75 @@ class AgentHub:
         return True
 
     async def stop_all(self):
-        """Engine shutdown / chat switch: close every helper session and clear the tree."""
+        """Chat switch: stop every helper (their runners too), archive them and clear the tree."""
         agents = list(self.agents.values())
         self.agents.clear()
         for a in agents:
-            a.status = "stopped"
-        await asyncio.gather(*(self._close(a) for a in agents), return_exceptions=True)
+            if a.status in ACTIVE + ("interrupted", "paused"):
+                a.status, a.activity, a.ended = "stopped", "Stopped (new chat)", time.time()
+            a.archived = True
+            self._resolve_continue(a)
+        await asyncio.gather(*(self._close(a, stop=True) for a in agents), return_exceptions=True)
+        for a in agents:
+            self._save(a)
         self._emit()
+
+    async def detach_all(self):
+        """4.3: the app is quitting: let go of every runner (they keep working) and save the tree."""
+        for a in list(self.agents.values()):
+            if a.link:
+                a.link.cancel()
+                a.link = None
+            if a.writer:
+                try:
+                    a.writer.close()
+                except Exception:
+                    pass
+                a.writer = None
+            self._save(a, force=True)
 
     # ------------------------------------------------------------ helpers
 
     def _emit(self):
+        for a in list(self.agents.values()):
+            self._save(a)
         try:
             self.engine.emit({"type": "agents", "tree": self.tree()})
         except Exception:
             traceback.print_exc()
+
+    # ------------------------------------------------------------ 4.3: persistence
+
+    def _adir(self, a: Agent) -> Path:
+        return self.root / a.id
+
+    def _save(self, a: Agent, force=False):
+        try:
+            data = json.dumps(a.meta(), indent=1)
+            if not force and self._saved.get(a.id) == data:
+                return
+            d = self._adir(a)
+            d.mkdir(parents=True, exist_ok=True)
+            tmp = d / "agent.json.tmp"
+            tmp.write_text(data)
+            tmp.replace(d / "agent.json")
+            self._saved[a.id] = data
+        except Exception:
+            traceback.print_exc()
+
+    def _attach_sink(self, a: Agent):
+        path = self._adir(a) / "log.jsonl"
+
+        def sink(entry):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        a.sink = sink
+
+    def _new_agent(self, *args, **kw) -> Agent:
+        a = Agent(*args, **kw)
+        self._attach_sink(a)
+        return a
 
     def _name_of(self, aid) -> str:
         if aid == USER:
@@ -397,8 +543,10 @@ class AgentHub:
             return _err(f"Refused: at most {max_agents} helper agent(s) may run at once and "
                         f"{len(active)} are active. Wait for one to finish or do the work yourself.")
         self.counter += 1
-        a = Agent(f"a{self.counter}", self._unique_name(name), caller, depth, task, why,
-                  agent_type=agent_type, notify=notify)
+        while (self.root / f"a{self.counter}").exists():     # ids stay unique across restarts
+            self.counter += 1
+        a = self._new_agent(f"a{self.counter}", self._unique_name(name), caller, depth, task, why,
+                            agent_type=agent_type, notify=notify)
         self.agents[a.id] = a
         self._emit()
         who = self._name_of(caller)
@@ -463,23 +611,10 @@ class AgentHub:
         err = await self._deliver(self.agents[target], f"[message from {sender}] {text}", caller)
         return _err(err) if err else _ok(f"Delivered to {self._name_of(target)}.")
 
-    # ------------------------------------------------------------ sessions
+    # ------------------------------------------------------------ sessions (4.3: detached runners)
 
-    def _options(self, a: Agent):
-        from claude_agent_sdk import (ClaudeAgentOptions, PermissionResultAllow, PermissionResultDeny,
-                                      create_sdk_mcp_server)
-
-        eng, hub = self.engine, self
-
-        async def can_use_tool(name, tool_input, ctx):
-            if name.startswith("mcp__hub__"):
-                return PermissionResultAllow()
-            if a.status == "stopped" or a.id not in hub.agents:
-                return PermissionResultDeny(message="This agent was stopped.", interrupt=True)
-            if eng.settings.get("full_access") and name != "AskUserQuestion":
-                return PermissionResultAllow()
-            return await eng._can_use_tool(name, tool_input, SimpleNamespace(agent_id=a.name))
-
+    def _system_append(self, a: Agent) -> str:
+        eng = self.engine
         max_depth = int(eng.settings.get("max_agent_depth", 3) or 0)
         kind = load_agent_type(eng.chat["cwd"], a.agent_type) if a.agent_type else None
         prompt = (
@@ -505,46 +640,221 @@ class AgentHub:
             prompt += "\n\n" + helper_block(eng)
         except Exception:
             pass
-        extra = {}
-        if kind and kind["tools"]:
-            extra["tools"] = kind["tools"]       # built-in tools only; the hub MCP tools stay available
-        return ClaudeAgentOptions(
-            **extra,
-            cwd=eng.chat["cwd"],
-            model=eng.settings.get("model") or (kind or {}).get("model"),
-            system_prompt={"type": "preset", "preset": "claude_code", "append": prompt},
-            mcp_servers={"hub": create_sdk_mcp_server("hub", tools=self._make_tools(a.id))},
-            strict_mcp_config=True,          # no kokoro-tts: helpers never speak
-            setting_sources=["user", "project", "local"],
-            allowed_tools=[],
-            can_use_tool=can_use_tool,
-            env={"ENABLE_TOOL_SEARCH": "false"},
-            resume=a.session_id,
-            permission_mode="bypassPermissions" if eng.settings.get("full_access") else None,
-        )
+        return prompt
 
-    async def _connect(self, a: Agent):
-        """Open the helper's session (resuming it if it was closed after finishing). Call under a.lock."""
-        if a.client:
-            return a.client
-        from claude_agent_sdk import ClaudeSDKClient
+    def _spec(self, a: Agent, prompt: str | None) -> dict:
+        eng = self.engine
+        kind = load_agent_type(eng.chat["cwd"], a.agent_type) if a.agent_type else None
+        try:
+            from voice_agent import SAFE_TOOLS
+        except Exception:
+            SAFE_TOOLS = set()
+        spec = {
+            "id": a.id, "name": a.name, "run_id": a.run_id, "token": a.token, "cwd": eng.chat["cwd"],
+            "model": eng.settings.get("model") or (kind or {}).get("model"),
+            "append": self._system_append(a),
+            "tools": (kind or {}).get("tools") or None,   # built-in tools only; hub tools stay available
+            "full_access": bool(eng.settings.get("full_access")),
+            "safe_tools": sorted(set(SAFE_TOOLS) | set(eng.settings.get("allow") or [])),
+            "resume": a.session_id, "prompt": prompt,
+            "hub_tools": [{"name": t.name, "description": t.description, "schema": _json_schema(t.input_schema)}
+                          for t in self._make_tools(a.id)],
+        }
+        if os.environ.get("CVA_FAKE_CLAUDE"):          # tests: tests/fake_claude.py stands in for Claude
+            spec["fake"] = os.environ["CVA_FAKE_CLAUDE"]
+        return spec
 
-        client = ClaudeSDKClient(options=self._options(a))
-        await client.connect()
-        a.client = client
-        a.reader = asyncio.get_running_loop().create_task(self._read(a, client))
-        return client
+    def _launch(self, a: Agent, prompt: str | None):
+        """Start a detached runner for this agent (resuming its session if it has one)."""
+        import paths
+
+        d = self._adir(a)
+        d.mkdir(parents=True, exist_ok=True)
+        a.run_id, a.handled, a.token = uuid.uuid4().hex[:10], 0, secrets.token_urlsafe(18)
+        spec_file = d / "spec.json"
+        _write_json(spec_file, self._spec(a, prompt))
+        os.chmod(spec_file, 0o600)
+        try:
+            (d / "runner.json").unlink()
+        except OSError:
+            pass
+        with open(d / "runner.log", "ab") as logf:
+            a.proc = subprocess.Popen([paths.python_exe(), str(RUNNER), str(d)], cwd=str(d),
+                                      stdin=subprocess.DEVNULL, stdout=logf, stderr=logf,
+                                      start_new_session=True)
+        self._save(a)
+        a.link = asyncio.get_running_loop().create_task(self._link(a, a.run_id))
+
+    def _runner_state(self, a: Agent) -> dict | None:
+        st = _read_json(self._adir(a) / "runner.json")
+        return st if st and st.get("run_id") == a.run_id else None
+
+    def _runner_alive(self, a: Agent, st: dict | None = None) -> bool:
+        if a.proc is not None and a.run_id:
+            return a.proc.poll() is None
+        st = st or self._runner_state(a)
+        return bool(st and st.get("pid") and _is_runner(st["pid"], self._adir(a)))
+
+    async def _link(self, a: Agent, run_id: str):
+        """Read the runner's socket: transcript, activity, results, permission and hub requests."""
+        if not a.token:                      # after a restart: the token is in the runner's spec
+            a.token = (_read_json(self._adir(a) / "spec.json") or {}).get("token")
+        try:
+            while a.run_id == run_id:
+                st = self._runner_state(a)
+                if st and st.get("port"):
+                    try:
+                        reader, writer = await asyncio.open_connection("127.0.0.1", int(st["port"]), limit=2**22)
+                    except OSError:
+                        reader = writer = None
+                    if writer is not None:
+                        a.writer = writer
+                        writer.write((json.dumps({"op": "hello", "token": a.token}) + "\n").encode())
+                        try:
+                            while True:
+                                line = await reader.readline()
+                                if not line:
+                                    break
+                                try:
+                                    await self._on_runner(a, json.loads(line))
+                                except Exception:
+                                    traceback.print_exc()
+                        except (ConnectionError, OSError):
+                            pass
+                        finally:
+                            if a.writer is writer:
+                                a.writer = None
+                if a.run_id != run_id:
+                    return
+                if not self._runner_alive(a):
+                    await self._runner_gone(a, run_id)
+                    return
+                await asyncio.sleep(0.3)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            traceback.print_exc()
+
+    def _reload_log(self, a: Agent):
+        try:
+            lines = (self._adir(a) / "log.jsonl").read_text(encoding="utf-8").splitlines()[-MAX_LOG * 3:]
+        except OSError:
+            return
+        fresh = []
+        for line in lines:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if e.get("u") not in a.seen:
+                fresh.append(e)
+        if fresh:
+            for e in fresh:
+                a.add(e)
+            a.messages.sort(key=lambda m: m.get("t", 0))
+            last = [m for m in a.messages if m.get("kind") == "text" and not m.get("sub")]
+            if last:
+                a.last_text = last[-1].get("text", "")
+
+    async def _send(self, a: Agent, msg: dict) -> bool:
+        w = a.writer
+        if w is None:
+            return False
+        try:
+            w.write((json.dumps(msg, ensure_ascii=False) + "\n").encode())
+            await w.drain()
+            return True
+        except Exception:
+            return False
+
+    async def _on_runner(self, a: Agent, ev: dict):
+        kind = ev.get("ev")
+        if kind == "hello":
+            self._reload_log(a)            # entries written while nobody was listening
+            if ev.get("rate_limit"):
+                await self._on_runner(a, {"ev": "rate_limit", "info": ev["rate_limit"]})
+            lt = ev.get("last_turn")
+            if lt and lt.get("n", 0) > a.handled:
+                await self._on_result(a, {**lt, "session_id": ev.get("session_id"), "cost": 0})
+            if ev.get("activity") and a.status == "running" and ev.get("working"):
+                a.activity = ev["activity"]
+            self._emit()
+        elif kind == "log":
+            entry = ev.get("entry") or {}
+            a.add(entry)
+            if entry.get("kind") == "text" and not entry.get("sub"):
+                a.last_text = entry.get("text", "")
+            self._emit()
+        elif kind == "activity":
+            if a.status in ACTIVE:
+                a.activity = ev.get("text") or a.activity
+                if a.status == "idle":
+                    a.status = "running"
+            self._emit()
+        elif kind == "result":
+            await self._on_result(a, ev)
+        elif kind == "request":
+            asyncio.get_running_loop().create_task(self._answer_request(a, ev))
+        elif kind == "rate_limit":
+            fn = getattr(self.engine, "on_rate_limit", None)
+            if fn:
+                try:
+                    fn(ev.get("info") or {}, a.name)
+                except Exception:
+                    traceback.print_exc()
+        elif kind == "failed":
+            await self._fail(a, f"session stopped: {ev.get('error', '')}")
+
+    async def _answer_request(self, a: Agent, ev: dict):
+        try:
+            if ev.get("kind") == "permission":
+                res = await self._permission(a, ev.get("name") or "", ev.get("input") or {})
+            else:
+                tools = self._tools_cache.get(a.id)
+                if tools is None:
+                    tools = self._tools_cache[a.id] = {t.name: t.handler for t in self._make_tools(a.id)}
+                fn = tools.get(ev.get("tool"))
+                res = await fn(ev.get("args") or {}) if fn else _err(f"No hub tool {ev.get('tool')!r}.")
+        except Exception as e:
+            traceback.print_exc()
+            res = _err(f"The app failed to answer: {e}") if ev.get("kind") != "permission" else \
+                {"allow": False, "message": f"The app failed to answer: {e}"}
+        await self._send(a, {"op": "reply", "id": ev.get("id"), "result": res})
+
+    async def _permission(self, a: Agent, name: str, tool_input: dict) -> dict:
+        eng = self.engine
+        if a.status == "stopped" or a.id not in self.agents:
+            return {"allow": False, "message": "This agent was stopped.", "interrupt": True}
+        if eng.settings.get("full_access") and name != "AskUserQuestion":
+            return {"allow": True}
+        r = await eng._can_use_tool(name, tool_input, SimpleNamespace(agent_id=a.name))
+        if type(r).__name__ == "PermissionResultAllow":
+            return {"allow": True, "updated_input": getattr(r, "updated_input", None)}
+        return {"allow": False, "message": getattr(r, "message", "Refused."),
+                "interrupt": bool(getattr(r, "interrupt", False))}
+
+    async def _query(self, a: Agent, text: str):
+        """Send a user message to the agent's runner, starting (resuming) one if none is running."""
+        if a.run_id and a.writer is None and self._runner_alive(a):
+            for _ in range(50):                 # just started or reconnecting: wait for the socket
+                if a.writer is not None or not self._runner_alive(a):
+                    break
+                await asyncio.sleep(0.1)
+        if a.run_id and a.writer is not None and await self._send(a, {"op": "query", "text": text}):
+            return
+        if a.run_id:                            # a runner we can't reach: let it go
+            await self._close(a)
+        self._launch(a, text)
 
     async def _start(self, a: Agent):
         try:
             async with a.lock:
                 if a.status == "stopped":
                     return
-                client = await self._connect(a)
                 a.log("task", a.task, **{"from": self._name_of(a.parent)})
                 a.activity = "Working…"
                 self._emit()
-                await client.query(f"Your task (from {self._name_of(a.parent)}):\n{a.task}")
+                await self._query(a, f"Your task (from {self._name_of(a.parent)}):\n{a.task}")
         except Exception as e:
             traceback.print_exc()
             await self._fail(a, f"could not start: {e}")
@@ -556,74 +866,96 @@ class AgentHub:
             return f"{a.name} is {a.status}."
         if a.status == "waiting_approval":
             return f"{a.name} hasn't started yet (waiting for approval)."
+        self._resolve_continue(a)
         try:
             async with a.lock:
-                client = await self._connect(a)
-                a.status, a.turn_from, a.ended = "running", sender, None
+                a.status, a.turn_from, a.ended, a.paused = "running", sender, None, None
                 if sender == USER:
                     a.log("user", shown or text)
                     a.activity = "Reading your message…"
                 else:
                     a.log("in", text, **{"from": self._name_of(sender)})
                 self._emit()
-                await client.query(text)
+                await self._query(a, text)
         except Exception as e:
             traceback.print_exc()
             return f"Could not reach {a.name}: {e}"
         return None
 
-    async def _read(self, a: Agent, client):
-        try:
-            async for msg in client.receive_messages():
-                try:
-                    await self._on_message(a, msg)
-                except Exception:
-                    traceback.print_exc()
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            traceback.print_exc()
-            if a.client is client:
-                await self._fail(a, f"session stopped: {e}")
-
-    async def _on_message(self, a: Agent, msg):
-        from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock
-
-        if isinstance(msg, ResultMessage):
-            if msg.session_id:
-                a.session_id = msg.session_id
-            a.cost += float(msg.total_cost_usd or 0)
-            if a.status not in ACTIVE:
-                return
-            if msg.is_error and msg.subtype != "success":
-                await self._fail(a, f"stopped: {msg.subtype} {msg.result or ''}".strip())
-                return
-            out = (msg.result or a.last_text or "").strip() or "(no output)"
-            if a.turn_from == USER and a.reported:
-                a.log("user_reply", out)       # R4: a reply to the user's direct message
-                a.status, a.activity, a.ended = "done", "Replied to you", time.time()
-                self._emit()
-                asyncio.get_running_loop().create_task(self._close_if_done(a))
-                return
-            a.result = out
-            await self._turn_done(a)
+    async def _on_result(self, a: Agent, ev: dict):
+        n = int(ev.get("n") or 0)
+        if n and n <= a.handled:
             return
-        if not isinstance(msg, AssistantMessage):
+        a.handled = max(a.handled, n)
+        if ev.get("session_id"):
+            a.session_id = ev["session_id"]
+        a.cost += float(ev.get("cost") or 0)
+        if a.status not in ACTIVE:
+            self._save(a)
             return
-        sub = bool(getattr(msg, "parent_tool_use_id", None))
-        for block in msg.content:
-            if isinstance(block, ToolUseBlock):
-                label = _label(block.name, block.input)
-                a.activity = ("Subagent: " if sub else "") + label
-                if not sub:
-                    a.log("tool", label, detail=_detail(block.name, block.input))
-            elif isinstance(block, TextBlock) and block.text.strip() and not sub:
-                a.last_text = block.text.strip()
-                a.activity = a.last_text.splitlines()[0][:160]
-                a.log("text", a.last_text)
-        if a.status == "idle":
-            a.status = "running"
+        if ev.get("limit"):
+            await self._limit_hit(a, ev["limit"])
+            return
+        if ev.get("is_error") and ev.get("subtype") != "success":
+            await self._fail(a, f"stopped: {ev.get('subtype')} {ev.get('result') or ''}".strip())
+            return
+        out = (ev.get("result") or a.last_text or "").strip() or "(no output)"
+        if a.turn_from == USER and a.reported:
+            a.log("user_reply", out)       # R4: a reply to the user's direct message
+            a.status, a.activity, a.ended = "done", "Replied to you", time.time()
+            self._emit()
+            asyncio.get_running_loop().create_task(self._close_if_done(a))
+            return
+        a.result = out
+        if ev.get("bg"):                   # its own background sub-agents are still working
+            a.status, a.activity = "idle", "Waiting for its sub-agents"
+            self._emit()
+            return
+        await self._turn_done(a)
+
+    async def _limit_hit(self, a: Agent, limit: dict):
+        """4.4: a usage-limit stop. The helper pauses (not a failure) and a chat note says so; at the reset
+        the engine resumes it (auto_resume_after_limit) or asks "Resume <name>?"."""
+        import usage
+        limit = dict(limit or {})
+        if not limit.get("reset"):
+            limit["reset"] = usage.parse_reset(limit.get("text", "")) or \
+                (getattr(self.engine, "usage_window", None) and self.engine.usage_window.state.get("reset"))
+        limit["since"] = time.time()
+        a.status, a.paused = "paused", limit
+        a.activity = f"paused: limit, resets {usage.fmt_time(limit.get('reset'))}"
+        a.log("note", f"Paused: usage limit. {limit.get('text', '')}".strip())
         self._emit()
+        note = getattr(self.engine, "limit_note", None)
+        if note:
+            note(a.name, limit, speak=a.notify)
+
+    async def resume_paused(self, a: Agent):
+        """4.4: the usage limit has reset: carry on where it stopped."""
+        async with a.lock:
+            if a.status != "paused":
+                return
+            a.status, a.paused, a.activity, a.ended = "running", None, "Resuming after the usage limit…", None
+            a.log("note", "Resumed after the usage limit reset")
+            self._emit()
+            await self._query(a, "[The usage limit has reset. Continue where you left off; when you're done, "
+                                 "end with your result as usual.]")
+
+    async def _runner_gone(self, a: Agent, run_id: str):
+        """The runner exited while the app was up: a result it left behind is handled; a crash mid-turn
+        is a failure."""
+        st = _read_json(self._adir(a) / "runner.json") or {}
+        if st.get("run_id") != run_id:
+            st = {}
+        lt = st.get("last_turn")
+        if lt and lt.get("n", 0) > a.handled:
+            await self._on_result(a, {**lt, "session_id": st.get("session_id"), "cost": 0})
+        if a.run_id == run_id:
+            a.run_id, a.proc, a.writer = None, None, None
+        if a.status == "running" and st.get("phase") not in ("exited", "stopped"):
+            why = st.get("error") or "its process stopped unexpectedly"
+            await self._fail(a, f"session stopped: {why}")
+        self._save(a)
 
     async def _turn_done(self, a: Agent):
         if any(c.status in ACTIVE for c in self._children(a.id)):
@@ -656,22 +988,51 @@ class AgentHub:
             asyncio.get_running_loop().create_task(self._deliver(parent, text, a.id))
 
     async def _close_if_done(self, a: Agent):
-        """A finished helper's session is closed to free its process; a later message resumes it."""
+        """A finished helper's runner exits to free its process; a later message resumes the session."""
         await asyncio.sleep(1)
         async with a.lock:
             if a.status == "done":
                 await self._close(a)
 
-    async def _close(self, a: Agent):
-        reader, client = a.reader, a.client
-        a.reader = a.client = None
-        if reader and reader is not asyncio.current_task():
-            reader.cancel()
-        if client:
+    async def _close(self, a: Agent, stop: bool = False):
+        """Let the runner go: "exit" (finished) or "stop" (interrupt first). Waits up to 5 s."""
+        run_id, link = a.run_id, a.link
+        st = self._runner_state(a) if run_id else None
+        proc = a.proc
+        a.run_id, a.link = None, None
+        if link and link is not asyncio.current_task():
+            link.cancel()
+        if not run_id:
+            return
+        sent = await self._send(a, {"op": "stop" if stop else "exit"})
+        if a.writer:
             try:
-                await asyncio.wait_for(client.disconnect(), 5)
+                a.writer.close()
             except Exception:
                 pass
+            a.writer = None
+        pid = (st or {}).get("pid") or (proc.pid if proc else None)
+
+        def alive():
+            if proc is not None:
+                return proc.poll() is None
+            return bool(pid) and _is_runner(pid, self._adir(a))
+        if not sent and stop and pid and alive():
+            try:
+                os.killpg(int(pid), signal.SIGTERM)
+            except OSError:
+                pass
+        for _ in range(50):
+            if not alive():
+                break
+            await asyncio.sleep(0.1)
+        if alive() and stop and pid:
+            try:
+                os.killpg(int(pid), signal.SIGKILL)
+            except OSError:
+                pass
+        a.proc = None
+        self._save(a)
 
     async def _fail(self, a: Agent, why: str):
         if a.status in ("stopped", "error"):
@@ -689,16 +1050,110 @@ class AgentHub:
             return
         for c in self._children(aid):
             await self._stop(c.id, by)
-        was_active = a.status in ACTIVE
-        a.status, a.activity, a.ended = "stopped", f"Stopped by {by}", time.time()
+        was_active = a.status in ACTIVE + ("paused", "interrupted")
+        a.status, a.activity, a.ended, a.paused = "stopped", f"Stopped by {by}", time.time(), None
         a.log("stopped", f"Stopped by {by}")
+        self._resolve_continue(a)
         self._emit()
-        if a.client:
-            try:
-                await asyncio.wait_for(a.client.interrupt(), 3)
-            except Exception:
-                pass
-        await self._close(a)
+        await self._close(a, stop=True)
         if was_active and by == "the user" and a.parent == ROOT:
             self.engine.send_background(f"[agent {a.name} was stopped by the user - background update, "
                                         f"stay silent]")
+
+    # ------------------------------------------------------------ 4.3: restart
+
+    async def restore(self):
+        """At app start: load the saved tree, reattach to runners that are still running, handle results
+        that arrived while the app was down, and ask about helpers that were interrupted."""
+        if not self.root.is_dir():
+            return
+        loaded = []
+        for d in self.root.iterdir():
+            meta = _read_json(d / "agent.json")
+            m = re.fullmatch(r"a(\d+)", d.name)
+            if m:
+                self.counter = max(self.counter, int(m.group(1)))
+            if not meta or meta.get("archived") or meta.get("id") != d.name:
+                continue
+            a = Agent(meta["id"], meta.get("name") or d.name, meta.get("parent") or ROOT,
+                      int(meta.get("depth") or 1), meta.get("task") or "", meta.get("why") or "")
+            for k in Agent.META:
+                if k in meta:
+                    setattr(a, k, meta[k])
+            self._attach_sink(a)
+            self._reload_log(a)
+            self._saved[a.id] = json.dumps(a.meta(), indent=1)
+            loaded.append(a)
+        if not loaded:
+            return
+        for a in loaded:
+            self.agents[a.id] = a
+        print(f"restoring {len(loaded)} helper agent(s)", flush=True)
+        interrupted = []
+        for a in sorted(loaded, key=lambda x: -x.depth):        # children first
+            if a.status == "waiting_approval":
+                a.status, a.activity, a.ended = "stopped", "Cancelled: the app closed before it was approved", time.time()
+                continue
+            st = self._runner_state(a) if a.run_id else None
+            if a.run_id and st and self._runner_alive(a, st):
+                a.link = asyncio.get_running_loop().create_task(self._link(a, a.run_id))   # reattach
+                continue
+            lt = (st or {}).get("last_turn")
+            if a.run_id and lt and lt.get("n", 0) > a.handled:
+                a.run_id = None                     # it finished (or paused) while the app was down
+                await self._on_result(a, {**lt, "session_id": (st or {}).get("session_id"), "cost": 0})
+                continue
+            phase = (st or {}).get("phase")
+            if a.status == "running" or (a.run_id and phase in ("working", "starting")):
+                interrupted.append(a)
+            a.run_id = None
+        for a in interrupted:
+            a.status, a.activity = "interrupted", "Interrupted while the app was closed"
+            a.log("note", "Interrupted: its process stopped while the app was closed")
+        self._emit()
+        for a in interrupted:
+            asyncio.get_running_loop().create_task(self._ask_continue(a))
+        resume = getattr(self.engine, "on_agents_restored", None)
+        if resume:
+            resume([a for a in self.agents.values() if a.status == "paused"])
+
+    def _resolve_continue(self, a: Agent):
+        pid, a.prompt_id = a.prompt_id, None
+        if pid:
+            try:
+                self.engine._resolve_prompt(pid, None)
+            except Exception:
+                pass
+
+    async def _ask_continue(self, a: Agent):
+        pid = uuid.uuid4().hex[:8]
+        a.prompt_id = pid
+        ok = await self.engine._open_prompt({
+            "kind": "confirm", "tool": "continue_agent", "id": pid, "agent": a.name,
+            "title": f"{a.name} was interrupted",
+            "detail": f"{a.name} was interrupted. Continue from where it left off?\n\nTask: {a.task[:300]}",
+            "yes": "Continue", "no": "Discard", "timeout": 6 * 3600})
+        if a.prompt_id == pid:
+            a.prompt_id = None
+        if a.status != "interrupted" or a.id not in self.agents:
+            return
+        if ok is True:
+            async with a.lock:
+                a.status, a.activity, a.ended = "running", "Continuing…", None
+                a.turn_from = a.parent
+                a.log("note", "Continuing from where it left off")
+                self._emit()
+                if a.session_id:
+                    await self._query(a, CONTINUE_PROMPT)
+                else:
+                    await self._query(a, f"Your task (from {self._name_of(a.parent)}):\n{a.task}")
+        elif ok is False:
+            a.status, a.activity, a.ended = "stopped", "Discarded after the app restarted", time.time()
+            a.log("stopped", "Discarded after the app restarted")
+            self._emit()
+            if a.parent == ROOT:
+                self.engine.send_background(f"[agent {a.name} was interrupted when the app closed and the "
+                                            f"user discarded it - background update, stay silent]")
+            elif a.parent in self.agents:
+                asyncio.get_running_loop().create_task(self._report(a, f"[agent {a.name} failed] it was "
+                                                                    f"interrupted and the user discarded it"))

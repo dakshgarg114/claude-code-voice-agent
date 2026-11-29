@@ -94,7 +94,9 @@ def test_approve():
             "391" in m.get("text", "") for m in msgs[:rep + 1 + len(silent)] if not m.get("hidden")),
         "asked later, it answered 391": any(m.get("role") == "assistant" and "391" in m["text"].replace(",", "")
                                             for m in answer),
-        "tree cleared at shutdown": eng.hub.tree() == [],
+        # 4.3: helpers are detached now; at shutdown the tree is saved (not cleared) for the next launch
+        "tree saved at shutdown (4.3)": any(a["name"] == "calc" and a["status"] == "done" for a in eng.hub.tree())
+        and all((eng.hub._adir(a) / "agent.json").exists() for a in eng.hub.agents.values()),
     }
 
 
@@ -240,6 +242,10 @@ if __name__ == "__main__":
     which = sys.argv[1:] or ["limit", "deny", "approve", "notify", "direct", "start_type"]
     results = {}
     for name in which:
+        # 4.3: helpers persist in <data>/agents across engines; give every scenario its own folder
+        import engine as _engine_mod
+        from pathlib import Path as _P
+        _engine_mod.AGENTS_DIR = _P(os.environ["VOICE_AGENT_DATA_DIR"]) / f"agents-{name}"
         results[name] = {"approve": test_approve, "notify": test_notify, "direct": test_direct,
                          "start_type": test_start_type, "deny": test_deny,
                          "limit": test_limit}[name]()

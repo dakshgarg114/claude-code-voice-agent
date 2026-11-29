@@ -28,6 +28,7 @@ from app_tools import build_app_server
 from orchestrator import AgentHub
 from workspace import DEFAULT_WORKSPACE, LEGACY_WORKSPACE
 import setup_wizard
+import usage
 import workspace
 from voice import AppVoice
 
@@ -38,6 +39,7 @@ CHATS_DIR = DATA_DIR / "chats"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 REC_DIR = DATA_DIR / "recordings"          # item 16: <chat_id>/<time>-<id>.flac
 VOCAB_FILE = DATA_DIR / "vocabulary.json"  # item 17: mis-hearing -> correct word
+AGENTS_DIR = DATA_DIR / "agents"           # 4.3: one folder per helper agent (state, transcript, runner)
 
 DEFAULT_SETTINGS = {
     # the folder the orchestrator runs in (item 13, R6): ~/Desktop/Orchestrator, or the round-1
@@ -65,6 +67,7 @@ DEFAULT_SETTINGS = {
     "source_dir": None,          # R2: the app's source code folder (None = detected at runtime)
     "mode": "voice",             # R8: "voice" (mic + spoken replies) or "typing" (no mic, written replies)
     "auto_approve_helpers": False,   # 4.1: spawn_agent skips the approval popup (still logged)
+    "auto_resume_after_limit": False,  # 4.4: resume paused agents just after a usage-limit reset (off = ask)
 }
 
 TYPING_PROMPT = """\
@@ -143,7 +146,12 @@ class Engine:
         self.remote = {"enabled": False, "url": None, "error": None, "available": None}
         self._last_total_cost = 0.0
         self.prompts: dict[str, dict] = {}   # open popups: id -> {"data": ..., "future": ...}
-        self.hub = AgentHub(self)            # items 9/11: helper agents (own SDK sessions)
+        self.agents_dir = AGENTS_DIR
+        self.hub = AgentHub(self)
+        self.usage_window = usage.UsageWindow(DATA_DIR / "usage_window.json")   # 4.4/4.5
+        self.orch_paused = None              # 4.4: {"reset", "text", "query", "mode"} after a limit stop
+        self._limit_turn = None              # limit info seen in the current orchestrator turn
+        self.last_query = ("", "user")       # the last message sent to the orchestrator, and its mode            # items 9/11: helper agents (own SDK sessions)
         self.direct_agent = None             # R4: while an agent view is open, speech goes to that agent
         self.pending_note = None             # R8: told to Claude with the next message (mode switches)
         self.phone = None                    # 4.1: web_server.PhoneServer (main.py), restarted on phone_* changes
@@ -169,6 +177,8 @@ class Engine:
             "usage": self.chat.get("usage") or {},
             "remote": self.remote,
             "agents": self.hub.tree(),
+            "usage_window": self.usage_window.public(),
+            "orch_paused": self.orch_paused,
         }
 
     def send_text(self, text: str, via: str = "text", audio: str | None = None):
@@ -375,8 +385,8 @@ class Engine:
             if self.listener:
                 self.listener.stop()
             Path(self.stop_file).touch()
-            try:
-                asyncio.run_coroutine_threadsafe(self.hub.stop_all(), self.loop).result(timeout=8)
+            try:     # 4.3: helpers keep running on their own; the next launch reattaches to them
+                asyncio.run_coroutine_threadsafe(self.hub.detach_all(), self.loop).result(timeout=5)
             except Exception:
                 pass
             fut = asyncio.run_coroutine_threadsafe(self._close_client(), self.loop)
@@ -404,7 +414,15 @@ class Engine:
         self.loop.run_in_executor(None, self._load_models)
         self.loop.run_in_executor(None, self._cleanup_recordings)
         self.loop.create_task(self._ensure_client())   # warm up Claude + TTS so the first reply is fast
+        self.loop.create_task(self._restore_agents())  # 4.3: reattach to helpers that kept running
+        self.loop.create_task(self._usage_watch())     # 4.4: resume (or ask) after a usage-limit reset
         self.loop.run_forever()
+
+    async def _restore_agents(self):
+        try:
+            await self.hub.restore()
+        except Exception:
+            traceback.print_exc()
 
     def _call(self, coro):
         return asyncio.run_coroutine_threadsafe(coro, self.loop)
@@ -672,13 +690,16 @@ class Engine:
         return PermissionResultDeny(message=f"{why} Don't retry {name} unless they ask.")
 
     async def _open_prompt(self, data: dict):
-        pid = uuid.uuid4().hex[:8]
+        """A popup the user answers by click or voice. kinds: permission (Allow/Deny), question
+        (AskUserQuestion options), confirm (4.3: title + detail + custom yes/no labels). data may carry
+        its own "id" and a "timeout" in seconds (default: the prompt_timeout setting)."""
+        pid = data.get("id") or uuid.uuid4().hex[:8]
         data = {**data, "id": pid}
         fut = asyncio.get_running_loop().create_future()
         self.prompts[pid] = {"data": data, "future": fut, "answers": {}}
         self.emit({"type": "prompt", "prompt": data})
         try:
-            return await asyncio.wait_for(fut, float(self.settings.get("prompt_timeout") or 300))
+            return await asyncio.wait_for(fut, float(data.get("timeout") or self.settings.get("prompt_timeout") or 300))
         except asyncio.TimeoutError:
             return None
         finally:
@@ -698,6 +719,10 @@ class Engine:
         data = p["data"]
         if data["kind"] == "permission":
             yn = intents.parse_yes_no(text)
+            self._resolve_prompt(pid, yn if yn is not None else text)
+            return True
+        if data["kind"] == "confirm":
+            yn = intents.parse_confirm(text, data.get("yes"), data.get("no"))
             self._resolve_prompt(pid, yn if yn is not None else text)
             return True
         questions = data.get("questions") or []
@@ -802,6 +827,7 @@ class Engine:
         self._add_message({"role": "user", "text": text, "via": via, "audio": audios or [],
                            **({"hidden": True, "background": mode == "background"} if hidden else {})})
         query = text
+        self.last_query = (text, mode)
         if self.pending_note and not hidden:     # R8: the mode just changed
             query, self.pending_note = f"{self.pending_note}\n\n{query}", None
         if context:
@@ -870,18 +896,36 @@ class Engine:
                     self._end_turn()
 
     def _handle(self, msg):
-        from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock
+        from claude_agent_sdk import AssistantMessage, RateLimitEvent, ResultMessage, TextBlock, ToolUseBlock
 
+        if isinstance(msg, RateLimitEvent):    # 4.4/4.5: the 5-hour window and limit stops
+            i = msg.rate_limit_info
+            self.on_rate_limit({"status": i.status, "resets_at": i.resets_at, "rate_limit_type": i.rate_limit_type,
+                                "utilization": i.utilization}, "orchestrator")
+            return
         if isinstance(msg, ResultMessage):
             if msg.session_id:
                 self.chat["session_id"] = msg.session_id
             interrupted, self.interrupted = self.interrupted, False
-            if msg.is_error and msg.subtype != "success" and not interrupted:
+            limit, self._limit_turn = self._limit_turn, None
+            if not limit and msg.is_error and usage.is_limit_text(msg.result or ""):
+                limit = self._limit_info(msg.result or "")
+            if limit:
+                self._orchestrator_paused(limit)
+            elif msg.is_error and msg.subtype != "success" and not interrupted:
                 self._add_message({"role": "assistant", "kind": "error",
                                    "text": f"Claude stopped: {msg.subtype}"})
+            if not limit and self.usage_window.on_activity():
+                self.emit({"type": "usage_window", "window": self.usage_window.public()})
             self._on_result(msg)
             self._end_turn()
             return
+        if isinstance(msg, AssistantMessage) and not getattr(msg, "parent_tool_use_id", None):
+            text = " ".join(b.text for b in msg.content if isinstance(b, TextBlock))
+            if getattr(msg, "error", None) == "rate_limit" or (
+                    getattr(msg, "model", "") == "<synthetic>" and usage.is_limit_text(text)):
+                self._limit_turn = self._limit_info(text)     # 4.4: shown as a note, not as a reply
+                return
         if not self.busy and isinstance(msg, AssistantMessage):
             self._begin_turn()          # Claude started on its own, e.g. a background task finished
         if not isinstance(msg, AssistantMessage) or getattr(msg, "parent_tool_use_id", None):
@@ -898,6 +942,100 @@ class Engine:
                                        "text": _tool_label(block.name, block.input)})
             elif isinstance(block, TextBlock) and block.text.strip():
                 self._add_message({"role": "assistant", "kind": "text", "text": block.text.strip()})
+
+    # ------------------------------------------------------------ 4.4: usage limits
+
+    def _limit_info(self, text: str) -> dict:
+        lim = self.usage_window.state.get("limit") or {}
+        reset = lim.get("reset") if lim.get("t") and time.time() - lim["t"] < 120 else None
+        reset = reset or usage.parse_reset(text) or self.usage_window.state.get("reset")
+        return {"text": (text or "").strip()[:300], "reset": reset}
+
+    def on_rate_limit(self, info: dict, who: str = "orchestrator"):
+        """Rate-limit events from the orchestrator and from helpers (hub). Keeps the window current."""
+        if self.usage_window.on_rate_limit(info or {}):
+            self.emit({"type": "usage_window", "window": self.usage_window.public()})
+
+    def note(self, text: str, speak: bool = False, kind: str = "note"):
+        """A visible app note in the chat (never hidden by background turns); spoken in voice mode only
+        when asked for."""
+        self._add_message({"role": "app", "kind": kind, "text": text})
+        if speak and not self.typing() and not self.settings.get("mute"):
+            async def say():
+                try:
+                    await self.voice.speak(text, interrupt=False)
+                except Exception:
+                    traceback.print_exc()
+            self._call(say())
+
+    def limit_note(self, name: str, limit: dict, speak: bool = False):
+        self.note(f"{name} paused: usage limit, resets {usage.fmt_time((limit or {}).get('reset'))}.",
+                  speak=speak, kind="limit")
+
+    def _orchestrator_paused(self, limit: dict):
+        query, mode = self.last_query
+        self.orch_paused = {**limit, "query": query, "mode": mode, "since": time.time()}
+        # the user is waiting on a reply they asked for: say it out loud in voice mode
+        self.limit_note("Orchestrator", limit, speak=mode in ("user", "notify"))
+        self.emit({"type": "orch_paused", "paused": self.orch_paused})
+
+    def paused_items(self) -> list[tuple[str, str, dict]]:
+        """(kind, id/name, paused info) for everything waiting for a usage-limit reset."""
+        out = []
+        if self.orch_paused:
+            out.append(("orchestrator", "Orchestrator", self.orch_paused))
+        for a in list(self.hub.agents.values()):
+            if a.status == "paused" and a.paused:
+                out.append(("agent", a.id, a.paused))
+        return out
+
+    async def _usage_watch(self):
+        """Every few seconds: anything paused by a usage limit whose reset time has passed (plus a minute)
+        is resumed (auto_resume_after_limit) or the user is asked once ("Resume <name>?")."""
+        while True:
+            try:
+                await self._usage_tick()
+            except Exception:
+                traceback.print_exc()
+            await asyncio.sleep(5)
+
+    async def _usage_tick(self, now: float | None = None):
+        now = time.time() if now is None else now
+        for kind, key, info in self.paused_items():
+            reset = float(info.get("reset") or (info.get("since", now) + usage.WINDOW_S))
+            if now < reset + USAGE_RESUME_DELAY or info.get("asked"):
+                continue
+            info["asked"] = True
+            name = "Orchestrator" if kind == "orchestrator" else self.hub.agents[key].name
+            if self.settings.get("auto_resume_after_limit"):
+                self.note(f"Usage limit has reset. Resuming {name}.", kind="limit")
+                await self._resume_paused(kind, key)
+                continue
+            if kind == "agent":
+                self.hub._save(self.hub.agents[key], force=True)
+            self.loop.create_task(self._ask_resume(kind, key, name))
+
+    async def _ask_resume(self, kind: str, key: str, name: str):
+        self.note(f"Usage limit has reset. Resume {name}?", kind="limit")
+        ok = await self._open_prompt({"kind": "confirm", "tool": "resume_after_limit", "agent": name,
+                                      "title": "Usage limit has reset", "detail": f"Resume {name}?",
+                                      "yes": "Resume", "no": "Not now", "timeout": 6 * 3600})
+        if ok is True:
+            await self._resume_paused(kind, key)
+
+    async def _resume_paused(self, kind: str, key: str):
+        if kind == "orchestrator":
+            p, self.orch_paused = self.orch_paused, None
+            self.emit({"type": "orch_paused", "paused": None})
+            if not p:
+                return
+            text = (f"[App note: the usage limit has reset. Your last reply was cut off by the limit; carry on "
+                    f"with this now] {p.get('query') or ''}")
+            self.send_background(text, notify=p.get("mode") in ("user", "notify"))
+        else:
+            a = self.hub.agents.get(key)
+            if a and a.status == "paused":
+                await self.hub.resume_paused(a)
 
     def _on_result(self, msg):
         """Item 18: session cost and tokens from each ResultMessage (stored per chat)."""
@@ -1132,6 +1270,7 @@ class Engine:
         tmp.replace(path)
 
 
+USAGE_RESUME_DELAY = 60      # 4.4: seconds after the reset time before resuming (or asking)
 BACKGROUND_VIAS = ("agent", "background")   # R1: turns that come from helper agents, not the user
 APP_TOOLS: set[str] = set()   # in-process app tools (filled in by later items)
 

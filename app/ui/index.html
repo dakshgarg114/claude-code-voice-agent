@@ -162,6 +162,10 @@ button.spk:hover { background: var(--accent-soft); }
 .chip span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .chip.refused { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
 .note-error { background: var(--danger-soft); color: var(--danger); padding: 8px 12px; border-radius: 10px; font-size: 13.5px; margin: 6px 0; }
+.app-note { display: flex; gap: 8px; align-items: baseline; justify-content: center; margin: 14px auto; max-width: 92%;
+  font-size: 13px; color: var(--text-2); background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 7px 12px; width: fit-content; }
+.app-note.limit { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
+.app-note.reminder { background: var(--accent-soft); color: var(--text); border-color: transparent; font-size: 14px; }
 .typing { display: inline-flex; gap: 4px; padding: 8px 0; }
 .typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); animation: bounce 1.2s infinite; }
 .typing i:nth-child(2) { animation-delay: .15s; } .typing i:nth-child(3) { animation-delay: .3s; }
@@ -457,6 +461,10 @@ input[type=range] { accent-color: var(--accent); width: 130px; }
       <label class="switch"><input type="checkbox" id="set-autoapprove"><span class="track"></span></label>
     </div>
     <div class="field">
+      <div class="label"><b>Auto-resume after usage limit</b><small>When a usage limit stops Claude or a helper, carry on by itself just after the reset. Off: the chat asks “Resume?” at the reset.</small></div>
+      <label class="switch"><input type="checkbox" id="set-autoresume"><span class="track"></span></label>
+    </div>
+    <div class="field">
       <div class="label"><b>Extra permissions</b><small>Claude can always read files and search. Allow these without a popup:</small>
         <div class="tools" id="set-tools" style="margin-top:8px">
           <button class="tool-toggle" data-tool="Edit">Edit files</button>
@@ -582,6 +590,16 @@ function scrollDown() {
 function renderMessage(m, idx) {
   if (typeof idx === "number") m._i = idx;
   if (m.hidden) return;   // R1: background updates from helper agents are never shown
+  if (m.role === "app") {   // 4.4/4.7: app notes (usage limits, reminders): always visible
+    const n = document.createElement("div");
+    n.className = "app-note" + (m.kind ? " " + m.kind : "");
+    n.innerHTML = `<span>${m.kind === "reminder" ? "⏰" : m.kind === "limit" ? "⏸" : "ℹ"}</span><span>${esc(m.text)}</span>`;
+    const typing = msgs.querySelector(".typing");
+    msgs.appendChild(n);
+    lastGroup = null;
+    if (typing) { removeTyping(); if (S.busy) showTyping(); }
+    return;
+  }
   if (m.role === "user") {
     removeTyping();
     const wrap = document.createElement("div");
@@ -755,7 +773,15 @@ function renderPrompts() {
   for (const p of PROMPTS) {
     const card = document.createElement("div");
     card.className = "prompt-card";
-    if (p.kind === "permission") {
+    if (p.kind === "confirm") {   // 4.3/4.4/4.7: a question with its own two buttons (Continue / Discard...)
+      card.innerHTML = `<h3>${ICON.logo} ${esc(p.title || "Confirm")}</h3>
+        <div class="pdetail" style="font-family:inherit;word-break:normal">${esc(p.detail || "")}</div>
+        <div class="pbtns"><button class="btn primary" data-a="yes">${esc(p.yes || "Yes")}</button><button class="btn" data-a="no">${esc(p.no || "No")}</button>
+        <span class="phint">Say “${esc((p.yes || "yes").toLowerCase())}” or “${esc((p.no || "no").toLowerCase())}”</span></div>`;
+      card.dataset.kind = "confirm";
+      card.querySelector('[data-a="yes"]').onclick = () => answerPrompt(p.id, true);
+      card.querySelector('[data-a="no"]').onclick = () => answerPrompt(p.id, false);
+    } else if (p.kind === "permission") {
       card.innerHTML = `<h3>${ICON.lock} ${p.agent ? "A helper agent" : "Claude"} wants to use ${esc(p.tool)}</h3>
         <div class="pdetail">${esc(p.detail || p.label || "")}</div>
         <div class="pbtns"><button class="btn primary" data-a="yes">Allow</button><button class="btn" data-a="no">Deny</button>
@@ -1066,6 +1092,7 @@ function fillSettings() {
   $("set-full").checked = !!s.full_access;
   $("set-autoapprove").checked = !!s.auto_approve_helpers;   // 4.1
   $("set-autoapprove").disabled = !!window.__PHONE;
+  $("set-autoresume").checked = !!s.auto_resume_after_limit;   // 4.4
   $("set-live").checked = s.live_transcript !== false;
   $("set-smart").checked = !!s.smart_turn;
   $("set-barge").checked = !!s.barge_in;
@@ -1092,6 +1119,7 @@ $("set-speak").onchange = (e) => save({ mute: !e.target.checked });
 $("set-autolisten").onchange = (e) => save({ auto_listen: e.target.checked });
 $("set-full").onchange = (e) => save({ full_access: e.target.checked });
 $("set-autoapprove").onchange = (e) => save({ auto_approve_helpers: e.target.checked });
+$("set-autoresume").onchange = (e) => save({ auto_resume_after_limit: e.target.checked });
 $("set-live").onchange = (e) => save({ live_transcript: e.target.checked });
 $("set-smart").onchange = (e) => save({ smart_turn: e.target.checked });
 $("set-barge").onchange = (e) => save({ barge_in: e.target.checked });

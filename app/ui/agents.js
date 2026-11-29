@@ -34,6 +34,11 @@
 .ag-status.running { color: var(--ag-green); } .ag-status.done, .ag-status.idle { color: var(--ag-yellow); }
 .ag-status.error { color: var(--ag-red); } .ag-status.waiting_approval { color: var(--ag-blue); }
 .ag-status.stopped { color: var(--text-3); }
+.ag-dot.interrupted { background: transparent; border: 2px solid var(--text-3); }
+.ag-status.interrupted { color: var(--text-3); }
+.ag-dot.paused { background: repeating-linear-gradient(45deg, var(--text-3) 0 2px, transparent 2px 4px); border: 1px solid var(--text-3); }
+.ag-status.paused { color: var(--text-3); font-style: italic; }
+.ag-card.paused { background: repeating-linear-gradient(135deg, var(--surface) 0 8px, var(--surface-2, #eee) 8px 16px); }
 @keyframes ag-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(47,158,91,.55); } 50% { box-shadow: 0 0 0 4px rgba(47,158,91,0); opacity: .6; } }
 .ag-caret { border: 0; background: transparent; color: var(--text-3); width: 16px; padding: 0; cursor: pointer; font-size: 11px; flex: none; }
 .ag-caret.none { visibility: hidden; }
@@ -48,8 +53,9 @@
 
   const collapsed = new Set();
   const LABEL = { waiting_approval: "needs approval", running: "working", idle: "waiting for helpers",
-                  done: "done", error: "failed", stopped: "stopped" };
-  const LIVE = ["waiting_approval", "running", "idle"];
+                  done: "done", error: "failed", stopped: "stopped", interrupted: "interrupted",
+                  paused: "paused: limit" };
+  const LIVE = ["waiting_approval", "running", "idle", "paused", "interrupted"];
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   window.AGENT_LABEL = LABEL;
@@ -76,7 +82,7 @@
     if (n && collapsed.has(a.id)) li.classList.add("collapsed");
     const live = LIVE.includes(a.status);
     li.innerHTML = `
-      <div class="ag-card" title="Open ${esc(a.name)}">
+      <div class="ag-card ${a.status === "paused" ? "paused" : ""}" title="Open ${esc(a.name)}">
         <button class="ag-caret ${n ? "" : "none"}" title="Collapse / expand">${collapsed.has(a.id) ? "▸" : "▾"}</button>
         <span class="ag-dot ${esc(a.status)}"></span>
         <div class="ag-main">
@@ -125,7 +131,8 @@
     }
     wrap.innerHTML = `<div class="ag-legend">
         <span><i class="ag-dot running"></i>working</span><span><i class="ag-dot done"></i>done / idle</span>
-        <span><i class="ag-dot error"></i>failed</span><span><i class="ag-dot waiting_approval"></i>needs approval</span></div>`;
+        <span><i class="ag-dot error"></i>failed</span><span><i class="ag-dot waiting_approval"></i>needs approval</span>
+        <span><i class="ag-dot paused"></i>paused: limit</span></div>`;
     const kids = childrenMap(tree);
     const root = document.createElement("ul");
     root.className = "ag-tree";

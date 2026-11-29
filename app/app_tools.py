@@ -71,6 +71,7 @@ def build_app_server(engine):
         "phone_enabled": ("phone_enabled", _bool),
         "phone_lan": ("phone_lan", _bool),
         "auto_approve_helpers": ("auto_approve_helpers", _bool),
+        "auto_resume_after_limit": ("auto_resume_after_limit", _bool),
         "max_agent_depth": ("max_agent_depth", lambda v: min(max(int(float(v)), 1), 5)),
         "max_agents": ("max_agents", lambda v: min(max(int(float(v)), 0), 20)),
     }
@@ -79,7 +80,7 @@ def build_app_server(engine):
                "auto_approve": "auto_approve_helpers", "auto_approve_agents": "auto_approve_helpers",
                "silence": "pause_to_send_seconds", "smart_turn": "smart_end_of_turn",
                "live_transcript": "live_transcription", "auto_listen": "mic_on_at_launch",
-               "record_voice": "record_my_voice"}
+               "record_voice": "record_my_voice", "auto_resume": "auto_resume_after_limit"}
     CONFIRM_ON = {
         "full_access": ("Turn on full access", "Let Claude (and the helpers it starts) use every tool "
                         "without asking?"),

@@ -192,3 +192,29 @@ def parse_option(text, options: list[str]) -> int | None:
                     continue
                 return ok(_STRICT_CARDINALS[w])
     return None
+
+
+# 4.3: confirm popups with their own button labels ("Continue" / "Discard", "Resume" / "Not now",
+# "Run" / "Skip"): the label words count first (earliest one wins), then plain yes/no.
+_CONFIRM_YES = ("continue", "carry on", "keep going", "resume", "go ahead", "run it", "run", "restart",
+                "pick up")
+_CONFIRM_NO = ("discard", "drop it", "throw it away", "not now", "skip", "cancel", "forget it", "leave it",
+               "later", "don't")
+
+
+def parse_confirm(text, yes_label=None, no_label=None) -> bool | None:
+    t = _clean(text)
+    if not t:
+        return None
+    yes = [w for w in [(_clean(yes_label) if yes_label else "")] + list(_CONFIRM_YES) if w]
+    no = [w for w in [(_clean(no_label) if no_label else "")] + list(_CONFIRM_NO) if w]
+    hits = []
+    for phrases, verdict in ((no, False), (yes, True)):
+        for p in phrases:
+            m = re.search(r"(?<![\w'])" + re.escape(p) + r"(?![\w'])", t)
+            if m:
+                hits.append((m.start(), -len(p), verdict))
+    if hits:
+        hits.sort()
+        return hits[0][2]
+    return parse_yes_no(text)
