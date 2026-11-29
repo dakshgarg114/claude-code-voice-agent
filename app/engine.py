@@ -217,6 +217,7 @@ class Engine:
         self._model_lock = threading.Lock()  # 5.2: idle unload / reload of the voice models
         self._stt_reload = None
         self.model_stats = {"unloads": 0, "reloads": 0, "stt_reload_s": None}
+        self.cli_info: dict = {"commands": [], "models": []}   # 5.6: from Claude Code (get_server_info)
 
     def extra_app_tools(self):
         """Extra in-process tools for the orchestrator (mcp__app__spawn_agent etc.)."""
@@ -358,6 +359,9 @@ class Engine:
             "schedules": self.schedules.public(),
             "orch_paused": self.orch_paused,
             "models": self.models_info(),
+            "cli_info": self.cli_info,
+            "chat_model": {"model": self.chat_model(), "label": self.model_label(self.chat_model()),
+                           "resolved": self.chat.get("last_model")},
         }
 
     def send_text(self, text: str, via: str = "text", audio: str | None = None):
@@ -1010,8 +1014,8 @@ class Engine:
 
     def _client_key(self):
         s = self.settings
-        return (self.chat["id"], self.chat["cwd"], bool(s["mute"]), tuple(s["allow"]), s["model"],
-                bool(s.get("full_access")), self.typing())
+        return (self.chat["id"], self.chat["cwd"], bool(s["mute"]), tuple(s["allow"]),
+                bool(s.get("full_access")), self.typing())   # 5.6: the model is switched live (set_model)
 
     def typing(self) -> bool:
         """R8: typing mode: no mic, no speech, written replies."""
@@ -1052,7 +1056,7 @@ class Engine:
         await self._wait_for_slot(self._cur())     # 5.4: the running-chats limit
         from claude_agent_sdk import ClaudeSDKClient
 
-        args = SimpleNamespace(cwd=self.chat["cwd"], model=self.settings["model"],
+        args = SimpleNamespace(cwd=self.chat["cwd"], model=self.chat_model_id(),
                                allow=list(self.settings["allow"]), tts_dir=str(va.DEFAULT_TTS_DIR),
                                mute_tts=bool(self.settings["mute"]) or self.typing())
         opts = va.build_options(args, self.state_file, stop_file=self.stop_file,
@@ -1266,6 +1270,10 @@ class Engine:
             user = [i for i in items if i[1] not in BACKGROUND_VIAS]
             bg = [i for i in items if i[1] in BACKGROUND_VIAS]
             audios = [a for i in user for a in ([i[2]] if i[2] else [])]
+            if len(user) == 1 and not bg:
+                slash = self._slash(user[0][0])
+                if slash and await self._run_slash(slash[0], slash[1], user[0][1]):
+                    continue
             if user:
                 # the user is talking: background updates ride along as hidden context
                 context = "\n".join(i[0] for i in bg)
@@ -1303,11 +1311,17 @@ class Engine:
                            **({"hidden": True, "background": mode == "background"} if hidden else {})})
         query = text
         self.last_query = (text, mode)
-        if self.pending_note and not hidden:     # R8: the mode just changed
+        slash = self._slash(text) if not hidden else None
+        if slash and slash[0] in ("cost",):           # 5.6: /usage is Claude Code's name for /cost
+            slash = ("usage", slash[1])
+            query = "/usage" + (f" {slash[1]}" if slash[1] else "")
+        if self.pending_note and not hidden and not slash:     # R8: the mode just changed
             query, self.pending_note = f"{self.pending_note}\n\n{query}", None
-        if context:
+        if context and not slash:
             query = (f"[Background updates from helper agents since your last reply. Don't mention them "
                      f"unless the user asks about them:\n{context}]\n\n{text}")
+        if slash:
+            self._cur().activity = {"compact": "Compacting…", "clear": "Clearing the context…"}.get(slash[0], f"/{slash[0]}")
         try:
             client = await self._ensure_client()
             for pid in list(self.prompts) if not hidden else []:   # a new message dismisses popups
@@ -1393,8 +1407,30 @@ class Engine:
             self.on_rate_limit({"status": i.status, "resets_at": i.resets_at, "rate_limit_type": i.rate_limit_type,
                                 "utilization": i.utilization}, "orchestrator")
             return
+        from claude_agent_sdk import SystemMessage
+        if isinstance(msg, SystemMessage):
+            d = msg.data or {}
+            if msg.subtype == "compact_boundary":     # 5.6: tell the user when the context was compacted
+                meta = d.get("compact_metadata") or {}
+                pre, post = meta.get("pre_tokens"), meta.get("post_tokens")
+                size = f": {_k(pre)} → {_k(post)} tokens" if pre and post else ""
+                how = "automatically (the context was nearly full)" if meta.get("trigger") == "auto" else ""
+                self.note(f"Conversation compacted {how}{size}.".replace("compacted :", "compacted:")
+                          .replace("  ", " "), kind="compact")
+            elif msg.subtype == "status" and d.get("status") == "compacting":
+                self._cur().activity = "Compacting…"
+                self.chat_activity()
+            elif msg.subtype == "init" and d.get("slash_commands") and not self.cli_info.get("commands"):
+                self.cli_info["commands"] = [{"name": n, "description": "", "hint": "", "builtin": False}
+                                             for n in d["slash_commands"] if not str(n).startswith("__")]
+                self.emit({"type": "cli_info", **self.cli_info})
+            return
         if isinstance(msg, ResultMessage):
             if msg.session_id:
+                if self.last_query[0].strip().lower().startswith("/clear") and \
+                        self.chat.get("session_id") and msg.session_id != self.chat.get("session_id"):
+                    self.note("Context cleared: Claude starts fresh from here (the messages above stay "
+                              "for reference only).", kind="compact")
                 self.chat["session_id"] = msg.session_id
             interrupted, self.interrupted = self.interrupted, False
             limit, self._limit_turn = self._limit_turn, None
@@ -1417,6 +1453,11 @@ class Engine:
                     getattr(msg, "model", "") == "<synthetic>" and usage.is_limit_text(text)):
                 self._limit_turn = self._limit_info(text)     # 4.4: shown as a note, not as a reply
                 return
+        if isinstance(msg, AssistantMessage) and getattr(msg, "model", None) and msg.model != "<synthetic>" \
+                and not getattr(msg, "parent_tool_use_id", None) and self.chat.get("last_model") != msg.model:
+            self.chat["last_model"] = msg.model     # 5.6: what "Default" resolved to
+            self.emit({"type": "chat_model", "chat_id": self.chat.get("id"), "model": self.chat_model(),
+                       "label": self.model_label(self.chat_model()), "resolved": msg.model})
         if not self.busy and isinstance(msg, AssistantMessage):
             self._begin_turn()          # Claude started on its own, e.g. a background task finished
         if not isinstance(msg, AssistantMessage) or getattr(msg, "parent_tool_use_id", None):
@@ -1709,8 +1750,110 @@ class Engine:
             info = await self.client.get_server_info() or {}
             self.remote["available"] = info.get("remote_control_available")
             self.emit({"type": "remote", "remote": self.remote})
+            self._store_cli_info(info)
         except Exception:
             pass
+
+    # ------------------------------------------------------------ 5.6: models and slash commands
+
+    def _store_cli_info(self, info: dict):
+        cmds = []
+        for c in info.get("commands") or []:
+            name = str(c.get("name") or "").strip()
+            if not name or name.startswith("__"):
+                continue
+            cmds.append({"name": name, "description": (c.get("description") or "")[:200],
+                         "hint": c.get("argumentHint") or "", "builtin": bool(c.get("builtin"))})
+        models = [{"value": m.get("value"), "label": m.get("displayName") or m.get("value"),
+                   "resolved": m.get("resolvedModel"), "description": m.get("description") or ""}
+                  for m in info.get("models") or [] if m.get("value")]
+        if cmds:
+            self.cli_info["commands"] = cmds
+        if models:
+            self.cli_info["models"] = models
+        self.emit({"type": "cli_info", **self.cli_info})
+
+    def chat_model(self, chat: dict | None = None) -> str:
+        """The model alias the chat uses ("default", "opus", "sonnet", "haiku", "fable" or a full id)."""
+        chat = chat or self.chat
+        return chat.get("model") or self.settings.get("model") or "default"
+
+    def chat_model_id(self, chat: dict | None = None) -> str | None:
+        m = self.chat_model(chat)
+        return None if m in ("default", "", None) else MODEL_IDS.get(m, m)
+
+    def model_label(self, model: str | None) -> str:
+        m = model or "default"
+        for x in self.cli_info.get("models") or []:
+            if x["value"] == m or x.get("resolved") == m:
+                return x["label"]
+        return MODEL_LABELS.get(m, m)
+
+    def parse_model(self, text: str) -> str | None:
+        """'sonnet', 'Sonnet 5.5', 'claude-haiku-5-5', 'the default' -> a model value, else None."""
+        t = (text or "").strip().lower()
+        if not t:
+            return None
+        if t in MODEL_IDS.values() or t.startswith("claude-"):
+            return t
+        for key in ("default", "opus", "sonnet", "haiku", "fable"):
+            if key in t:
+                return key
+        for x in self.cli_info.get("models") or []:
+            if t in (x["value"].lower(), x["label"].lower()):
+                return x["value"]
+        return None
+
+    def set_chat_model(self, model: str, chat_id: str | None = None) -> dict:
+        """5.6: switch the chat's model. A live session switches in place (SDK set_model), no restart."""
+        sess = (self.session_of(chat_id) if chat_id else None) or self._cur()
+        value = self.parse_model(model) or "default"
+        sess.chat["model"] = value
+        if sess.chat.get("messages"):
+            self._write_json(CHATS_DIR / f"{sess.id}.json", sess.chat)
+
+        async def apply():
+            label = self.model_label(value)
+            if sess.client is not None:
+                try:
+                    await sess.client.set_model(self.chat_model_id(sess.chat))
+                except Exception as e:
+                    print(f"set_model failed ({e}); restarting the session", flush=True)
+                    await self._in(sess, self._close_client())
+            if sess.chat.get("messages"):
+                await self._in(sess, self._note_async(f"Model: {label}"))
+            self.emit({"type": "chat_model", "chat_id": sess.id, "model": value, "label": label})
+        self._call(apply())
+        return {"model": value, "label": self.model_label(value)}
+
+    async def _note_async(self, text: str):
+        self.note(text)
+
+    def _slash(self, text: str) -> tuple[str, str] | None:
+        """('name', 'args') if text is a slash command, else None."""
+        if not text.startswith("/") or text.startswith("//") or "\n" in text.strip():
+            return None
+        name, _, rest = text[1:].partition(" ")
+        if not name or not all(ch.isalnum() or ch in "-_:." for ch in name):
+            return None
+        return name.lower(), rest.strip()
+
+    async def _run_slash(self, name: str, args: str, via: str) -> bool:
+        """Native slash commands (True = handled here). The rest go to Claude Code as messages, which
+        runs them itself in stream-json mode: /compact, /clear, /context, /cost, /usage, custom
+        commands and skills."""
+        if name == "model":
+            self._add_message({"role": "user", "text": f"/model {args}".strip(), "via": via, "command": True})
+            if not args:
+                opts = ", ".join(x["label"] for x in self.cli_info.get("models") or []) or \
+                    "Default, Opus, Sonnet, Haiku, Fable"
+                self.note(f"Model: {self.model_label(self.chat_model())}. Choose with /model <name> ({opts}).")
+            elif self.parse_model(args) is None:
+                self.note(f"Unknown model '{args}'. Try opus, sonnet, haiku, fable or default.")
+            else:
+                self.set_chat_model(args)
+            return True
+        return False
 
     # ------------------------------------------------------------ workspace files (item 13)
 
@@ -1885,6 +2028,21 @@ USAGE_RESUME_DELAY = 60      # 4.4: seconds after the reset time before resuming
 WARMUP_DELAY = 30            # 4.5: seconds after a reset before the warm-up "hi"
 WARMUP_RETRY = 600           # 4.5: at most one warm-up try per 10 minutes
 WARMUP_MODEL = "claude-haiku-5-5"   # the cheapest model
+MODEL_IDS = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5",
+             "fable": "claude-fable-5-2"}       # 5.6: the picker's models (the CLI's own list wins when known)
+MODEL_LABELS = {"default": "Default", "opus": "Opus 5.5", "sonnet": "Sonnet 5.5", "haiku": "Haiku 5.5",
+                "fable": "Fable 5.2", "claude-opus-5-5": "Opus 5.5", "claude-sonnet-5-5": "Sonnet 5.5",
+                "claude-haiku-5-5": "Haiku 5.5", "claude-fable-5-2": "Fable 5.2"}
+
+
+def _k(n) -> str:
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return str(n)
+    return f"{n / 1000:.1f}k" if n >= 1000 else str(n)
+
+
 BACKGROUND_VIAS = ("agent", "background")   # R1: turns that come from helper agents, not the user
 APP_TOOLS: set[str] = set()   # in-process app tools (filled in by later items)
 
