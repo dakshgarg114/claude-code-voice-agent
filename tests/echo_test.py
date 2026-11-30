@@ -281,6 +281,10 @@ def main():
             "cva_speech_2": "I checked your calendar. You have three meetings tomorrow: the design review at ten, lunch with Sam at half past twelve, and a planning call at four. Should I stop here, or do you want me to wait and read the notes for each one?",
         }[k]
     unit_tests()
+    if "--unit" in sys.argv:          # CI: the reference, tee, TCP link and transcript matcher only (no models)
+        bad = [r for r in RESULTS if not r[1]]
+        print(f"\n{len(RESULTS) - len(bad)}/{len(RESULTS)} passed (unit)", flush=True)
+        sys.exit(1 if bad else 0)
     import denoise as dn
     use_dn = dn.available()
     transcriber = None

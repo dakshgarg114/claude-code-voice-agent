@@ -161,8 +161,9 @@ class PhoneServer:
         """Start, stop or restart to match the phone_* settings (call after they change)."""
         want = bool(self.settings.get("phone_enabled"))
         hosts = self._wanted_hosts() if want else []
-        port = int(self.settings.get("phone_port") or 8765)
-        if self.running() and (not want or hosts != self.hosts or (port and port != self.port)):
+        ps = self.settings.get("phone_port")
+        port_changed = ps is not None and int(ps) != 0 and int(ps) != self.port     # 0 = any free port (tests)
+        if self.running() and (not want or hosts != self.hosts or port_changed):
             self.stop()
         if want and not self.running():
             self.start()

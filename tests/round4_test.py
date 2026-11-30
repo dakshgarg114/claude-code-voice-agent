@@ -274,10 +274,10 @@ def limits():
     check("4.4 parse_reset: 'resets 7:30pm' -> today 19:30", datetime.fromtimestamp(r).strftime("%H:%M %d") == "19:30 29")
     r = usage.parse_reset("resets 9am", now)
     check("4.4 parse_reset: an earlier time means tomorrow", datetime.fromtimestamp(r).strftime("%H:%M %d") == "09:00 30")
-    r = usage.parse_reset("You've hit your 5-hour limit · resets 7:30pm (Asia/Calcutta)", now)
+    r = usage.parse_reset("You've hit your 5-hour limit · resets 7:30pm (Europe/London)", now)
     from zoneinfo import ZoneInfo
     check("4.4 parse_reset honours the time zone in brackets",
-          datetime.fromtimestamp(r, ZoneInfo("Asia/Kolkata")).strftime("%H:%M") == "19:30")
+          datetime.fromtimestamp(r, ZoneInfo("Europe/London")).strftime("%H:%M") == "19:30")
     check("4.4 fmt_time", usage.fmt_time(datetime(2026, 11, 29, 19, 30).timestamp(), now) == "7:30pm"
           and usage.fmt_time(datetime(2026, 11, 30, 9, 0).timestamp(), now) == "tomorrow 9am")
     check("4.4 is_limit_text", usage.is_limit_text("You've hit your 5-hour limit · resets 1am")

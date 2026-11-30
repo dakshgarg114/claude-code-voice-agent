@@ -38,7 +38,7 @@ def substitutions(home: str, user: str, real_gh: str) -> list[tuple[str, str]]:
         (f"github.com/{real_gh}/", f"github.com/{GH_USER}/"),
         ("Asia/Calcutta", "Europe/London"),
         ('ZoneInfo("Asia/Kolkata")', 'ZoneInfo("Europe/London")'),
-        ("/Users/daksh/Desktop/Research/MCP/TTS/.venv/bin/python", "<your TTS venv>/bin/python"),
+        (str(Path.home() / "Desktop/Research/MCP/TTS/.venv/bin/python"), "<your TTS venv>/bin/python"),
         (home, "~"),
         ("BUILD_PLAN*.md and PROGRESS.md", "README.md and docs/"),
         ('"Desktop/Research"', "str(ROOT)"),

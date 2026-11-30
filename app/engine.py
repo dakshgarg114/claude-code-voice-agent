@@ -195,11 +195,9 @@ class Engine:
         CHATS_DIR.mkdir(parents=True, exist_ok=True)
         saved = self._read_json(SETTINGS_FILE, None)
         migrated = apply_migrations(saved)
-        if migrated:                   # 6.5/6.6: write only the migrated keys (never in-memory extras)
-            saved = {**saved, **migrated}
-            self._write_json(SETTINGS_FILE, saved)
+        if migrated:   # 6.5/6.6: in memory (the file is never written at load); saved with the next change
             print(f"settings migrated: {', '.join(k for k in migrated if k != 'migrations')}", file=sys.stderr, flush=True)
-        self.settings = {**DEFAULT_SETTINGS, **(saved if isinstance(saved, dict) else {})}
+        self.settings = {**DEFAULT_SETTINGS, **(saved if isinstance(saved, dict) else {}), **migrated}
         if not isinstance(saved, dict):
             self.settings["migrations"] = list(MIGRATIONS)     # a new install starts with the new defaults
         self.active = ChatSession(self._new_chat_record())   # 5.4: the chat on screen

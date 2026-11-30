@@ -9,7 +9,7 @@ desktop app (pywebview), and `tts/server.py` is the TTS MCP server.
 
 ## Ground rules (must follow)
 
-- Work only inside `/Users/daksh/Desktop/Research/claude-voice-agent`. Never modify
+- Work only inside `~/Desktop/Research/claude-voice-agent`. Never modify
   `~/Desktop/Research/voice-agent`, `~/Desktop/Research/MCP/TTS`, `~/.claude.json`, `~/.claude/settings*.json`,
   or `~/Library/Application Support/Voice Agent` (the live app's chats and settings).
 - Never kill, restart or otherwise touch the running "Voice Agent" app or its processes. The user is

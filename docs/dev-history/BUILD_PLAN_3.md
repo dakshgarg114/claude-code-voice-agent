@@ -5,7 +5,7 @@ another Apple Silicon Mac, drag to Applications and run. No repo, no `.venv` and
 that Mac. Speech models are **not** bundled: the first-run setup wizard (round 2, R6) downloads them.
 The user agreed this by voice on 2026-11-29.
 
-Repo: `/Users/daksh/Desktop/Research/claude-voice-agent` (pushed to the private GitHub repo
+Repo: `~/Desktop/Research/claude-voice-agent` (pushed to the private GitHub repo
 `dakshgarg114/claude-code-voice-agent`, remote `origin`).
 
 ## Ground rules (must follow)
@@ -71,7 +71,7 @@ Repo: `/Users/daksh/Desktop/Research/claude-voice-agent` (pushed to the private 
   `HOME`-independent where possible, muted TTS and no mic. Check that the wizard appears on a fresh data
   dir, a text-only turn works with `claude-haiku-5-5`, the kokoro-tts MCP server starts from the bundle,
   and there are no import errors. Check that nothing references the repo path
-  (`grep -r "Desktop/Research" "dist/Voice Agent.app"` must be empty, apart from docs).
+  (`grep -r str(ROOT) "dist/Voice Agent.app"` must be empty, apart from docs).
 - Mount the DMG, copy the app to a temp folder, launch-check it from there (so it's proven to be
   relocatable), then unmount.
 

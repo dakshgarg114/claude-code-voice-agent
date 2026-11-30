@@ -11,7 +11,7 @@ throwaway data dir, and the wizard / launch checks run with a throwaway HOME. Th
 real HOME (Claude Code's sign-in) and uses claude-haiku-5-5 in a temp workspace.
 
 1. static: Info.plist, code signature, launcher, bundled Python + Claude Code CLI, no repo paths
-   (grep "Desktop/Research", docs excepted), no __pycache__ in the bundle
+   (grep str(ROOT), docs excepted), no __pycache__ in the bundle
 2. launch check: the real Contents/MacOS launcher with VOICE_AGENT_LAUNCH_CHECK=1 (imports everything,
    then exits before the window) and HOME set to a temp folder
 3. wizard probe (tests/release_probe.py in the bundled Python, hidden webview, temp HOME)
@@ -101,7 +101,7 @@ def static_checks(app: Path, tag: str):
     check(f"{tag}: bundled Claude Code CLI runs", "Claude Code" in ver, ver)
     sig = subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], capture_output=True, text=True)
     check(f"{tag}: code signature verifies", sig.returncode == 0, sig.stderr.strip()[-300:])
-    grep = subprocess.run(["grep", "-rIl", "Desktop/Research", str(app)], capture_output=True, text=True).stdout
+    grep = subprocess.run(["grep", "-rIl", str(ROOT), str(app)], capture_output=True, text=True).stdout
     hits = [ln for ln in grep.splitlines() if not ln.endswith((".md", ".txt"))]
     check(f"{tag}: no repo path inside the bundle (docs excepted)", not hits, "; ".join(hits[:5]))
     grep_bin = subprocess.run(["grep", "-rl", str(ROOT), str(app)], capture_output=True, text=True).stdout

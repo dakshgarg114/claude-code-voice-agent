@@ -208,8 +208,11 @@ def main():
     finally:
         srv.stop()
     check("server stopped", not srv.running())
-    check("Engine.feed_remote_audio -> real Listener VAD emits an utterance (Mac mic stays closed)",
-          _feed_real_listener())
+    if os.environ.get("CVA_CI"):      # ci: skip (needs the Silero VAD model / torch)
+        print("SKIP  Engine.feed_remote_audio -> real Listener VAD (CI: no models)")
+    else:
+        check("Engine.feed_remote_audio -> real Listener VAD emits an utterance (Mac mic stays closed)",
+              _feed_real_listener())
     print("ALL PASS" if ok else "SOME FAILED")
     sys.exit(0 if ok else 1)
 

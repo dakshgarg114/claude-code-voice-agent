@@ -4,7 +4,7 @@ Round 1 (BUILD_PLAN.md, all 22 items) is done. This round reworks the multi-agen
 sidebar, first-run setup and orchestrator self-awareness. The user agreed these items by voice on
 2026-11-28.
 
-Repo: `/Users/daksh/Desktop/Research/claude-voice-agent`. Key files: `app/engine.py`, `app/main.py`,
+Repo: `~/Desktop/Research/claude-voice-agent`. Key files: `app/engine.py`, `app/main.py`,
 `app/orchestrator.py`, `app/app_tools.py`, `app/workspace.py`, `app/ui/index.html`, `app/ui/agents.js`,
 `workspace-template/`, `setup.sh`, `build_app.sh`.
 

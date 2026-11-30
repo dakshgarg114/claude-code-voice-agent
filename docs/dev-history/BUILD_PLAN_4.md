@@ -3,7 +3,7 @@
 Rounds 1–3 are done (see PROGRESS.md). The user agreed these items by voice on 2026-11-29. The source draft
 is `~/claude-orchestrator/plans/round-4-draft.md` (read-only for you).
 
-Repo: `/Users/daksh/Desktop/Research/claude-voice-agent`, private GitHub repo `dakshgarg114/claude-code-voice-agent`.
+Repo: `~/Desktop/Research/claude-voice-agent`, private GitHub repo `dakshgarg114/claude-code-voice-agent`.
 
 ## Ground rules (must follow)
 

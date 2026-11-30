@@ -1,0 +1,47 @@
+# Changelog
+
+CVA is built in rounds; each round's plan and detailed notes are in [docs/dev-history](docs/dev-history).
+
+## 1.3.0 (round 6)
+
+- **Barge-in on the Mac's speakers no longer triggers on CVA's own voice.** The TTS server now tells the app
+  exactly what it plays and when; a per-band echo gate learns your room's echo and a quick transcript check
+  compares what the mic heard with what CVA was saying. Apple voice processing is retried when devices change
+  and logs which devices failed. (Before, the gate learned the room's silence during the TTS pre-buffer.)
+- **Screen control** (optional, off by default): screenshots, click, scroll, type, shortcuts, windows and app
+  focus for the orchestrator, with Retina and multi-display coordinates, asks before passwords and payments,
+  alerts for macOS security prompts, permission status and System Settings buttons, "check my screen".
+- **Phone access: Tailscale only** is the new default (the old LAN switch moved there once), **This Mac** and a
+  clearly warned **LAN** option, **Set up secure address (Tailscale)** for HTTPS, and a **pairing QR code**.
+- **Smart end of turn** is on by default (turned on once for existing installs) and better at mid-sentence
+  pauses ("Can you check the weather for?", "Remind me too.", "the file called…").
+- **Fix near-misses** catches "clot code" and other sound-alikes of known terms (a vowel-aware sound key).
+- **Settings** opens on your last tab (it was blank), and dropdowns are now segmented toggles (🎙 Voice / ⌨
+  Typing) or styled menus, on the Mac and the phone.
+- Settings → Tools keeps asking MCP servers for their status while they are still connecting.
+- Open source: MIT licence, README, contribution guide, security policy, CI, synthetic test audio.
+
+## 1.2.0 (round 5)
+
+- Fixed a memory leak (about 2 GB a minute while talking) in MLX's buffer cache; one shared voice server.
+- Voice models unload when idle and reload on demand; RNNoise noise reduction.
+- Chats keep working in the background, with status dots, unread counts and toasts.
+- Nested helper agents, model picker and slash commands, readable tool activity, settings in tabs with a
+  Tools tab (Grep works again), smarter vocabulary (fuzzy matching), a release script, a native launcher so
+  macOS permissions name CVA.
+
+## 1.1.0 (round 4)
+
+- Helpers keep running when the app quits; auto-approve; usage-limit pauses with resume; usage warm-up.
+- Full agent tree, reminders and scheduled tasks, a proper phone layout (PWA).
+- Echo cancellation for barge-in on speakers (Apple voice processing); the app is now called CVA.
+
+## 1.0.x (round 3)
+
+- A self-contained `CVA.app` and DMG (bundled Python), first-run downloads, update tooling.
+
+## 0.x (rounds 1 and 2)
+
+- The desktop app: voice and typing modes, live transcription, smart end of turn, barge-in, popups answered
+  by voice, helper agents and the orchestrator workspace, custom vocabulary, recordings and replay, phone web
+  app, setup wizard, Agents & Skills library, app control by voice.

@@ -210,7 +210,10 @@ def settings_migration():
     check("6.5/6.6 Engine migrates an old settings file", first.get("smart_turn") is True and first.get("phone_network") == "tailscale"
           and first.get("phone_lan") is False and set(first.get("migrations") or []) == set(E.MIGRATIONS), first)
     check("6.5 phone_lan and phone_network stay in step", out[1:4] == ["lan", "False", "local"], out[1:])
-    check("6.5/6.6 only the migrated keys were written", set(saved) == {"cwd", "smart_turn", "phone_lan", "mute", "phone_network", "migrations"}, sorted(saved))
+    check("6.5/6.6 the settings file isn't written at load (migrated in memory)", saved == {"cwd": str(d), "smart_turn": False, "phone_lan": True, "mute": True}, saved)
+    after = json.loads((d / "settings.json").read_text())
+    check("6.5/6.6 ...and saved, with the 'done' list, at the next change", after.get("smart_turn") is True
+          and set(after.get("migrations") or []) == set(E.MIGRATIONS) and after.get("phone_network") == "local", {k: after.get(k) for k in ("smart_turn", "migrations", "phone_network")})
 
 
 @group
@@ -279,7 +282,7 @@ def smart_turn():
 
 @group
 def small_fixes():
-    progress = (ROOT / "PROGRESS.md").read_text()
+    progress = (ROOT / "docs" / "dev-history" / "PROGRESS.md").read_text()
     check("6.7 PROGRESS: no stale 'todo' rows for 5.9 / 5.12", "| 5.9 Tools tab (and the missing Grep) | todo |" not in progress
           and "| 5.12 Release script | todo |" not in progress)
     import engine as E

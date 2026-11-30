@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REPO="$(pwd)"
-CLAUDE_BIN="${CLAUDE_BIN:-$(ls /Users/daksh/Desktop/Research/voice-agent/.venv/lib/python3*/site-packages/claude_agent_sdk/_bundled/claude)}"
+CLAUDE_BIN="${CLAUDE_BIN:-$(ls ~/Desktop/Research/voice-agent/.venv/lib/python3*/site-packages/claude_agent_sdk/_bundled/claude)}"
 mkdir -p build
 HOURS="${HOURS:-2}"
 DEADLINE="$(date -v+${HOURS}H '+%H:%M')"

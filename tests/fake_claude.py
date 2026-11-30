@@ -62,9 +62,9 @@ class FakeClient:
         if "LIMIT" in text:
             info = RateLimitInfo(status="rejected", resets_at=int(time.time()) + 3, rate_limit_type="five_hour")
             await put(RateLimitEvent(rate_limit_info=info, uuid="u1", session_id=self.session))
-            await put(self._say("You've hit your 5-hour limit · resets 7:30pm (Asia/Calcutta)", error="rate_limit",
+            await put(self._say("You've hit your 5-hour limit · resets 7:30pm (Europe/London)", error="rate_limit",
                                 model="<synthetic>"))
-            await put(self._result("You've hit your 5-hour limit · resets 7:30pm (Asia/Calcutta)", error=True))
+            await put(self._result("You've hit your 5-hour limit · resets 7:30pm (Europe/London)", error=True))
             return
         m = re.search(r"PERM:(\w+)", text)
         if m:

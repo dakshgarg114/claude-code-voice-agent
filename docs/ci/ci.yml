@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Light tests (macOS, Apple silicon)
+    runs-on: macos-14
+    timeout-minutes: 45
+    env:
+      HF_HUB_OFFLINE: "1"
+      VOICE_AGENT_TEST_MUTE: "1"
+      CVA_CI: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-nodeps.txt
+
+      - name: Install packages (pinned)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install --no-deps -r requirements-nodeps.txt
+
+      - name: Lint (syntax errors, undefined names)
+        run: |
+          python -m pip install ruff==0.17.6
+          ruff check --select F821,F822,F823,E9,F63,F7 --output-format github --exclude .venv,build,dist .
+
+      - name: Syntax check (every Python file compiles)
+        run: python -m compileall -q -x '(\.venv|build|dist)/' app tts tests voice_agent.py
+
+      - name: Native launcher compiles
+        run: clang -Wall -fsyntax-only -I"$(python -c 'import sysconfig; print(sysconfig.get_path("include"))')" native/launcher.c
+
+      - name: Light tests (no models, mic, GUI or Claude; heavy packages blocked)
+        run: python tests/run_ci.py
+
+      - name: Which tests are local-only
+        if: always()
+        run: python tests/run_ci.py --list

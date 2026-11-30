@@ -4,7 +4,7 @@ Rounds 1–4 are done (see PROGRESS.md and BUILD_PLAN_*.md). The user agreed the
 2026-11-29. Build them overnight while the user sleeps. The supervisor restarts you after usage-limit
 stops, so make progress survive a stop at any moment.
 
-Repo: `/Users/daksh/Desktop/Research/claude-voice-agent` (remote: private GitHub
+Repo: `~/Desktop/Research/claude-voice-agent` (remote: private GitHub
 `dakshgarg114/claude-code-voice-agent`).
 
 ## Ground rules (must follow)
@@ -164,14 +164,14 @@ releases from GitHub once the repo is public. Don't implement the network part n
 
 #### 5.13 Open-source-ready export (MIT)
 Make a polished open-source version without touching this repo's history:
-- Create a clean export in `/Users/daksh/Desktop/Research/claude-voice-agent-public` with a **fresh git
+- Create a clean export in `~/Desktop/Research/claude-voice-agent-public` with a **fresh git
   history** (one initial commit, author from the existing git config).
 - Exclude:
   - personal material: the user's voice WAVs (replace test audio with synthetic Kokoro-rendered or
     clearly licensed audio, and fix the tests);
   - all BUILD_PLAN*.md, PROGRESS.md, `scripts/start_builder.sh` and the supervisor;
   - build logs;
-  - hard-coded `/Users/daksh` paths and anything else personal (scan for names, emails, tokens and
+  - hard-coded `~` paths and anything else personal (scan for names, emails, tokens and
     absolute home paths).
 - Add an MIT LICENSE, a clean README (what it is, architecture diagram, requirements, setup, usage,
   settings, phone/Tailscale, privacy notes, credits including Kokoro, Parakeet, Silero, Handy),
@@ -181,7 +181,7 @@ Make a polished open-source version without touching this repo's history:
 
 #### 5.14 Orchestrator skills and agents repo (prepare only)
 The user wants a separate repo for the orchestrator's CLAUDE.md, `.claude/agents/` and `.claude/skills/`.
-Prepare it in `/Users/daksh/Desktop/Research/cva-orchestrator-kit`, starting from this repo's
+Prepare it in `~/Desktop/Research/cva-orchestrator-kit`, starting from this repo's
 `workspace-template/`:
 - Add a README explaining how CVA uses it and how to point CVA's workspace at it, an MIT LICENSE, and
   `.gitignore`. Git init and commit there.

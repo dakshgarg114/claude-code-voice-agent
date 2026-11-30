@@ -22,7 +22,7 @@ Output WAVs go to build/tts_quality/ (git-ignored).
   HF_HUB_OFFLINE=1 <python> tests/tts_quality.py --impl both --contention
   # CoreAudio default-device read + device-follow logic (fake stream, opens no audio)
   <python> tests/tts_quality.py --device-check
-<python> = .venv/bin/python, or /Users/daksh/Desktop/Research/MCP/TTS/.venv/bin/python.
+<python> = .venv/bin/python, or <your TTS venv>/bin/python.
 """
 
 import argparse

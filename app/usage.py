@@ -1,7 +1,7 @@
 """4.4 / 4.5: usage limits and the 5-hour usage window.
 
 - parse_reset(): the reset time from a limit message ("You've hit your 5-hour limit · resets 7:30pm
-  (Asia/Calcutta)") as a Unix time (the next time it's that o'clock in that time zone).
+  (Europe/London)") as a Unix time (the next time it's that o'clock in that time zone).
 - fmt_time(): "7:30pm", "tomorrow 9am" for chat notes.
 - UsageWindow: the current 5-hour window (start, next reset), kept in <data dir>/usage_window.json. It is
   updated from Claude Code's rate-limit events (resetsAt), from limit messages, from the app's own

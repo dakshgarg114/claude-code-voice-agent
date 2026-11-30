@@ -4,7 +4,7 @@ Rounds 1–5 are done (see PROGRESS.md and BUILD_PLAN_*.md). The user agreed the
 2026-11-30, while testing CVA 1.2.0 (installed in /Applications from round 5). The user is awake and using CVA
 while you build.
 
-Repo: `/Users/daksh/Desktop/Research/claude-voice-agent`, GitHub `dakshgarg114/claude-code-voice-agent`
+Repo: `~/Desktop/Research/claude-voice-agent`, GitHub `dakshgarg114/claude-code-voice-agent`
 (private for now). `gh` is installed and logged in as dakshgarg114.
 
 ## Ground rules (must follow)
@@ -119,7 +119,7 @@ The user decided: use the **existing repo** `dakshgarg114/claude-code-voice-agen
    CONTRIBUTING and synthetic test audio (`../claude-voice-agent-public`). Put the LICENSE holder as
    "Daksh Garg" and replace `YOUR_GITHUB_USER` with `dakshgarg114`. Move BUILD_PLAN*.md, PROGRESS.md and the
    builder scripts into `docs/dev-history/`. Remove the user's voice WAVs from the current tree, replacing
-   them with synthetic audio and keeping the tests passing. Remove hard-coded `/Users/daksh` paths from code
+   them with synthetic audio and keeping the tests passing. Remove hard-coded `~` paths from code
    (docs examples may use `~`). Add CHANGELOG.md, SECURITY.md, `.github/ISSUE_TEMPLATE`, and a PR template.
    Write a README that people can actually follow: what it is, screenshots or an architecture diagram,
    requirements (Apple silicon, macOS 13+, a Claude subscription and Claude Code login), install from the

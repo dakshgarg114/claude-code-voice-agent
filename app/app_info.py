@@ -101,7 +101,7 @@ def _release_lines(f: dict) -> str:
 def _dev_lines(f: dict) -> str:
     return f"""- Source code: {f['source_dir']} (app/main.py window + API, app/engine.py session/mic/chats,
   app/orchestrator.py helper agents, app/app_tools.py your mcp__app__ tools, app/ui/ the web UI,
-  tts/server.py the voice, workspace-template/ the default workspace, BUILD_PLAN*.md and PROGRESS.md).
+  tts/server.py the voice, workspace-template/ the default workspace, README.md, CHANGELOG.md and docs/; the build history is in docs/dev-history).
 - Set up: `./setup.sh` in the source folder (venv, packages, models, workspace). Build the .app:
   `./build_app.sh` (writes dist/{f['name']}.app; the user must quit the running app first). Run from
   source: `.venv/bin/python app/main.py`. Never quit, kill or rebuild the running app yourself: you

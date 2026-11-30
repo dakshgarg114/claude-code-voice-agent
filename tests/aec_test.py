@@ -460,8 +460,11 @@ def test_settings():
 
 
 def main():
-    for t in (test_modes, test_available, test_conversion, test_listener, test_sink, test_arbitration,
-              test_settings):
+    tests = [test_modes, test_available, test_conversion, test_listener, test_sink, test_arbitration, test_settings]
+    if os.environ.get("CVA_CI"):      # ci: skip test_listener (the Listener loads the Silero VAD / torch)
+        tests.remove(test_listener)
+        print("SKIP  test_listener (CI: no models)")
+    for t in tests:
         try:
             t()
         except Exception as e:
