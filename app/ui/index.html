@@ -298,6 +298,27 @@ dialog {
 dialog::backdrop { background: rgba(20, 18, 15, .35); }
 .dlg-head { display: flex; align-items: center; padding: 16px 18px 6px; }
 .dlg-head h2 { font: 500 17px/1.3 var(--sans); margin: 0; flex: 1; }
+/* 7.3: updates */
+.update-bar { display: flex; align-items: center; gap: 10px; margin: 6px auto 0; padding: 7px 10px 7px 14px; max-width: 740px; width: calc(100% - 56px);
+  border-radius: 12px; background: var(--accent-soft); color: var(--text); font-size: 13px; flex-wrap: wrap; }
+.update-bar[hidden] { display: none; }
+.update-bar.err { background: var(--danger-soft); color: var(--danger); }
+.ub-text { flex: 1; min-width: 160px; }
+.ub-actions { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.ub-link { color: var(--text-2); text-decoration: underline; font-size: 12.5px; padding: 4px 6px; border-radius: 7px; }
+.ub-link:hover { background: var(--surface-2); }
+.ub-btn { background: var(--accent); color: var(--accent-text); padding: 5px 12px; border-radius: 8px; font-size: 12.5px; font-weight: 600; }
+.ub-prog { width: 140px; height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+.ub-prog i { display: block; height: 100%; width: 0; background: var(--accent); }
+.update-btns { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.update-note { color: var(--text-3); }
+#update-dlg { width: min(560px, calc(100vw - 32px)); }
+.update-notes { max-height: 50vh; overflow: auto; padding: 4px 18px 8px; font-size: 13.5px; }
+.update-dlg-btns { display: flex; gap: 8px; justify-content: flex-end; align-items: center; padding: 10px 18px 16px; }
+.update-dlg-btns .btn.primary { background: var(--accent); color: var(--accent-text); border-color: transparent; }
+.update-dlg-btns #update-dlg-skip { margin-right: auto; }
+.phone .update-bar { width: calc(100% - 24px); }
+.phone .ub-btn, .phone .ub-link { min-height: 44px; }
 .dlg-body { padding: 6px 18px 18px; max-height: 72vh; overflow-y: auto; }
 /* 5.8: settings tabs; 5.9: tools tab */
 .stabs { display: flex; gap: 4px; padding: 4px 14px 8px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
@@ -569,6 +590,17 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/></svg>
       </button>
     </header>
+    <!-- 7.3: a newer release / update progress -->
+    <div class="update-bar" id="update-bar" hidden>
+      <span class="ub-icon">⬆︎</span><span class="ub-text" id="update-text"></span>
+      <span class="ub-prog" id="update-prog" hidden><i id="update-prog-fill"></i></span>
+      <span class="ub-actions">
+        <button class="ub-link" id="update-notes">What's new</button>
+        <button class="ub-btn" id="update-go">Update</button>
+        <button class="ub-link" id="update-page" hidden>Open the release page</button>
+        <button class="ub-link" id="update-later">Later</button>
+      </span>
+    </div>
 
     <div class="hero">
       <div class="hero-orb" id="hero-orb">
@@ -793,6 +825,15 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
     </div>
     <!-- kept for older code paths and tests: mirrors "Who can connect" == LAN -->
     <input type="checkbox" id="set-phone-lan" hidden>
+    <div class="field" data-tab="general" id="set-update-box">
+      <div class="label"><b>Updates</b><small id="set-update-info">CVA</small><small id="set-update-note" class="update-note" hidden></small></div>
+      <div class="update-btns"><button class="btn" id="set-update-go" hidden>Update…</button>
+        <button class="btn" id="set-update-check">Check for updates</button></div>
+    </div>
+    <div class="field" data-tab="general">
+      <div class="label"><b>Check for updates automatically</b><small>At launch and once a day, from the project's GitHub releases</small></div>
+      <label class="switch"><input type="checkbox" id="set-update-auto"><span class="track"></span></label>
+    </div>
     <div class="field" data-tab="general">
       <div class="label"><b>Setup</b><small>Workspace folder, speech models, microphone, voice test and defaults</small></div>
       <button class="btn" id="set-wizard-btn">Run setup again</button>
@@ -802,6 +843,17 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
 </dialog>
 
 <!-- R7: changing the workspace folder -->
+<dialog id="update-dlg">
+  <div class="dlg-head"><h2 id="update-dlg-title">What's new</h2>
+    <button class="icon-btn" id="update-dlg-close" title="Close"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+  <div class="update-notes written" id="update-dlg-notes"></div>
+  <div class="update-dlg-btns">
+    <button class="ub-link" id="update-dlg-skip">Skip this version</button>
+    <button class="btn" id="update-dlg-page">Release page</button>
+    <button class="btn primary" id="update-dlg-go">Update</button>
+  </div>
+</dialog>
+
 <dialog id="ws-change">
   <style>
     #ws-change { border: 1px solid var(--border); border-radius: 16px; padding: 20px 22px; max-width: 470px; background: var(--surface); color: var(--text-2); box-shadow: 0 20px 60px rgba(0,0,0,.18); }
@@ -824,6 +876,7 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
 </dialog>
 
 <script src="follow.js"></script>
+<script src="update.js"></script>
 <script src="agents.js"></script>
 <script src="library.js"></script>
 <script src="wizard.js"></script>
@@ -1477,6 +1530,9 @@ window.__engine = (ev) => {
       FOLLOW.added(0);
       break;
     }
+    case "update":        // 7.3
+      window.onUpdateEvent && onUpdateEvent(ev.update);
+      break;
     case "usage":
       if (S.chat && ev.chat_id === S.chat.id) { USAGE = ev.usage; S.chat.usage = ev.usage; renderUsage(); }
       break;
@@ -2039,6 +2095,7 @@ async function boot() {
   (snap.chats || []).forEach((c) => { if ("busy" in c) CHAT_INFO[c.id] = c; });
   if (window.renderAgents && window.AGENTS.length) renderAgents($("agents-panel"), window.AGENTS);
   renderUsage(); renderRemote();
+  if (window.onUpdateEvent && snap.update) onUpdateEvent(snap.update);   // 7.3
   renderChat(); renderChats(); renderState(); renderPrompts();
   if (!isPhone()) input.focus();
   if (window.Wizard && !S.settings.setup_completed && !window.__PHONE) Wizard.open(false);   // R6: first run

@@ -166,6 +166,23 @@ class Api:
         if isinstance(url, str) and url.startswith("https://"):
             subprocess.Popen(["open", url])
 
+    # 7.3: updates
+    def update_status(self):
+        return self._engine.update_status()
+
+    def update_check(self):
+        return self._engine.update_check()
+
+    def update_start(self):
+        return self._engine.update_start()
+
+    def update_skip(self, version):
+        return self._engine.update_skip(version)
+
+    def update_set_auto(self, on):
+        self._engine.update_settings({"update_auto": bool(on)})
+        return self._engine.update_status()
+
     def answer_prompt(self, prompt_id, answer):
         self._engine.answer_prompt(prompt_id, answer)
 
@@ -394,11 +411,21 @@ def main():
     def on_loaded():
         ready.set()
 
+    closed = threading.Event()
+
     def on_closing():
+        if closed.is_set():
+            return
+        closed.set()
         events.put(None)
         api._phone.stop()
         engine.shutdown()
 
+    def quit_for_update():   # 7.3: the update helper waits for this process to exit, then swaps the bundle
+        on_closing()
+        window.destroy()
+
+    engine.quit_hook = quit_for_update
     window.events.loaded += on_loaded
     window.events.closing += on_closing
 

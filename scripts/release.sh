@@ -3,7 +3,8 @@
 # another Mac over SSH.
 #
 # Usage:
-#   scripts/release.sh [--version X.Y.Z] [--out DIR] [--dmg]              build only (default: dist/)
+#   scripts/release.sh [--version X.Y.Z] [--out DIR] [--dmg]              build only (default: dist/);
+#                                                     --dmg also writes CVA.app.zip + SHA256SUMS.txt (release assets)
 #   scripts/release.sh --install /Applications                          build, then install here
 #   scripts/release.sh --remote user@host.local [--remote-dir /Applications]   build, copy, install there
 #   scripts/release.sh --app path/to/CVA.app --install DIR              install an existing build
@@ -46,7 +47,7 @@ while [ $# -gt 0 ]; do
     --open) DO_OPEN=1; shift ;;
     --dmg) DMG=1; shift ;;
     --dry-run) DRY=1; shift ;;
-    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1 (see --help)"; exit 2 ;;
   esac
 done
@@ -77,6 +78,18 @@ if [ "$DRY" != 1 ]; then
   codesign --verify --deep --strict "$APP" || { echo "$APP: code signature check failed"; exit 1; }
 fi
 step "App: $APP (version $(plist_get "$APP" CFBundleShortVersionString), build $(plist_get "$APP" CFBundleVersion))"
+
+# ---- 1b. release assets (7.3: what the in-app updater downloads) -----------------------------------
+# With --dmg (a fresh build): CVA.app.zip (ditto, keeps the signature) and SHA256SUMS.txt next to CVA.dmg,
+# with the asset names and the `shasum -a 256` line format app/updater.py expects.
+if [ -z "$APP_IN" ] && [ "$DMG" = 1 ]; then
+  step "Release assets: $NAME.app.zip and SHA256SUMS.txt in $(dirname "$APP")"
+  run rm -f "$(dirname "$APP")/$NAME.app.zip"
+  run /usr/bin/ditto -c -k --keepParent "$APP" "$(dirname "$APP")/$NAME.app.zip"
+  if [ "$DRY" != 1 ]; then
+    ( cd "$(dirname "$APP")" && shasum -a 256 "$NAME.dmg" "$NAME.app.zip" > SHA256SUMS.txt && cat SHA256SUMS.txt )
+  fi
+fi
 
 # ---- 2. install here -----------------------------------------------------------------------------
 install_here() {
@@ -112,7 +125,10 @@ install_here() {
     local old_v
     old_v="$(plist_get "$dest" CFBundleShortVersionString)"
     run mkdir -p "$backups"
-    run mv "$dest" "$backups/$NAME-$old_v-$(date +%Y%m%d-%H%M%S).app"
+    local bk
+    bk="$backups/$NAME-$old_v-$(date +%Y%m%d-%H%M%S).app"
+    run mv "$dest" "$bk"
+    [ "$DRY" = 1 ] || touch "$bk"   # 7.3: mv keeps the old install date, and the pruning sorts by time
     echo "   old version $old_v backed up in $backups"
     if [ "$DRY" != 1 ]; then   # keep the newest $KEEP_BACKUPS
       ls -1dt "$backups/$NAME-"*.app 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)) | while IFS= read -r old; do

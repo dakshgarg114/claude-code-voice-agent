@@ -85,6 +85,7 @@ def build_app_server(engine):
         "phone_lan": ("phone_lan", _bool),
         "phone_network": ("phone_network", _network),     # 6.5: local / tailscale / lan
         "screen_control": ("screen_control", _bool),      # 6.8
+        "check_for_updates_automatically": ("update_auto", _bool),   # 7.3
         "auto_approve_helpers": ("auto_approve_helpers", _bool),
         "auto_resume_after_limit": ("auto_resume_after_limit", _bool),
         "usage_warmup": ("usage_warmup", _bool),
@@ -573,6 +574,45 @@ def build_app_server(engine):
             return _err(str(e))
         sched_changed()
         return _ok(f"{it['id']} is now {'paused' if it['paused'] else 'active'}: {engine.schedules.line(it)}.")
+
+    @add
+    @tool("check_for_updates", "Check GitHub for a newer CVA release ('check for updates'). Says the current and "
+          "latest version and what's new.", {})
+    async def check_for_updates(_args):
+        import asyncio
+        st = await asyncio.get_running_loop().run_in_executor(None, engine.update_check)
+        if st.get("error"):
+            return _ok(f"Couldn't check: {st['error']} (CVA {st['current']}).")
+        if not st.get("available"):
+            return _ok(f"CVA {st['current']} is up to date" + (f" (latest release {st['latest']})." if st.get("latest") else "."))
+        msg = f"CVA {st['latest']} is available (this is {st['current']})."
+        if st.get("dev_note"):
+            msg += " " + st["dev_note"]
+        else:
+            msg += " Use update_app to install it (it asks the user first)."
+        return _ok(msg + "\nWhat's new:\n" + (st.get("notes") or "")[:1500])
+
+    @add
+    @tool("update_app", "Update CVA to the latest release ('update CVA'): downloads it, checks it, and restarts the "
+          "app. The user must confirm in a popup first. Running chats are saved and helpers keep running.", {})
+    async def update_app(_args):
+        st = engine.update_status()
+        if st.get("dev_note"):
+            return _ok(st["dev_note"])
+        if not st.get("latest"):
+            import asyncio
+            st = await asyncio.get_running_loop().run_in_executor(None, engine.update_check)
+        if not st.get("available"):
+            return _ok(f"CVA {st['current']} is already up to date.")
+        ok = await engine._open_prompt({"kind": "permission", "tool": "update_app",
+                                        "label": f"Update CVA to {st['latest']}",
+                                        "detail": f"Update CVA from {st['current']} to {st['latest']}? It downloads "
+                                                  "the release, checks it, then quits and opens again."})
+        if ok is not True:
+            return _ok("The user didn't confirm; CVA was not updated.")
+        engine.defer(engine.update_start)   # after this reply has been spoken
+        return _ok(f"Updating to {st['latest']} after this reply: tell the user CVA will download it and restart "
+                   "by itself (progress shows at the top of the window).")
 
     for extra in getattr(engine, "extra_app_tools", lambda: [])():
         tools.append(extra)

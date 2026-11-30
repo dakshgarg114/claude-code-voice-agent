@@ -1,76 +1,75 @@
-# Design: an in-app "Update" button (later, once the GitHub repo is public)
+# In-app updates (7.3)
 
-Status: design only. Nothing here contacts the network yet. Today, updates are installed with
-`scripts/release.sh` (see the README, "Release script").
+Status: implemented in 1.4.0 (`app/updater.py`, the engine's update section, `app/ui/update.js`). This file
+started as the round-5 design. Where the build differs from that design, it says so below.
 
 ## What the user sees
 
-- **Settings > Advanced > Updates**: "CVA 1.2.0 — up to date (checked 10 minutes ago)" with a **Check
-  now** button, a switch **Check for updates automatically** (default on, at launch and once a day),
-  and the release notes of the newest version.
-- When a newer release exists, a small note appears in the sidebar footer: "Update available: CVA
-  1.3.0". Clicking it opens the Updates section, which shows **What's new**, the size, and **Update and
-  restart**.
-- The update downloads in the background with a progress bar. Nothing is replaced until the user
-  clicks **Restart now**. Working chats and helpers are saved first: running chats resume after the
-  restart (5.4), and helpers keep running in their own processes (4.3).
-- By voice: "check for updates", "update the app". The app tool `check_for_updates` reports the result.
-  `install_update` always opens a confirm popup ("Update CVA to 1.3.0 and restart?").
+- **Settings > General > Updates**: "This is CVA 1.4.0 · the latest release is 1.4.0 · checked 10 min ago",
+  a **Check for updates** button, and an **Update to 1.x…** button when one exists. Below it is the switch
+  **Check for updates automatically** (on by default: at launch, about 20 s after start, then once a day).
+- When a newer release exists, a bar under the top bar says "CVA 1.x is available. (600 MB)" with
+  **What's new** (the release notes, with **Skip this version** and **Release page**), **Update** and
+  **Later** (hidden until the next launch). A skipped version shows no bar; the setting is `update_skip`.
+- **Update** asks for confirmation. The bar then shows "Downloading CVA 1.x… 42%" with a progress bar,
+  then "Checking the download", "Unpacking", "Checking the app", and "Installing: CVA quits and opens
+  again". Errors are shown in the bar with **Open the release page** (install by hand) and **Dismiss**.
+- By voice: "check for updates" (`mcp__app__check_for_updates`: current/latest version and what's new),
+  "update CVA" (`mcp__app__update_app`: always a confirm popup, then it starts after the reply is spoken).
+  The switch can be changed by voice too (`check_for_updates_automatically`).
+- **CVA Dev** checks only when asked and never installs. Update explains that dev builds update from
+  source (`git pull`, `./setup.sh`, `./build_app.sh`).
 
 ## Where releases come from
 
-- GitHub Releases of the public repo (`github.com/<owner>/claude-code-voice-agent`). Each release has
-  `CVA-<version>.zip` (the app, made with `ditto -c -k --keepParent`), `CVA-<version>.dmg` (for people
-  installing by hand), and `CVA-<version>.zip.sha256`. Tags are `v<version>`, and the release body is
-  the release notes.
-- The check is one unauthenticated request to
-  `https://api.github.com/repos/<owner>/<repo>/releases/latest`, with an `If-None-Match` ETag, so a
-  check that finds nothing new costs nothing against the rate limit. It skips drafts and prereleases,
-  unless a "Beta updates" switch is on.
-- The version is compared with semantic versioning against `CFBundleShortVersionString`. The minimum
-  macOS and the architecture are read from the release body's front matter, e.g.
-  `<!-- cva: macos>=13 arm64 -->`.
+- `https://api.github.com/repos/dakshgarg114/claude-code-voice-agent/releases/latest`: one unauthenticated
+  request (8 s timeout, User-Agent `CVA-updater`, no user details). The ETag is kept in
+  `<data dir>/update_state.json` and sent as `If-None-Match`, so an unchanged release answers 304 and costs
+  nothing against GitHub's rate limit. Drafts and prereleases never count, and versions are compared as
+  semver (`1.4.0-beta.1` < `1.4.0` < `1.10.0`).
+- Release assets (made by `scripts/release.sh --dmg`): `CVA.dmg` (manual installs), `CVA.app.zip`
+  (`ditto -c -k --keepParent`, what the updater prefers) and `SHA256SUMS.txt` (`shasum -a 256` lines:
+  `<hex>  <name>`). A release without `SHA256SUMS.txt`, or without an app archive, is shown but can't be
+  installed from the app. *Differs from the design:* fixed asset names instead of `CVA-<version>.zip`, and
+  one checksum file for all assets.
 
 ## Download and verify
 
-1. Download the zip with `urllib`, resumable, to `~/Library/Caches/CVA/updates/`.
-2. Check its SHA-256 against the `.sha256` asset. Later, also check a minisign/ed25519 signature
-   over the zip, made with a key whose public half is compiled into the app. That stops a compromised
-   release page from shipping a different app.
-3. Unzip with `ditto -x -k` into a staging folder, then check the staged bundle:
-   `codesign --verify --deep --strict`, the bundle id is `local.cva`, the version matches, and it is
-   arm64. Once releases are Developer ID signed and notarized: `spctl -a -vv` and the team id must
-   match the running app's.
+1. Download `CVA.app.zip` (or `CVA.dmg` if there's no zip) to `~/Library/Caches/CVA/updates/download-<v>/`,
+   with progress. A short download is rejected.
+2. SHA-256 against `SHA256SUMS.txt`. A mismatch, or no entry for the file, aborts and deletes the download.
+3. Unpack (`ditto -x -k`, or mount the DMG read-only with `hdiutil attach -nobrowse` and copy the app out)
+   into `staging-<v>/`, then check the app: `CFBundleIdentifier` is `local.cva`, `CFBundleShortVersionString`
+   is the release's version, and `codesign --verify --deep --strict` passes.
+   *Not yet:* a minisign/ed25519 signature over the zip, and Developer ID/notarization checks. Releases
+   are ad-hoc signed today.
 
-## Install (quit-and-replace, same steps as scripts/release.sh)
+## Install (quit-and-replace, the same steps as scripts/release.sh)
 
-The running app can't replace its own bundle safely while it runs, so it starts a tiny helper:
-`Contents/Resources/python/bin/python3.12 -I app/updater.py --staged <path> --target <bundle> --pid
-<app pid>`. The helper is started with `start_new_session`, so it outlives the app. Then:
+The app writes `install-update.sh` into the updates cache and starts it with `start_new_session` (it
+outlives the app). Then it quits the normal way: chats are saved and running chats resume after the
+restart (5.4); helpers are detached and keep running (4.3). The helper:
+1. waits for the app's pid to exit (up to 60 s, otherwise it cancels);
+2. moves the old bundle to `~/Library/Caches/CVA/app-backups/CVA-<old>-<time>.app` and keeps the newest 3;
+3. copies the staged app in with `ditto` (if that fails, it puts the old one back), and clears the
+   quarantine flag;
+4. opens it again with `open -n`, and logs to `~/Library/Logs/CVA-updater.log`.
 
-1. The app saves its state the normal way: `engine.shutdown()`, which writes the running chats and
-   detaches the helpers. Then it quits.
-2. The helper waits for the pid to exit (up to 30 s), then moves the old bundle to
-   `~/Library/Caches/CVA/app-backups/CVA-<old>-<time>.app` (the last 3 are kept).
-3. It copies the staged bundle in with `ditto` and clears the quarantine flag.
-4. It relaunches it with `open -n <bundle>`. It logs to `~/Library/Logs/CVA-updater.log`.
-5. **Rollback:** if the new app doesn't write its "started OK" marker
-   (`~/Library/Caches/CVA/updates/started-<version>`) within 60 s, the helper puts the backup back
-   and relaunches the old version, with a note in the chat: "The update to 1.3.0 didn't start; you're
-   back on 1.2.0."
+User data (`~/Library/Application Support/CVA`) is never touched. *Not yet:* the automatic rollback when the
+new version doesn't start (the backup is there for a manual one).
 
-User data (`~/Library/Application Support/CVA`) is never touched. Data migrations, if a release
-needs one, run at the first launch of the new version (like the 4.10 rename) and copy rather than
-move.
+## Testing
+
+`tests/update_test.py` runs everything against a local fake release server. It builds small ad-hoc-signed
+`CVA.app` bundles packed like a release in `build/r7-update/`, and serves a fake `releases/latest` with ETags
+and the assets from 127.0.0.1. It installs into a temporary folder, and the engine flow runs in a child
+process that quits like the app. Nothing touches GitHub or /Applications. The env vars it uses:
+`CVA_UPDATE_API` (the API URL), `CVA_UPDATE_TARGET` (the bundle to replace; also lets a dev build install, for
+tests), `CVA_UPDATE_NO_OPEN`, `CVA_UPDATE_BACKUPS`, `CVA_UPDATE_LOG`, `CVA_UPDATE_FIRST_S` and
+`CVA_UPDATE_EVERY_S`. The UI is covered by `tests/ui_smoke_test.py` (ROUND 7).
 
 ## Permissions
 
-Because of the native launcher (5.11), macOS keys permissions on the bundle id and the code
-signature. With ad-hoc signing, each new build is a "new app" to macOS, and it asks for the
-microphone again. Developer ID signing with a stable team id avoids that, so it should come first,
-before the Update button ships.
-
-## Not now
-
-The network part (the GitHub request, the download and `updater.py`) is deliberately not
-implemented in round 5. The repo is private, and the user decides when it goes public.
+Because of the native launcher (5.11), macOS keys permissions on the bundle id and the code signature. With
+ad-hoc signing each new build can look like a new app to macOS, which may ask for the microphone again
+after an update. Developer ID signing with a stable team id would avoid that.

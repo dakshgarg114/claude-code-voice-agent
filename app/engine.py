@@ -39,6 +39,7 @@ import usage
 import workspace
 from voice import AppVoice, build_tts_server
 import mcp_guard
+import updater
 
 import paths
 
@@ -89,7 +90,12 @@ DEFAULT_SETTINGS = {
     "unload_models_min": 5,      # 5.2: free the STT/VAD/TTS models after this many idle minutes (0 = never)
     "screen_control": False,     # 6.8: the orchestrator may see and use the screen (app/screen.py)
     "migrations": [],            # 6.5/6.6: one-time settings migrations already applied
+    "update_auto": True,         # 7.3: check GitHub for a new release at launch and once a day
+    "update_skip": None,         # 7.3: "Skip this version": no banner for this version
 }
+
+DEV_UPDATE_NOTE = ("This is CVA Dev, which runs from the source folder: update it from source "
+                   "(git pull, then ./setup.sh and ./build_app.sh). In-app updates are for the CVA release app.")
 
 # 6.5/6.6: one-time changes to existing installs (each runs once, recorded in settings["migrations"])
 MIGRATIONS = {
@@ -258,6 +264,12 @@ class Engine:
         self.agents_dir = AGENTS_DIR
         self.hub = AgentHub(self)
         self.usage_window = usage.UsageWindow(DATA_DIR / "usage_window.json")   # 4.4/4.5
+        # 7.3: updates from GitHub releases (app/updater.py)
+        upd_cache = DATA_DIR / "update-cache" if paths.DATA_DIR_OVERRIDDEN else paths.CACHE_DIR / "updates"   # tests stay in their temp dir
+        self.updater = updater.Updater(paths.APP_VERSION, DATA_DIR / "update_state.json", upd_cache,
+                                       release=paths.RELEASE, bundle_path=paths.BUNDLE_PATH)
+        self.update_job = {"phase": "idle", "progress": 0.0, "error": None, "version": None}
+        self.quit_hook = None        # main.py: quit the app the normal way (chats saved, helpers keep running)
         self.schedules = schedules.Schedules(DATA_DIR / "schedules.json")       # 4.7
         self.orch_paused = None              # 4.4: {"reset", "text", "query", "mode"} after a limit stop
         self._limit_turn = None              # limit info seen in the current orchestrator turn
@@ -422,6 +434,7 @@ class Engine:
             "tools": self.tools_overview(),
             "chat_model": {"model": self.chat_model(), "label": self.model_label(self.chat_model()),
                            "resolved": self.chat.get("last_model")},
+            "update": self.update_status(),
         }
 
     def send_text(self, text: str, via: str = "text", audio: str | None = None):
@@ -770,6 +783,7 @@ class Engine:
         self.loop.create_task(self._restore_agents())  # 4.3: reattach to helpers that kept running
         self.loop.create_task(self._usage_watch())     # 4.4: resume (or ask) after a usage-limit reset
         self.loop.create_task(self._idle_unload_watch())  # 5.2: free the voice models when idle
+        self.loop.create_task(self._update_watch())    # 7.3: new releases on GitHub
         self.loop.run_forever()
 
     async def _restore_agents(self):
@@ -939,6 +953,93 @@ class Engine:
             self.model_stats["unloads"] += 1
             print(f"models: unloaded {', '.join(out)} (idle)", flush=True)
         return out
+
+    # ------------------------------------------------------------ 7.3: updates from GitHub releases
+
+    def _update_target(self):
+        """The bundle an update replaces: this CVA.app (CVA_UPDATE_TARGET in tests). None in CVA Dev."""
+        if os.environ.get("CVA_UPDATE_TARGET"):
+            return Path(os.environ["CVA_UPDATE_TARGET"])
+        return paths.BUNDLE_PATH if self.updater.release else None
+
+    def update_status(self) -> dict:
+        st = self.updater.status(self.settings.get("update_skip"))
+        st.update(auto=bool(self.settings.get("update_auto", True)), job=dict(self.update_job),
+                  can_install=self._update_target() is not None,
+                  dev_note=None if self._update_target() is not None else DEV_UPDATE_NOTE)
+        return st
+
+    def _emit_update(self):
+        self.emit({"type": "update", "update": self.update_status()})
+
+    def update_check(self) -> dict:
+        """Check GitHub now (blocking, a few seconds at most): the Settings button and the voice tool."""
+        self.updater.check()
+        self._emit_update()
+        return self.update_status()
+
+    def update_skip(self, version: str | None) -> dict:
+        self.update_settings({"update_skip": version or None})
+        self._emit_update()
+        return self.update_status()
+
+    def update_start(self) -> dict:
+        """Download, verify and install the latest release, then quit (the helper reopens CVA)."""
+        if self._update_target() is None:
+            return {"ok": False, "error": DEV_UPDATE_NOTE}
+        st = self.updater.status()
+        if not st["available"]:
+            return {"ok": False, "error": f"CVA {self.updater.current} is up to date." if st["latest"]
+                    else "No release was found; check for updates first."}
+        if self.update_job.get("phase") in ("downloading", "verifying", "unpacking", "checking", "installing"):
+            return {"ok": True, "already": True}
+        self.update_job = {"phase": "downloading", "progress": 0.0, "error": None, "version": st["latest"]}
+        self._emit_update()
+        threading.Thread(target=self._update_worker, name="cva-update", daemon=True).start()
+        return {"ok": True}
+
+    def _update_worker(self):
+        def progress(phase, frac, done, total):
+            self.update_job.update(phase=phase, progress=round(float(frac), 3), done=done, total=total)
+            self._emit_update()
+        try:
+            archive = self.updater.download(progress)
+            app = self.updater.stage(archive, progress)
+            self.update_job.update(phase="installing", progress=1.0)
+            self._emit_update()
+            self.updater.install(app, self._update_target(), os.getpid(),
+                                 open_after=os.environ.get("CVA_UPDATE_NO_OPEN") != "1",
+                                 backups=os.environ.get("CVA_UPDATE_BACKUPS"), log=os.environ.get("CVA_UPDATE_LOG"))
+            print(f"update: installing {self.update_job['version']}, quitting", file=sys.stderr, flush=True)
+            if self.quit_hook:
+                time.sleep(0.5)      # let the UI show "Restarting…"
+                self.quit_hook()
+        except updater.UpdateError as e:
+            self.update_job.update(phase="error", error=str(e))
+            self._emit_update()
+        except Exception as e:
+            traceback.print_exc()
+            self.update_job.update(phase="error", error=f"The update failed: {e}")
+            self._emit_update()
+
+    async def _update_watch(self):
+        """At launch (after a short delay) and then once a day, when "Check for updates automatically" is on.
+        Release app only (CVA Dev checks only when asked); tests opt in with CVA_UPDATE_API."""
+        if not (self.updater.release or os.environ.get("CVA_UPDATE_API")):
+            return
+        if os.environ.get("VOICE_AGENT_TEST_MUTE") == "1" and not os.environ.get("CVA_UPDATE_API"):
+            return
+        every = float(os.environ.get("CVA_UPDATE_EVERY_S") or updater.CHECK_EVERY)
+        await asyncio.sleep(float(os.environ.get("CVA_UPDATE_FIRST_S") or 20))
+        first = True
+        while True:
+            if self.settings.get("update_auto", True) and (first or self.updater.due(every)):
+                try:
+                    await asyncio.get_running_loop().run_in_executor(None, self.update_check)
+                except Exception:
+                    traceback.print_exc()
+                first = False
+            await asyncio.sleep(min(1800.0, max(1.0, every / 4)))
 
     async def _idle_unload_watch(self):
         every = float(os.environ.get("CVA_IDLE_CHECK_S") or 15)

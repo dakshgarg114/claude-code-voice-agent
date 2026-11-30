@@ -70,8 +70,26 @@ echo handling and text-to-speech.
    checks the microphone, runs a short voice test and sets the defaults. Allow the microphone when macOS
    asks for "CVA".
 
-To update, quit CVA and replace the app with the new one. Your chats and settings are kept in
-`~/Library/Application Support/CVA`.
+### Updates
+
+From 1.4.0, CVA updates itself from this repo's GitHub releases. It checks at launch and once a day; turn
+that off in **Settings > General > Check for updates automatically**, or press **Check for updates**
+there. Settings shows your version, the latest release and when it last checked. When a newer version
+exists, a bar at the top says "CVA 1.x is available" with **What's new**, **Update** and **Later**, and
+the notes window has **Skip this version**. You can also say "check for updates" or "update CVA". CVA
+asks you to confirm first.
+
+**Update** downloads `CVA.app.zip` from the release, checks its SHA-256 against the release's
+`SHA256SUMS.txt`, and checks that the app inside is CVA (bundle id `local.cva`, the right version, an intact
+code signature). Then CVA quits and a small helper swaps the app. The old one goes to
+`~/Library/Caches/CVA/app-backups/` (the last 3 are kept). The helper clears the quarantine flag and opens
+the new one. Your chats, settings and helpers are not touched (helpers keep running). If anything fails,
+nothing is replaced, and the bar offers to open the release page so you can install it by hand.
+
+**Coming from 1.3.0 or older:** install 1.4.0 by hand once (download CVA.dmg and replace the app). Later
+versions update from inside the app. Your chats and settings are kept in
+`~/Library/Application Support/CVA`. The developer build (CVA Dev) doesn't install updates: update it from
+source with `git pull`, `./setup.sh` and `./build_app.sh`.
 
 ## Build from source
 
@@ -92,8 +110,8 @@ You can also run it straight from Terminal with `.venv/bin/python app/main.py`. 
 **A self-contained app** (bundled Python, nothing to install on the target Mac):
 
 ```bash
-scripts/release.sh --version 1.3.0 --out build/release --dmg      # CVA.app and CVA.dmg in build/release
-scripts/release.sh --version 1.3.0 --install /Applications --open # build, then quit and replace the installed app
+scripts/release.sh --version 1.4.0 --out build/release --dmg      # CVA.app, CVA.dmg, CVA.app.zip, SHA256SUMS.txt
+scripts/release.sh --version 1.4.0 --install /Applications --open # build, then quit and replace the installed app
 scripts/release.sh --remote me@other-mac.local                     # copy and install on another Mac over SSH
 ```
 

@@ -174,6 +174,58 @@ R4_JS2 = r"""
 """
 
 
+def update_ui_checks(win, engine):
+    """7.3: the update banner, What's new, Later, Skip and Settings > General > Updates (synthetic events:
+    nothing contacts GitHub; this is CVA Dev, so Update explains how dev builds update)."""
+    js = win.evaluate_js
+    out = {}
+    st = engine.update_status()
+    st.update(latest="9.9.0", available=True, skipped=False, notes="## New\n\n- **Faster** things", size=600000000,
+              checked_at=time.time() - 120, installable=True)
+    js(f"window.__engine({json.dumps({'type': 'update', 'update': st})})")
+    time.sleep(0.2)
+    r = json.loads(js('JSON.stringify({bar: !document.getElementById("update-bar").hidden, text: document.getElementById("update-text").textContent,'
+                      ' go: document.getElementById("update-go").textContent, info: document.getElementById("set-update-info").textContent,'
+                      ' note: document.getElementById("set-update-note").textContent, auto: document.getElementById("set-update-auto").checked})'))
+    out["7.3 banner: 'CVA 9.9.0 is available' with What's new / Update / Later"] = r["bar"] and "CVA 9.9.0 is available" in r["text"] and "600 MB" in r["text"]
+    out["7.3 settings: current version, latest and last check"] = (f"CVA {st['current']}" in r["info"] and "9.9.0" in r["info"]
+                                                                  and "2 min ago" in r["info"] and r["auto"] is True)
+    out["7.3 CVA Dev: Update explains that dev builds update from source"] = r["go"] == "How to update" and "from source" in r["note"]
+    js('document.getElementById("update-notes").click()')
+    time.sleep(0.2)
+    r = json.loads(js('JSON.stringify({open: document.getElementById("update-dlg").open, title: document.getElementById("update-dlg-title").textContent,'
+                      ' html: document.getElementById("update-dlg-notes").innerHTML})'))
+    out["7.3 What's new shows the release notes"] = r["open"] and "9.9.0" in r["title"] and "<b>Faster</b>" in r["html"]
+    js('document.getElementById("update-dlg-close").click(); document.getElementById("update-later").click()')
+    time.sleep(0.2)
+    out["7.3 Later hides the banner"] = js('document.getElementById("update-bar").hidden') is True
+    st["job"] = {"phase": "downloading", "progress": 0.42, "version": "9.9.0"}
+    js(f"window.__engine({json.dumps({'type': 'update', 'update': st})})")
+    time.sleep(0.2)
+    r = json.loads(js('JSON.stringify({bar: !document.getElementById("update-bar").hidden, text: document.getElementById("update-text").textContent,'
+                      ' w: document.getElementById("update-prog-fill").style.width, go: document.getElementById("update-go").hidden})'))
+    out["7.3 download progress shows in the banner"] = r["bar"] and "42%" in r["text"] and r["w"] == "42%" and r["go"]
+    st["job"] = {"phase": "error", "error": "CVA.app.zip doesn't match its SHA-256", "version": "9.9.0"}
+    js(f"window.__engine({json.dumps({'type': 'update', 'update': st})})")
+    time.sleep(0.2)
+    r = json.loads(js('JSON.stringify({text: document.getElementById("update-text").textContent, page: !document.getElementById("update-page").hidden,'
+                      ' err: document.getElementById("update-bar").classList.contains("err")})'))
+    out["7.3 an error is shown with 'Open the release page'"] = "SHA-256" in r["text"] and r["page"] and r["err"]
+    js('document.getElementById("update-later").click()')
+    st["job"] = {"phase": "idle"}
+    js(f"window.__engine({json.dumps({'type': 'update', 'update': st})})")
+    js('document.getElementById("update-notes").click()')
+    time.sleep(0.2)
+    js('document.getElementById("update-dlg-skip").click()')
+    time.sleep(1.0)
+    out["7.3 Skip this version is saved"] = engine.settings.get("update_skip") == "9.9.0" and js('document.getElementById("update-bar").hidden') is True
+    js('document.getElementById("set-update-auto").checked = false; document.getElementById("set-update-auto").dispatchEvent(new Event("change"))')
+    time.sleep(0.8)
+    out["7.3 the automatic-check switch is saved"] = engine.settings.get("update_auto") is False
+    engine.update_settings({"update_skip": None, "update_auto": True})
+    return out
+
+
 def round4_checks(win, engine):
     import orchestrator
     hub = engine.hub
@@ -548,6 +600,7 @@ def main():
         import scroll_checks   # 7.1
         r7 = scroll_checks.main_chat_checks(win)
         r7.update(scroll_checks.agent_view_checks(win, engine))
+        r7.update(update_ui_checks(win, engine))
         print("ROUND 7:", json.dumps(r7), flush=True)
         result["fail"] = [k for k, v in lib.items() if v is not True]
         result["fail"] += [f"round4.{k}" for k, v in r4.items() if v is not True]
