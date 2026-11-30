@@ -30,8 +30,14 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-APP = ROOT / "dist" / "CVA.app"
-DMG = ROOT / "dist" / "CVA.dmg"
+def _dist() -> Path:   # 5.12: --dist DIR checks a build written elsewhere (e.g. build/...)
+    if "--dist" in sys.argv:
+        return Path(sys.argv[sys.argv.index("--dist") + 1]).resolve()
+    return ROOT / "dist"
+
+
+APP = _dist() / "CVA.app"
+DMG = _dist() / "CVA.dmg"
 LIVE = "--offline" not in sys.argv
 DO_DMG = "--no-dmg" not in sys.argv
 results: dict[str, bool] = {}
@@ -70,6 +76,19 @@ def static_checks(app: Path, tag: str):
           json.dumps({k: info.get(k) for k in ("CFBundleName", "CFBundleIdentifier", "CFBundleShortVersionString")}))
     launcher = app / "Contents" / "MacOS" / "CVA"
     check(f"{tag}: launcher is executable", os.access(launcher, os.X_OK))
+    # 5.11: a native launcher embedding the bundled Python (permissions are asked for CVA, not python3.12)
+    kind = subprocess.run(["file", "-b", str(launcher)], capture_output=True, text=True).stdout
+    links = subprocess.run(["otool", "-L", str(launcher)], capture_output=True, text=True).stdout
+    rpaths = subprocess.run(["otool", "-l", str(launcher)], capture_output=True, text=True).stdout
+    check(f"{tag}: launcher is a native arm64 executable", "Mach-O 64-bit executable arm64" in kind, kind.strip())
+    check(f"{tag}: launcher embeds the bundled libpython (@rpath, bundle-relative)",
+          "@rpath/libpython3.12.dylib" in links and "@executable_path/../Resources/python/lib" in rpaths
+          and "/Users/" not in "".join(links.splitlines()[1:]))
+    check(f"{tag}: launcher.cfg uses bundle-relative paths", (res / "launcher.cfg").exists()
+          and "@RES/python/bin/python3.12" in (res / "launcher.cfg").read_text())
+    sig = subprocess.run(["codesign", "-dv", str(app)], capture_output=True, text=True).stderr
+    check(f"{tag}: signed as the bundle (Identifier=local.cva, Mach-O main executable)",
+          "Identifier=local.cva" in sig and "Mach-O" in sig, sig.strip()[:200])
     py = res / "python" / "bin" / "python3.12"
     arch = subprocess.run(["lipo", "-archs", str(py)], capture_output=True, text=True).stdout.strip()
     check(f"{tag}: bundled Python 3.12 (arm64)", py.exists() and arch == "arm64", arch)

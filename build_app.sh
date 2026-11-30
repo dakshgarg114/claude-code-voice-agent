@@ -7,12 +7,25 @@
 # (~/Library/Application Support/CVA Dev, copied once from "Voice Agent Dev" on its first launch) and own
 # log file (~/Library/Logs/CVA Dev.log). Building does not launch it. The old "dist/Voice Agent Dev.app"
 # is left alone; delete it yourself once CVA Dev works. macOS asks for the microphone again (new bundle id).
+#
+# Usage: ./build_app.sh [--out DIR]   (default dist/; test builds go to build/...)
+# 5.11: Contents/MacOS/"CVA Dev" is a native launcher (native/launcher.c) that embeds the venv's Python,
+# so macOS asks for the microphone, Accessibility etc. for "CVA Dev", not for "python3.12".
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 NAME="CVA Dev"
 BUNDLE_ID="local.cva-dev"
-APP="$HERE/dist/$NAME.app"
+OUT_DIR="$HERE/dist"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --out) OUT_DIR="${2:?--out needs a folder}"; shift 2 ;;
+    --out=*) OUT_DIR="${1#*=}"; shift ;;
+    *) echo "Unknown option: $1"; exit 2 ;;
+  esac
+done
+case "$OUT_DIR" in /*) ;; *) OUT_DIR="$PWD/$OUT_DIR" ;; esac
+APP="$OUT_DIR/$NAME.app"
 PY="$HERE/.venv/bin/python"
 LOG_REL="Library/Logs/$NAME.log"
 
@@ -27,14 +40,21 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$HERE/app/icon.icns" "$APP/Contents/Resources/AppIcon.icns"
 
-cat > "$APP/Contents/MacOS/$NAME" <<EOF
-#!/bin/bash
-# Logs: ~/$LOG_REL
-export VOICE_AGENT_DEV=1
-cd "$HERE"
-exec "$PY" "$HERE/app/main.py" >> "\$HOME/$LOG_REL" 2>&1
+BASE="$("$PY" -c 'import sys; print(sys.base_prefix)')"
+if [ ! -f "$BASE/lib/libpython3.12.dylib" ] || [ ! -d "$BASE/include/python3.12" ]; then
+  echo "The venv's base Python ($BASE) has no libpython3.12.dylib/headers; can't build the native launcher."
+  exit 1
+fi
+clang -O2 -Wall -I"$BASE/include/python3.12" "$HERE/native/launcher.c" -L"$BASE/lib" -lpython3.12 \
+  -Wl,-rpath,"$BASE/lib" -o "$APP/Contents/MacOS/$NAME"
+cat > "$APP/Contents/Resources/launcher.cfg" <<EOF
+# CVA Dev native launcher config (native/launcher.c). Logs: ~/$LOG_REL
+executable=$PY
+script=$HERE/app/main.py
+cwd=$HERE
+log=$LOG_REL
+env=VOICE_AGENT_DEV=1
 EOF
-chmod +x "$APP/Contents/MacOS/$NAME"
 
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -57,5 +77,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
 EOF
 
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
+# ad-hoc signature with the bundle id, so macOS keys the permissions on "CVA Dev" (local.cva-dev)
+codesign --force --sign - --identifier "$BUNDLE_ID" "$APP" >/dev/null
 echo "Built: $APP"
 echo "Drag it to /Applications or the Dock, or run: open \"$APP\""

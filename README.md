@@ -82,6 +82,7 @@ The release app keeps its data in `~/Library/Application Support/CVA/` and logs 
 ./build_release.sh                    # dist/CVA.app + dist/CVA.dmg
 ./build_release.sh --version 1.0.1    # set the version for this build
 ./build_release.sh --no-dmg           # only the .app
+./build_release.sh --out build/test   # write somewhere other than dist/
 .venv/bin/python tests/release_check.py   # verify both (silent; one haiku turn)
 ```
 
@@ -89,9 +90,12 @@ It copies a relocatable Python 3.12 (python-build-standalone: `$PBS_PYTHON`, els
 CPython 3.12, else it downloads the pinned build into `build/release/`) into
 `Contents/Resources/python`, pip-installs the pinned `requirements.txt` and spaCy `en_core_web_sm`
 3.8.0 into it, copies `app/`, `tts/`, `workspace-template/` and `voice_agent.py` under
-`Contents/Resources/`, strips caches, test suites, headers, pip and Tk, writes the launcher
-(`Contents/MacOS/CVA`, which checks for Apple Silicon and macOS 13, then runs the bundled
-Python and logs to `~/Library/Logs/CVA.log`) and `Info.plist`, ad-hoc signs the bundle
+`Contents/Resources/`, strips caches, test suites, headers, pip and Tk, compiles the native launcher
+(`Contents/MacOS/CVA`, from `native/launcher.c`: it checks for Apple Silicon and macOS 13, then runs
+the app with the bundled Python embedded in its own process, configured by
+`Contents/Resources/launcher.cfg`, and logs to `~/Library/Logs/CVA.log`; because the bundle's own
+executable is the process, macOS asks for the microphone, Accessibility, Automation and Screen
+Recording for "CVA", not for "python3.12") and `Info.plist`, ad-hoc signs the bundle
 (`codesign --force --deep --sign -`, then `codesign --verify`), and makes a UDZO DMG with an
 Applications link (volume name "CVA"). Takes about 10 minutes; nothing outside the repo is
 changed; `dist/CVA Dev.app` and the old pre-rename `dist/Voice Agent*.{app,dmg}` are never touched. `dist/` and `build/` are git-ignored.
@@ -99,6 +103,31 @@ changed; `dist/CVA Dev.app` and the old pre-rename `dist/Voice Agent*.{app,dmg}`
 **Bump the version:** change `DEFAULT_VERSION` at the top of `build_release.sh` (or pass
 `--version X.Y.Z`). It goes into `CFBundleShortVersionString` and `Contents/Resources/VERSION`
 (what the app reports); `CFBundleVersion` is the repo's commit count, so it rises by itself.
+
+## Release script (`scripts/release.sh`)
+
+Builds the release app and, optionally, installs it here and/or on another Mac:
+
+```bash
+scripts/release.sh                                   # build dist/CVA.app (like build_release.sh --no-dmg)
+scripts/release.sh --version 1.3.0 --dmg             # with a version and the DMG
+scripts/release.sh --install /Applications --open    # build, then quit-and-replace /Applications/CVA.app
+scripts/release.sh --remote me@other-mac.local       # build, copy over SSH, install in its /Applications
+scripts/release.sh --app dist/CVA.app --install ~/Applications   # install an existing build
+scripts/release.sh --remote me@other-mac.local --dry-run          # show the commands, do nothing
+```
+
+Installing is quit-and-replace. If CVA is running from that folder it is asked to quit normally,
+so it saves its running chats and helpers keep going, and it is stopped after 20 s if it doesn't.
+A CVA running from anywhere else is left alone. The old bundle is moved to
+`~/Library/Caches/CVA/app-backups/` (the last 3 are kept), the new one is copied in with `ditto`, the
+quarantine flag is cleared, and `--open` starts it. User data in `~/Library/Application Support/CVA`
+is never touched. `--remote` zips the app, copies it and this script with `scp`, and runs the same
+install there. The other Mac only needs Remote Login (SSH) turned on and an Apple silicon Mac on
+macOS 13+. macOS asks for the microphone again after a reinstall (the app is ad-hoc signed).
+
+A later in-app **Update** button that pulls releases from GitHub, once the repo is public, is designed
+in [docs/update-button.md](docs/update-button.md). It is not built yet.
 
 **Release vs dev:** the same code runs both. Code inside an `.app/Contents/Resources` folder is the
 release "CVA" (bundle id `local.cva`); run from source it is "CVA Dev" (`local.cva-dev`)

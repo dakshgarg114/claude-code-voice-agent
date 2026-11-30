@@ -7,10 +7,11 @@
 #   dist/CVA.dmg           - the app plus an Applications link, for drag-installing on another Mac.
 # Speech models are NOT bundled: the first-run setup wizard downloads them.
 #
-# Usage:  ./build_release.sh [--version X.Y.Z] [--no-dmg] [--no-check]
+# Usage:  ./build_release.sh [--version X.Y.Z] [--no-dmg] [--no-check] [--out DIR]
 #   --version   CFBundleShortVersionString (default: $VERSION below, or the VERSION env var)
 #   --no-dmg    build only the .app
 #   --no-check  skip the import check of the bundled Python at the end
+#   --out DIR   write CVA.app / CVA.dmg to DIR instead of dist/ (test builds go to build/...)
 # Bump the version: edit DEFAULT_VERSION below (or pass --version 1.0.1). CFBundleVersion is the
 # number of commits in the repo, so every build from a new commit gets a higher build number.
 #
@@ -37,6 +38,8 @@ while [ $# -gt 0 ]; do
     --version=*) VERSION="${1#*=}"; shift ;;
     --no-dmg) DO_DMG=0; shift ;;
     --no-check) DO_CHECK=0; shift ;;
+    --out) OUT_DIR="${2:?--out needs a folder}"; shift 2 ;;
+    --out=*) OUT_DIR="${1#*=}"; shift ;;
     -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1 (see --help)"; exit 2 ;;
   esac
@@ -52,7 +55,8 @@ APP_STAGE="$STAGE/$NAME.app"
 RES="$APP_STAGE/Contents/Resources"
 PY_DIR="$RES/python"
 PY="$PY_DIR/bin/python3.12"
-DIST="$HERE/dist"
+DIST="${OUT_DIR:-$HERE/dist}"
+case "$DIST" in /*) ;; *) DIST="$PWD/$DIST" ;; esac
 APP="$DIST/$NAME.app"
 DMG="$DIST/$NAME.dmg"
 BUILD_NUMBER="$(git -C "$HERE" rev-list --count HEAD 2>/dev/null || echo 1)"
@@ -145,49 +149,27 @@ fi
 
 # ---- 5. launcher + Info.plist ------------------------------------------------------------------
 step "Writing the launcher and Info.plist"
-cat > "$APP_STAGE/Contents/MacOS/$NAME" <<'EOF'
-#!/bin/bash
-# CVA (Claude Code Voice Agent) launcher, written by build_release.sh. Runs the bundled Python on the
-# bundled app code. Log: ~/Library/Logs/CVA.log   Data: ~/Library/Application Support/CVA
-APP_NAME="CVA"
-CONTENTS="$(cd "$(dirname "$0")/.." && pwd -P)"
-RES="$CONTENTS/Resources"
-BUNDLE="$(dirname "$CONTENTS")"
-LOG="$HOME/Library/Logs/$APP_NAME.log"
-mkdir -p "$HOME/Library/Logs"
-
-alert() {   # alert TITLE MESSAGE
-  /usr/bin/osascript -e "display alert \"$1\" message \"$2\" as critical" >/dev/null 2>&1
-}
-if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" != "1" ]; then
-  alert "CVA needs a Mac with Apple Silicon" \
-        "It runs its speech models with MLX, which needs an M1 chip or newer. This Mac has an Intel processor."
-  echo "$(date): not an Apple Silicon Mac ($(uname -m)), exiting" >> "$LOG"
-  exit 1
-fi
-OS_MAJOR="$(/usr/bin/sw_vers -productVersion | cut -d. -f1)"
-if [ "${OS_MAJOR:-0}" -lt 13 ]; then
-  alert "CVA needs macOS 13 or newer" "This Mac runs macOS $(/usr/bin/sw_vers -productVersion)."
-  exit 1
-fi
-
-# Files copied from a downloaded DMG keep the quarantine flag; once the user has opened the app,
-# clear it inside the bundle so the bundled Python libraries and Claude Code CLI load without prompts.
-if /usr/bin/xattr -p com.apple.quarantine "$RES/python/bin/python3.12" >/dev/null 2>&1; then
-  /usr/bin/xattr -dr com.apple.quarantine "$BUNDLE" 2>/dev/null || true
-fi
-
-unset PYTHONHOME PYTHONPATH PYTHONSTARTUP PYTHONEXECUTABLE VIRTUAL_ENV __PYVENV_LAUNCHER__
-export PYTHONNOUSERSITE=1
+# 5.11: a native launcher that embeds the bundled Python, so macOS attributes the microphone,
+# Accessibility, Automation and Screen Recording permissions to CVA (local.cva), not to "python3.12".
+# libpython's install name is made bundle-relative first (it came from the build machine's Python).
+install_name_tool -id @rpath/libpython3.12.dylib "$PY_DIR/lib/libpython3.12.dylib"
+clang -O2 -Wall -mmacosx-version-min=13.0 -arch arm64 -I"$PBS/include/python3.12" "$HERE/native/launcher.c" \
+  -L"$PY_DIR/lib" -lpython3.12 -Wl,-rpath,@executable_path/../Resources/python/lib \
+  -o "$APP_STAGE/Contents/MacOS/$NAME"
+cat > "$RES/launcher.cfg" <<'EOF'
+# CVA native launcher config (native/launcher.c). @RES = Contents/Resources, @HOME = $HOME.
+# Log: ~/Library/Logs/CVA.log   Data: ~/Library/Application Support/CVA
+executable=@RES/python/bin/python3.12
+home=@RES/python
+script=@RES/app/main.py
+cwd=@HOME
+log=Library/Logs/CVA.log
+checks=1
 # bytecode caches go to ~/Library/Caches, never into the (signed) bundle
-export PYTHONPYCACHEPREFIX="$HOME/Library/Caches/$APP_NAME/pycache"
-export NUMBA_CACHE_DIR="$HOME/Library/Caches/$APP_NAME/numba"     # librosa's JIT cache
-export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin"
-cd "$HOME" || cd /
-echo "$(date): starting $BUNDLE" >> "$LOG"
-exec "$RES/python/bin/python3.12" "$RES/app/main.py" >> "$LOG" 2>&1
+env=PYTHONPYCACHEPREFIX=@HOME/Library/Caches/CVA/pycache
+env=NUMBA_CACHE_DIR=@HOME/Library/Caches/CVA/numba
+envappend=PATH=:/opt/homebrew/bin:/usr/local/bin:@HOME/.local/bin
 EOF
-chmod +x "$APP_STAGE/Contents/MacOS/$NAME"
 
 cat > "$APP_STAGE/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
