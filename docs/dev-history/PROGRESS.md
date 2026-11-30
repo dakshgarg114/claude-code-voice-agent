@@ -465,3 +465,16 @@ Status line (kept current): 7.1–7.3 done; working on 7.4 (release 1.4.0).
 - 7.3: two bugs found by the tests and fixed. (1) Backup pruning: `mv` keeps the old app's install date and the pruning sorts by time, so the backup just made was the "oldest" and got deleted. Fixed in the helper and in `scripts/release.sh` (both `touch` the backup now). (2) The engine's update cache followed `~/Library/Caches/CVA Dev` even with a test data dir; one test run wrote a staging folder there, which I deleted. It now lives in `<data dir>/update-cache` when `VOICE_AGENT_DATA_DIR` is set.
 - 7.3: the updater prefers `CVA.app.zip` (no mounting) and falls back to `CVA.dmg`. Not built yet, and noted in `docs/update-button.md`: a rollback when the new version doesn't start, and a signature beyond SHA-256 (releases are ad-hoc signed).
 - 7.1: jumps to the bottom are instant, not smooth. A smooth scroll's own scroll events look like the user scrolling up, content arriving mid-animation races it, and hidden test windows don't animate at all. The `scroll-behavior: smooth` CSS on `#scroll` was removed for the same reason.
+
+## Round 7 tests (all passing at the end)
+| Test | What it covers |
+|---|---|
+| `tests/scroll_checks.py` via `ui_smoke_test.py` (ROUND 7) and `phone_ui_test.py` | 7.1 auto-scroll: 11 main-chat checks (desktop and phone), 4 agent-view checks, pill size on the phone |
+| `tests/tts_crash_test.py` (in CI) | 7.2: the old crash reproduced, the fix under concurrent speak/stop/interrupts/chat switches/idle unload, cold start, process death, the bridge guard: 14/14 |
+| `tests/shared_tts_live_test.py` | + 7.2: the guard is installed on the real client's kokoro-tts and app servers |
+| `tests/update_test.py` (in CI) | 7.3 against a local fake release server: 31/31 |
+| `tests/ui_smoke_test.py` ROUND 7 | + 9 update UI checks (banner, What's new, Later, progress, error, Skip, auto switch, CVA Dev note) |
+| `tests/release_check.py` | + the release assets: CVA.app.zip and SHA256SUMS.txt checked the way the updater checks them |
+
+**Final regression (2026-11-30 23:50 to 2026-12-01 04:51, `build/r7/regression.log`; it was interrupted by a restart during echo_test and resumed from there):** run_ci 15/15 files, round6 119/119, round5 87/87, aec 37/37, echo 20/20 (full: 96 echo-only runs, 0 false barge-ins), listener, offline (2 turns), device_follow, noise, UI smoke OK (rounds 1–7) + wizard PASS, phone UI 76/76 + 4/4. Live (haiku): screen 4/4, engine (run with a prompt: "The capital of France is Paris.", spoken, written repeat hidden), popup, mode, app_info, app_control, replay, voice_input, orchestrator, restart, warm-up, schedules, shared TTS (3/3 with the guard check), chats 7/7, nested 8/8, model 6/6, grep 4/4.
+
