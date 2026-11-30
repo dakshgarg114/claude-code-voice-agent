@@ -18,8 +18,10 @@ from paths import TTS_SERVER, python_exe
 
 class AppVoice:
     def __init__(self, state_file: str, stop_file: str, mute: bool = False, python: str | None = None,
-                 sink_file: str | None = None):
+                 sink_file: str | None = None, ref_file: str | None = None):
         self.state_file = state_file
+        self.ref_file = ref_file       # 6.3: KOKORO_REF_FILE (copy of the played audio for the echo gate)
+        self.on_text = None            # 6.3: on_text(text) for every speak (the barge-in transcript check)
         self.stop_file = stop_file
         self.sink_file = sink_file
         self.mute = mute
@@ -48,6 +50,8 @@ class AppVoice:
         env = {**os.environ, "KOKORO_STATE_FILE": self.state_file, "KOKORO_STOP_FILE": self.stop_file}
         if self.sink_file:
             env["KOKORO_SINK_FILE"] = self.sink_file   # phone / echo-cancellation sink (items 15, 4.9)
+        if self.ref_file:
+            env["KOKORO_REF_FILE"] = self.ref_file
         if self.mute:
             env["KOKORO_MUTE"] = "1"
         params = StdioServerParameters(command=self.python, args=[str(TTS_SERVER)], env=env)
@@ -71,6 +75,11 @@ class AppVoice:
 
     async def call(self, name: str, args: dict) -> str:
         self.last_used = time.monotonic()
+        if name == "speak" and self.on_text:
+            try:
+                self.on_text(str(args.get("text") or ""))
+            except Exception:
+                pass
         async with self._get_lock():
             session = await self._ensure()
         try:

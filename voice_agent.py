@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import warnings
 from pathlib import Path
 
@@ -28,7 +29,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "tts"))
-from coreaudio import default_input_id, device_name, reinit_portaudio  # noqa: E402
+from coreaudio import default_input_id, default_output_id, device_name, reinit_portaudio  # noqa: E402
 DEFAULT_TTS_DIR = HERE / "tts"
 STT_MODEL = "mlx-community/parakeet-tdt-0.6b-v2"
 
@@ -51,6 +52,10 @@ BARGE_S = 0.25
 ECHO_WINDOW_S = 1.5         # echo level = 90th percentile of the mic level over this window...
 ECHO_WARMUP_S = 0.5         # ...and no barge-in until this much of Claude's voice has been heard
 VPIO_BARGE_RATIO = 2.0      # 4.9: with voice-processing echo cancellation the echo is mostly removed
+# 6.3: the gate is now app/echo_guard.py (reference-based); these are its vote and confirm windows
+VOTE_FRAMES = 14            # barge-in: of the last ~0.45 s of frames...
+VOTE_NEED = 5               # ...at least ~0.16 s are clearly the user (louder than the predicted echo)
+CONFIRM_S = 0.7             # audio given to the quick transcript check (confirm_barge)
 
 # Tools Claude may use without asking. Anything else is refused (nobody can click "Allow" by voice).
 SAFE_TOOLS = {
@@ -207,7 +212,8 @@ class Listener:
 
     def __init__(self, on_utterance, silence_s: float, is_speaking, on_speech_start=None,
                  on_partial=None, needed_silence=None, barge_in=False, on_barge_in=None,
-                 aec_mode="off", stream_factory=None, on_aec_sink=None, denoise=False):
+                 aec_mode="off", stream_factory=None, on_aec_sink=None, denoise=False,
+                 echo_ref=None, confirm_barge=None):
         """on_partial(audio): called every PARTIAL_EVERY_S with the utterance so far (live text).
         needed_silence(audio) -> seconds: asked at each pause (smart end of turn); None = fixed.
         barge_in: keep listening while Claude speaks and call on_barge_in() when the user talks
@@ -217,7 +223,10 @@ class Listener:
         fails), "gate" / "off" use the sounddevice stream. stream_factory(kind, callback) -> stream
         (kind "vpio" or "sd") is a test hook. on_aec_sink(port | None): the vpio stream's playback
         sink opened / closed (the app points the TTS at it). denoise (5.3): RNNoise background-noise
-        reduction on every frame before the VAD (app/denoise.py); after the echo canceller."""
+        reduction on every frame before the VAD (app/denoise.py); after the echo canceller.
+        echo_ref (6.3): app/echo_guard.EchoReference of what is being played (the barge-in gate
+        predicts Claude's echo from it); confirm_barge(audio, t0, t1, delay) -> bool: quick transcript
+        check of a barge-in candidate heard between t0 and t1 (False = it was Claude's own voice)."""
         import torch
         from silero_vad import load_silero_vad
 
@@ -252,6 +261,12 @@ class Listener:
         self.denoise = bool(denoise)
         self.denoise_stt = False     # 5.3: True = speech recognition also gets the denoised audio
         self._denoiser = None
+        self.echo_ref = echo_ref
+        self.confirm_barge = confirm_barge
+        self._echo_gate = None
+        self.barges = 0              # 6.3: barge-ins so far, and candidates the transcript rejected
+        self.barge_rejected = 0
+        self.now_t = time.monotonic()
 
     def _denoise(self, frame: np.ndarray) -> np.ndarray:
         """5.3: noise reduction (if on and available); any failure turns it off for this stream."""
@@ -282,15 +297,23 @@ class Listener:
             self.vad = self._load_silero()
         return self.vad
 
-    def _on_audio(self, data, *_):
+    def _on_audio(self, data, frames=None, time_info=None, status=None):
         mono = data[:, 0].copy()
         self.level = min(1.0, float(np.sqrt(np.mean(mono ** 2))) * 8)
-        self.frames.put(mono)
+        t_end = time.monotonic()
+        try:   # 6.3: when the last sample was captured (the echo gate lines it up with the playback)
+            lag = float(time_info.currentTime) - float(time_info.inputBufferAdcTime)
+            if 0.0 <= lag < 1.0 and time_info.inputBufferAdcTime:
+                t_end = t_end - lag + len(mono) / SR
+        except Exception:
+            pass
+        self.frames.put((t_end, mono))
 
     def start(self):
         with self._dev_lock:
             if self.stream:
                 return
+            self._vpio_failed = False        # 6.3: each time the mic opens, voice processing gets a new try
             self._open_stream()
         if not self._thread:
             self._thread = threading.Thread(target=self._run, daemon=True)
@@ -312,8 +335,12 @@ class Listener:
                 stream = factory("vpio", self._on_audio)
                 stream.start()
             except Exception as e:
-                print(f"barge-in echo cancellation: voice processing failed ({e}); using the echo gate",
-                      file=sys.stderr, flush=True)
+                try:
+                    devs = _aec_module().device_summary()
+                except Exception:
+                    devs = "devices unknown"
+                print(f"barge-in echo cancellation: voice processing failed ({e}; {devs}); using the echo gate "
+                      "(retried when the input or output device changes)", file=sys.stderr, flush=True)
                 if stream is not None:
                     try:
                         stream.close()
@@ -323,6 +350,11 @@ class Listener:
             else:
                 self._dev_id, self.stream, self.aec_active = dev, stream, "vpio"
                 print("barge-in echo cancellation: vpio", file=sys.stderr, flush=True)
+                if getattr(self, "echo_ref", None) is not None and hasattr(stream, "set_echo_ref"):
+                    try:
+                        stream.set_echo_ref(self.echo_ref)     # 6.3: the gate also sees what vpio plays
+                    except Exception as e:
+                        print(f"echo reference (vpio): {e}", file=sys.stderr, flush=True)
                 self._aec_sink(getattr(stream, "sink_port", None))
                 return
         if dev is not None and dev != self._dev_id and self._dev_id is not None:
@@ -372,13 +404,33 @@ class Listener:
             self.stream = None
 
     def _follow_default_device(self):
-        """Item 4: when the macOS default input changes (e.g. AirPods connect), move the mic to it."""
+        """Item 4: when the macOS default input changes (e.g. AirPods connect), move the mic to it.
+        6.3: a voice-processing start that failed is retried when the input OR output changes (it
+        fails when they don't pair up, e.g. AirPods mic with the Mac speakers)."""
+        out_id = default_output_id()
         while True:
             time.sleep(1.0)
             dev = default_input_id()
+            out = default_output_id()
+            retry_vpio = False
+            if out is not None and out != out_id:
+                out_id = out
+                if getattr(self, "aec_mode", "off") == "vpio" and getattr(self, "_vpio_failed", False):
+                    self._vpio_failed, retry_vpio = False, True
             failed = getattr(self.stream, "failed", False) is True   # 4.9: vpio engine lost its device
+            if retry_vpio and self.stream and dev == self._dev_id:
+                with self._dev_lock:
+                    if self.stream:
+                        status("  mic: output device changed, trying voice processing again")
+                        self._close_stream()
+                        try:
+                            self._open_stream()
+                        except Exception as e:
+                            status(f"  mic: could not reopen: {e}")
+                continue
             if not failed and (dev is None or dev == self._dev_id):
                 continue
+            self._vpio_failed = False
             with self._dev_lock:
                 if not self.stream:
                     continue                 # reopened on the new default by the next start()
@@ -406,128 +458,206 @@ class Listener:
         self._reset_pending = True
 
     def _run(self):
-        pre_roll = collections.deque(maxlen=int(PRE_ROLL_S / FRAME_S))
-        utter: list[np.ndarray] = []
-        in_speech, voiced, silent = False, 0, 0
-        muted_until = 0.0
-        pending = np.zeros(0, dtype=np.float32)
-        pending_raw = np.zeros(0, dtype=np.float32)   # 5.3: the original audio, paired with `pending`
-        raw_q = np.zeros(0, dtype=np.float32)         # original samples the denoiser still holds
-        partial_frames = max(1, int(PARTIAL_EVERY_S / FRAME_S))
-        barge_frames = max(1, int(BARGE_S / FRAME_S))
-        barge_run = 0
-        echo_levels = collections.deque(maxlen=int(ECHO_WINDOW_S / FRAME_S))
-        warmup = int(ECHO_WARMUP_S / FRAME_S)
-        needed = None           # frames of silence this pause needs (smart end of turn)
-
-        def reset():
-            nonlocal utter, in_speech, voiced, silent, barge_run, needed
-            utter, in_speech, voiced, silent, barge_run, needed = [], False, 0, 0, 0, None
-            self.hearing = False
-            pre_roll.clear()
-            if self.vad is not None:
-                self.vad.reset_states()
-
-        def begin(frames):
-            nonlocal utter, in_speech, voiced, silent, needed
-            in_speech, utter, voiced, silent, needed = True, frames, 1, 0, None
-            self.hearing = True
-            self.on_speech_start()
-
+        """The VAD thread: frames from the mic queue (plain arrays, or (t_end, array) from the
+        stream callbacks) go through process()."""
         while True:
-            frame_in = self.frames.get()
-            if self._reset_pending:
-                self._reset_pending = False
-                pending = np.zeros(0, dtype=np.float32)
-                pending_raw = raw_q = np.zeros(0, dtype=np.float32)
-                if self._denoiser is not None:
-                    self._denoiser.reset()
-                reset()
-                if not self.stream:
-                    continue
-            # 5.3: the VAD (and barge-in) decide on the denoised audio; the utterance sent to speech
-            # recognition is the original audio (Parakeet copes with noise better than with RNNoise's
-            # artefacts: measured in tests/noise_test.py), unless denoise_stt is set.
-            den = self._denoise(frame_in)
-            if den is frame_in:
-                raw = frame_in
-                raw_q = raw_q[:0]
+            item = self.frames.get()
+            if isinstance(item, tuple):
+                t_end, block = item
             else:
-                raw_q = np.concatenate([raw_q, frame_in])
-                raw, raw_q = raw_q[:len(den)], raw_q[len(den):]
-                if getattr(self, "denoise_stt", False):
-                    raw = den
-            pending = np.concatenate([pending, den])
-            pending_raw = np.concatenate([pending_raw, raw])
-            while len(pending) >= FRAME:
-                frame, pending = pending[:FRAME], pending[FRAME:]
-                keep_frame, pending_raw = pending_raw[:FRAME], pending_raw[FRAME:]
+                t_end, block = None, item
+            self.process(block, t_end)
 
-                now = time.monotonic()
-                if self.is_speaking():
-                    muted_until = now + ECHO_GUARD_S
-                echo = now < muted_until
-                if not echo and echo_levels:
-                    echo_levels.clear()
-                if echo and not self.barge_in:
-                    # Half duplex: drop mic audio while Claude talks, plus a short echo tail.
-                    if in_speech or pre_roll:
-                        reset()
-                    continue
+    def _new_state(self):
+        st = types.SimpleNamespace()
+        st.pre_roll = collections.deque(maxlen=int(PRE_ROLL_S / FRAME_S))
+        st.utter, st.in_speech, st.voiced, st.silent = [], False, 0, 0
+        st.muted_until = 0.0
+        st.pending = np.zeros(0, dtype=np.float32)
+        st.pending_raw = np.zeros(0, dtype=np.float32)   # 5.3: the original audio, paired with `pending`
+        st.raw_q = np.zeros(0, dtype=np.float32)         # original samples the denoiser still holds
+        st.partial_frames = max(1, int(PARTIAL_EVERY_S / FRAME_S))
+        st.needed = None           # frames of silence this pause needs (smart end of turn)
+        # 6.3 barge-in
+        st.votes = collections.deque(maxlen=VOTE_FRAMES)
+        st.barge_buf = collections.deque(maxlen=int(2.0 / FRAME_S))   # raw frames while Claude speaks
+        st.run_start = None        # index in barge_buf (counted from the end) where the user started
+        st.cooldown_until = 0.0
+        st.was_echo = False
+        return st
 
-                self.last_frame = time.monotonic()
-                prob = self._ensure_vad()(self.torch.from_numpy(frame), SR).item()
-                if not in_speech:
-                    pre_roll.append(keep_frame)
-                    if echo:
-                        # Barge-in: Claude is talking. Only a confident voice clearly louder than
-                        # Claude's own echo counts, for BARGE_S in a row.
-                        rms = float(np.sqrt(np.mean(frame ** 2)))
-                        ready = len(echo_levels) >= warmup
-                        if ready:
-                            self.echo_floor = float(np.percentile(echo_levels, 90))
-                        ratio = VPIO_BARGE_RATIO if getattr(self, "aec_active", "") == "vpio" else BARGE_RATIO
-                        loud = ready and rms > max(self.echo_floor * ratio, BARGE_MIN_RMS)
-                        if not (prob >= BARGE_PROB and loud):
-                            echo_levels.append(rms)   # the user's own voice doesn't raise the floor
-                        barge_run = barge_run + 1 if (prob >= BARGE_PROB and loud) else 0
-                        if barge_run >= barge_frames:
-                            barge_run = 0
-                            begin(list(pre_roll))
-                            muted_until = 0.0
-                            self.on_barge_in()
-                        continue
-                    if prob >= START_PROB:
-                        begin(list(pre_roll))
-                    continue
+    def _reset_turn(self):
+        st = self._st
+        st.utter, st.in_speech, st.voiced, st.silent, st.needed = [], False, 0, 0, None
+        st.votes.clear()
+        st.run_start = None
+        self.hearing = False
+        st.pre_roll.clear()
+        if self.vad is not None:
+            self.vad.reset_states()
 
-                utter.append(keep_frame)
-                if prob >= START_PROB:
-                    voiced += 1
-                    silent, needed = 0, None
-                elif prob < STOP_PROB:
-                    silent += 1
+    def _begin(self, frames):
+        st = self._st
+        st.in_speech, st.utter, st.voiced, st.silent, st.needed = True, frames, 1, 0, None
+        self.hearing = True
+        self.on_speech_start()
 
-                if self.on_partial and len(utter) % partial_frames == 0 and silent == 0:
-                    self.on_partial(np.concatenate(utter))
+    def _gate(self):
+        if self._echo_gate is None or self._echo_gate.ref is not self.echo_ref:
+            eg = _app_module("echo_guard")
+            if self.echo_ref is None:
+                self.echo_ref = eg.EchoReference()
+            self._echo_gate = eg.EchoGate(self.echo_ref, FRAME_S)
+        return self._echo_gate
 
-                too_long = len(utter) * FRAME_S >= MAX_UTTERANCE_S
-                if silent >= self.silence_frames and not too_long and self.needed_silence:
-                    if needed is None:  # first check at this pause: does it sound finished?
-                        keep = len(utter) - max(silent - int(0.2 / FRAME_S), 0)
-                        try:
-                            secs = float(self.needed_silence(np.concatenate(utter[:keep])))
-                        except Exception:
-                            secs = 0.0
-                        needed = max(self.silence_frames, int(secs / FRAME_S))
-                    if silent < needed:
-                        continue
-                if silent >= self.silence_frames or too_long:
-                    if voiced * FRAME_S >= MIN_SPEECH_S:
-                        # trim most of the trailing silence before sending
-                        keep = len(utter) - max(silent - int(0.2 / FRAME_S), 0)
-                        self.on_utterance(np.concatenate(utter[:keep]))
-                    reset()
+    def process(self, block: np.ndarray, t_end: float | None = None):
+        """Process one block of mic audio (16 kHz mono). t_end: time.monotonic() when its last
+        sample was captured (None = now). Tests call this directly with simulated times."""
+        st = getattr(self, "_st", None)
+        if st is None:
+            st = self._st = self._new_state()
+        if self._reset_pending:
+            self._reset_pending = False
+            st.pending = np.zeros(0, dtype=np.float32)
+            st.pending_raw = st.raw_q = np.zeros(0, dtype=np.float32)
+            if self._denoiser is not None:
+                self._denoiser.reset()
+            self._reset_turn()
+            if not self.stream:
+                return
+        if t_end is None:
+            t_end = time.monotonic()
+        # 5.3: the VAD (and barge-in) decide on the denoised audio; the utterance sent to speech
+        # recognition is the original audio (Parakeet copes with noise better than with RNNoise's
+        # artefacts: measured in tests/noise_test.py), unless denoise_stt is set.
+        frame_in = block
+        den = self._denoise(frame_in)
+        if den is frame_in:
+            raw = frame_in
+            st.raw_q = st.raw_q[:0]
+        else:
+            st.raw_q = np.concatenate([st.raw_q, frame_in])
+            raw, st.raw_q = st.raw_q[:len(den)], st.raw_q[len(den):]
+            if getattr(self, "denoise_stt", False):
+                raw = den
+        st.pending = np.concatenate([st.pending, den])
+        st.pending_raw = np.concatenate([st.pending_raw, raw])
+        while len(st.pending) >= FRAME:
+            frame, st.pending = st.pending[:FRAME], st.pending[FRAME:]
+            keep_frame, st.pending_raw = st.pending_raw[:FRAME], st.pending_raw[FRAME:]
+            self._frame(frame, keep_frame, t_end - len(st.pending) / SR)
+
+    def _frame(self, frame, keep_frame, t):
+        st = self._st
+        self.now_t = t
+        now = t
+        if self.is_speaking():
+            st.muted_until = now + ECHO_GUARD_S
+        echo = now < st.muted_until
+        ref = self.echo_ref
+        if ref is not None and ref.audio_until() > now - ECHO_GUARD_S:
+            echo = True                  # 6.3: audio we sent is still coming out of the speakers
+        if not echo and st.was_echo:
+            st.was_echo = False
+            st.votes.clear()
+            st.run_start = None
+            st.barge_buf.clear()
+            if self._echo_gate is not None:
+                self._echo_gate.turn_end()
+        if echo and not self.barge_in:
+            # Half duplex: drop mic audio while Claude talks, plus a short echo tail.
+            if st.in_speech or st.pre_roll:
+                self._reset_turn()
+            return
+
+        self.last_frame = time.monotonic()
+        prob = self._ensure_vad()(self.torch.from_numpy(frame), SR).item()
+        if not st.in_speech:
+            st.pre_roll.append(keep_frame)
+            if echo:
+                st.was_echo = True
+                self._barge_frame(frame, keep_frame, prob, now)
+                return
+            if self.barge_in:
+                self._gate().quiet_frame(keep_frame)     # 6.3: the room's own noise level
+            if prob >= START_PROB:
+                self._begin(list(st.pre_roll))
+            return
+
+        st.utter.append(keep_frame)
+        if prob >= START_PROB:
+            st.voiced += 1
+            st.silent, st.needed = 0, None
+        elif prob < STOP_PROB:
+            st.silent += 1
+
+        if self.on_partial and len(st.utter) % st.partial_frames == 0 and st.silent == 0:
+            self.on_partial(np.concatenate(st.utter))
+
+        too_long = len(st.utter) * FRAME_S >= MAX_UTTERANCE_S
+        if st.silent >= self.silence_frames and not too_long and self.needed_silence:
+            if st.needed is None:  # first check at this pause: does it sound finished?
+                keep = len(st.utter) - max(st.silent - int(0.2 / FRAME_S), 0)
+                try:
+                    secs = float(self.needed_silence(np.concatenate(st.utter[:keep])))
+                except Exception:
+                    secs = 0.0
+                st.needed = max(self.silence_frames, int(secs / FRAME_S))
+            if st.silent < st.needed:
+                return
+        if st.silent >= self.silence_frames or too_long:
+            if st.voiced * FRAME_S >= MIN_SPEECH_S:
+                # trim most of the trailing silence before sending
+                keep = len(st.utter) - max(st.silent - int(0.2 / FRAME_S), 0)
+                self.on_utterance(np.concatenate(st.utter[:keep]))
+            self._reset_turn()
+
+    def _barge_frame(self, frame, keep_frame, prob, now):
+        """6.3: Claude is talking (or its echo is still in the room). Barge-in only when most of the
+        last ~0.45 s is confidently speech clearly louder than Claude's predicted echo (app/
+        echo_guard.py), confirmed by a quick transcript when speech recognition is loaded."""
+        st = self._st
+        gate = self._gate()
+        st.barge_buf.append(keep_frame)
+        if now < st.cooldown_until:
+            return
+        user = gate.user_frame(now, keep_frame, prob)
+        self.echo_floor = float(np.sqrt(gate.last.get("echo", 0.0))) if gate.mode == "ref" else gate.level_floor
+        st.votes.append(user)
+        if user and st.run_start is None:
+            st.run_start = 0
+        if st.run_start is not None:
+            st.run_start += 1
+            if sum(st.votes) == 0:
+                st.run_start = None
+                gate.drop_candidate()
+                return
+        if sum(st.votes) < VOTE_NEED:
+            return
+        n = min(len(st.barge_buf), st.run_start + int(0.2 / FRAME_S))
+        confirm = getattr(self, "confirm_barge", None)
+        if confirm is not None and n * FRAME_S < CONFIRM_S and st.run_start * FRAME_S < 1.2:
+            return                       # a little more audio for the transcript check
+        audio = list(st.barge_buf)[-n:]
+        ok = True
+        if confirm is not None:
+            try:
+                ok = bool(confirm(np.concatenate(audio), now - n * FRAME_S, now, gate.delay))
+            except Exception as e:
+                print(f"barge-in check failed ({e}); trusting the echo gate", file=sys.stderr, flush=True)
+                ok = True
+        gate.candidate_done(confirmed=ok)
+        st.votes.clear()
+        st.run_start = None
+        if not ok:
+            st.cooldown_until = now + 0.3
+            self.barge_rejected += 1
+            return
+        self.barges += 1
+        self._begin(audio)
+        st.muted_until = 0.0
+        st.barge_buf.clear()
+        self.on_barge_in()
 
 
 # ---------------------------------------------------------------- Claude Code

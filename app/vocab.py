@@ -18,6 +18,10 @@ CVA). Safeguards added here against over-correcting ordinary speech: a single wo
 system dictionary (/usr/share/dict/words) is never changed, a run made only of dictionary words
 needs a far closer match (score below 0.10, i.e. it must sound alike and differ by at most
 three letters), and words of fewer than 3 letters on their own are left alone.
+6.4: Soundex alone missed "clot code" (two dictionary words, so the strict threshold applied, and
+0.4 x 0.3 = 0.12 is just over it). A run now also matches when it has the same number of words as
+the term and each word has the same `phonetic` key (a sound key that keeps vowel positions, so
+"cold code" does not match), with the same first letter and at most 45% of the letters different.
 
 Stdlib only.
 """
@@ -104,6 +108,36 @@ def soundex(word: str, full: bool = True) -> str:
     return out if full else (out + "000")[:4]
 
 
+def phonetic(word: str) -> str:
+    """6.4: a rough sound key for one word that keeps vowel positions (unlike Soundex): letters are
+    folded to sound classes (c/k/q -> k, soft c -> s, d -> t, b -> p, v -> f, z -> s, ph -> f, x -> ks),
+    each vowel group becomes "a", a silent final vowel is dropped, h is dropped and repeats collapse.
+    "clot", "claude", "clawed", "cloud" and "clod" all give "klat"; "cold" gives "kalt"."""
+    w = "".join(ch for ch in word.lower() if ch.isalpha())
+    if not w:
+        return ""
+    w = w.replace("ph", "f").replace("ck", "k").replace("x", "ks").replace("qu", "kw")
+    out = []
+    for i, ch in enumerate(w):
+        nxt = w[i + 1] if i + 1 < len(w) else ""
+        prev_vowel = bool(out) and out[-1] == "a"
+        if ch in "aeiou" or (ch in "wy" and prev_vowel) or (ch == "y" and i > 0):
+            code = "a"
+        elif ch == "c":
+            code = "s" if nxt in ("e", "i", "y") else "k"
+        else:
+            code = {"q": "k", "d": "t", "b": "p", "v": "f", "z": "s", "h": ""}.get(ch, ch)
+        if code and (not out or out[-1] != code):
+            out.append(code)
+    if len(out) > 1 and out[-1] == "a" and w[-1] == "e":
+        out.pop()                      # silent final e
+    return "".join(out)
+
+
+def phrase_phonetic(words) -> str:
+    return " ".join(phonetic(w) for w in words if phonetic(w))
+
+
 def _split_punct(word: str) -> tuple[str, str, str]:
     """(leading punctuation, core, trailing punctuation incl. a possessive 's)."""
     i, j = 0, len(word)
@@ -128,19 +162,33 @@ def _wordlike(token: str) -> bool:
     return bool(core) and all(ch.isalnum() or ch in _WORD_OK for ch in core)
 
 
-def best_term(candidate: str, terms: list[tuple[str, str]], threshold: float) -> tuple[str, float] | None:
-    """(term, score) of the closest known term to a candidate key, Handy-style."""
+SOUND_ALIKE_MAX = 0.45         # 6.4: a run that sounds exactly like a term (same words, same phonetic
+                               # keys) may differ in up to 45% of its letters ("clot code" -> Claude Code)
+
+
+def best_term(candidate: str, terms: list, threshold: float, sound: str | None = None,
+              nwords: int | None = None) -> tuple[str, float] | None:
+    """(term, score) of the closest known term to a candidate key, Handy-style. 6.4: when `sound`
+    (phrase_phonetic of the candidate's words) is given and equals the term's, word for word, the
+    candidate also matches if its letters differ by at most SOUND_ALIKE_MAX (score just under the
+    threshold, so a closer spelling still wins)."""
     if not candidate or len(candidate) > 50 or not candidate.isalnum():
         return None
     best = None
-    for term, key in terms:
+    for item in terms:
+        term, key = item[0], item[1]
+        tsound = item[2] if len(item) > 2 else None
         n, m = len(candidate), len(key)
         longest = max(n, m)
         if abs(n - m) > max(longest * 0.25, 2.0):
             continue
-        score = levenshtein(candidate, key) / longest
+        lev = levenshtein(candidate, key) / longest
+        score = lev
         if candidate.isalpha() and key.isalpha() and soundex(candidate) == soundex(key):
             score *= 0.3
+        if (score >= threshold and sound and tsound and sound == tsound and nwords == len(term.split())
+                and lev <= SOUND_ALIKE_MAX and key[0] == candidate[0]):
+            score = threshold * 0.99
         if score < threshold and (best is None or score < best[1]):
             best = (term, score)
     return best
@@ -148,7 +196,7 @@ def best_term(candidate: str, terms: list[tuple[str, str]], threshold: float) ->
 
 def fuzzy_correct(text: str, terms, threshold: float = FUZZY_THRESHOLD) -> str:
     """Correct near-misses of known terms (see the module docstring)."""
-    terms = [(t, _key(t)) for t in dict.fromkeys(terms) if len(_key(t)) >= 3]
+    terms = [(t, _key(t), phrase_phonetic(t.split())) for t in dict.fromkeys(terms) if len(_key(t)) >= 3]
     if not text or not terms:
         return text
     parts = re.split(r"(\s+)", text)        # words at even indexes, the original spacing between them
@@ -179,7 +227,8 @@ def fuzzy_correct(text: str, terms, threshold: float = FUZZY_THRESHOLD) -> str:
             ordinary = all(c.lower() in dictionary for c in cores)
             if n == 1 and (ordinary or len(cand) < 3):
                 continue                     # a real word on its own is never changed
-            hit = best_term(cand, terms, STRICT_THRESHOLD if ordinary else threshold)
+            hit = best_term(cand, terms, STRICT_THRESHOLD if ordinary else threshold,
+                            sound=phrase_phonetic(cores), nwords=n)
             if hit and (best is None or hit[1] < best[2]):
                 best = (n, hit[0], hit[1])
         if best:

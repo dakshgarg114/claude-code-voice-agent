@@ -61,6 +61,17 @@ def resolve_mode(aec_mode: str, barge_in: bool) -> str:
     return mode
 
 
+def device_summary() -> str:
+    """6.3: the default input and output (names), for the log when voice processing can't start.
+    Apple's voice processing fails (-10875) when the two don't pair up, e.g. AirPods mic + Mac speakers."""
+    try:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tts"))
+        from coreaudio import default_input_id, default_output_id, device_name
+        return f"input {device_name(default_input_id()) or '?'}, output {device_name(default_output_id()) or '?'}"
+    except Exception as e:
+        return f"devices unknown ({e})"
+
+
 # ---------------------------------------------------------------- AVFoundation via PyObjC
 
 _AVF = None
@@ -447,7 +458,16 @@ class VPIOInput:
                     self._tap_err = True
                     log(f"voice processing: tap error: {e}")
         self._tap = tap
-        self._step("installTap", inp.installTapOnBus_bufferSize_format_block_, 0, 1024, None, tap)
+        # 6.3: with voice processing on, the input node can report 5+ channels; ask for a mono tap at
+        # the node's rate and let the engine convert (falls back to the node's own format)
+        mono = None
+        try:
+            mono = fmt_cls.alloc().initStandardFormatWithSampleRate_channels_(sr, 1)
+            inp.installTapOnBus_bufferSize_format_block_(0, 1024, mono, tap)
+        except Exception as e:
+            if mono is not None:
+                log(f"voice processing: mono tap refused ({e}); using the input format")
+            self._step("installTap", inp.installTapOnBus_bufferSize_format_block_, 0, 1024, None, tap)
         self._step("prepare", engine.prepare)
         self._step("start engine", engine.startAndReturnError_, None)
         self.running = True
@@ -466,6 +486,12 @@ class VPIOInput:
             raise RuntimeError(f"voice processing: no audio within {FIRST_AUDIO_TIMEOUT:.0f} s")
         self.sink = PlaybackSink(self.player)
         self.sink_port = self.sink.start()
+
+    def set_echo_ref(self, ref):
+        """6.3: tee everything this engine plays into the echo gate's reference."""
+        if self.sink is not None and ref is not None and not getattr(self.sink.player, "ref", None):
+            import echo_guard
+            self.sink.player = echo_guard.TeePlayer(self.sink.player, ref)
 
     def _watch_config(self, engine):
         try:
@@ -504,6 +530,8 @@ class VPIOInput:
 
     def stop(self):
         if self.sink:
+            if hasattr(self.sink.player, "ref") and hasattr(self.sink.player, "close"):
+                self.sink.player.close()
             self.sink.close()
             self.sink = None
         if self.input is not None:

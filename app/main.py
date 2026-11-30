@@ -233,6 +233,25 @@ class Api:
     def phone_info(self):
         return self._phone.info() if self._phone else {}
 
+    def phone_setup_https(self):
+        """6.5 (Mac only, on the user's click): `tailscale serve --bg <port>` -> the https URL."""
+        import tailscale
+        port = (self._phone.port if self._phone and self._phone.port else None) or \
+            int(self._engine.settings.get("phone_port") or 8765)
+        r = tailscale.setup_https(port)
+        if r.get("ok") and r.get("url"):
+            self._engine.update_settings({"phone_https_url": r["url"]})
+        return {**r, "info": self.phone_info()}
+
+    def phone_qr(self):
+        """6.5 (Mac only): SVG QR code of the best phone link (HTTPS, else Tailscale, else LAN) with the token."""
+        import qr
+        info = self.phone_info()
+        url = info.get("pair_url")
+        if not url:
+            return {"ok": False, "message": "Turn on phone access with Tailscale or LAN (or set up the secure address) first."}
+        return {"ok": True, "url": url, "svg": qr.to_svg(qr.encode(url))}
+
     def choose_folder(self):
         """Pick a folder (R7: nothing changes yet; the UI then asks workspace_choice/change_workspace)."""
         start = self._engine.settings.get("cwd") or str(Path.home())

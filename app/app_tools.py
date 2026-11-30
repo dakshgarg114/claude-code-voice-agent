@@ -59,6 +59,15 @@ def build_app_server(engine):
     def _keep_days(v):
         return max(int(float(v)), 0)
 
+    def _network(v):
+        x = str(v or "").strip().lower().replace("-", " ").replace("_", " ")
+        x = {"this mac": "local", "mac": "local", "localhost": "local", "local only": "local", "this mac only": "local",
+             "tailscale only": "tailscale", "tailnet": "tailscale", "wifi": "lan", "wi fi": "lan", "network": "lan",
+             "lan": "lan", "local network": "lan"}.get(x, x)
+        if x not in ("local", "tailscale", "lan"):
+            raise ValueError("phone_network must be local, tailscale or lan")
+        return x
+
     SETTABLE = {
         "speak_replies": ("mute", lambda v: not _bool(v)),
         "mic_on_at_launch": ("auto_listen", _bool),
@@ -74,6 +83,7 @@ def build_app_server(engine):
         "full_access": ("full_access", _bool),
         "phone_enabled": ("phone_enabled", _bool),
         "phone_lan": ("phone_lan", _bool),
+        "phone_network": ("phone_network", _network),     # 6.5: local / tailscale / lan
         "auto_approve_helpers": ("auto_approve_helpers", _bool),
         "auto_resume_after_limit": ("auto_resume_after_limit", _bool),
         "usage_warmup": ("usage_warmup", _bool),
@@ -84,6 +94,7 @@ def build_app_server(engine):
     }
     ALIASES = {"phone_access": "phone_enabled", "phone": "phone_enabled", "allow_lan": "phone_lan",
                "lan": "phone_lan", "tailscale": "phone_lan", "mute": "speak_replies",
+               "phone_network_access": "phone_network", "who_can_connect": "phone_network", "network_access": "phone_network",
                "auto_approve": "auto_approve_helpers", "auto_approve_agents": "auto_approve_helpers",
                "silence": "pause_to_send_seconds", "smart_turn": "smart_end_of_turn",
                "live_transcript": "live_transcription", "auto_listen": "mic_on_at_launch",
@@ -102,9 +113,12 @@ def build_app_server(engine):
     CONFIRM_ON = {
         "full_access": ("Turn on full access", "Let Claude (and the helpers it starts) use every tool "
                         "without asking?"),
-        "phone_lan": ("Allow LAN / Tailscale access", "Let the phone server listen on the network, not "
-                      "only this Mac? Anyone on the network with the link can control Claude on this Mac."),
+        "phone_lan": ("Allow LAN access", "Let the phone server listen on your whole Wi-Fi network (LAN)? "
+                      "Anyone on the network with the link can control Claude on this Mac."),
+        "phone_network": ("Allow LAN access", "Let the phone server listen on your whole Wi-Fi network (LAN)? "
+                          "Anyone on the network with the link can control Claude on this Mac."),
     }
+    CONFIRM_VALUE = {"phone_network": "lan"}      # 6.5: only this value needs the popup
 
     def find_chat(query: str):
         q = (query or "").strip().lower()
@@ -222,7 +236,7 @@ def build_app_server(engine):
 
     @add
     @tool("change_setting", "Change an app setting. name is one of: " + ", ".join(SETTABLE) +
-          ". value is the new value (true/false, a number, or auto/vpio/gate for aec_mode). Turning full_access or phone_lan on needs "
+          ". value is the new value (true/false, a number, auto/vpio/gate for aec_mode, local/tailscale/lan for phone_network). Turning full_access on, or the phone onto the LAN, needs "
           "the user's confirmation in a popup. (Workspace folder: change_workspace_folder; voice/typing: "
           "set_mode; tool permissions: set_tool_allowed.)", {"name": str, "value": str})
     async def change_setting(args):
@@ -235,12 +249,14 @@ def build_app_server(engine):
             value = conv(args.get("value"))
         except Exception:
             return _err("Bad value.")
-        if key in CONFIRM_ON and value and not engine.settings.get(key):
+        needs = (value == CONFIRM_VALUE[key] and engine.settings.get(key) != value) if key in CONFIRM_VALUE \
+            else (value and not engine.settings.get(key))
+        if key in CONFIRM_ON and needs:
             label, detail = CONFIRM_ON[key]
             ok = await engine._open_prompt({"kind": "permission", "tool": key, "label": label,
                                             "detail": detail})
             if ok is not True:
-                return _ok(f"The user didn't confirm; {name} stays off.")
+                return _ok(f"The user didn't confirm; {name} is unchanged.")
         engine.update_settings({key: value})
         engine.emit({"type": "settings", "settings": engine.settings})
         extra = ""

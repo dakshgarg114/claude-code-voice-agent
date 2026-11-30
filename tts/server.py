@@ -19,7 +19,7 @@ Clean-audio rules (see tts/README.md):
     PortAudio is re-initialised when the default changes, even mid-utterance)
 
 English only. Run by Claude Code over stdio. Env: KOKORO_VOICE, KOKORO_SPEED, KOKORO_MUTE,
-KOKORO_STATE_FILE, KOKORO_STOP_FILE, KOKORO_SINK_FILE, KOKORO_LATENCY, KOKORO_PREBUFFER.
+KOKORO_STATE_FILE, KOKORO_STOP_FILE, KOKORO_SINK_FILE, KOKORO_REF_FILE, KOKORO_LATENCY, KOKORO_PREBUFFER.
 
 Offline render (no speakers):  python server.py --render out.wav "Some text."
 """
@@ -53,6 +53,10 @@ try:
     from remote_sink import RemoteSink
 except ImportError:  # pragma: no cover
     from tts.remote_sink import RemoteSink
+try:
+    from ref_tee import RefTee
+except ImportError:  # pragma: no cover
+    from tts.ref_tee import RefTee
 
 MODEL_ID = "mlx-community/Kokoro-82M-bf16"
 MLX_CACHE_LIMIT_MB = 128
@@ -85,6 +89,9 @@ STOP_FILE = os.environ.get("KOKORO_STOP_FILE")
 # Optional (item 15): while the file named by KOKORO_SINK_FILE exists ("host:port"), a phone is
 # listening: speech is sent there (tts/remote_sink.py) instead of the Mac speakers.
 SINK = RemoteSink.from_env()
+# Optional (6.3): while the file named by KOKORO_REF_FILE exists, a copy of every block played on the
+# speakers goes to the app's echo gate, stamped with when it reaches the speaker (tts/ref_tee.py).
+REF_TEE = RefTee.from_env()
 
 VOICES = {
     "af_heart": "US English, female (default, best quality)",
@@ -302,6 +309,14 @@ class Player:
             if self.active is not None and filled < frames:
                 self.active.gap_samples += frames - filled
         out[filled:] = 0
+        if filled and REF_TEE is not None and REF_TEE.on:   # 6.3: what the speakers are about to play
+            try:
+                lat = float(_time.outputBufferDacTime) - float(_time.currentTime)
+                if not (0.0 <= lat < 2.0) or not _time.outputBufferDacTime:
+                    lat = LATENCY_S
+            except Exception:
+                lat = LATENCY_S
+            REF_TEE.push(time.monotonic() + lat, out[:filled].copy())
         if outdata.shape[1] > 1:  # stereo device: same signal on every channel
             outdata[:, 1:] = outdata[:, :1]
 

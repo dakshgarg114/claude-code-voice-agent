@@ -207,7 +207,7 @@ import sys
 sys.path[:0] = [sys.argv[1] + "/app", sys.argv[1]]
 import importlib
 mods = ["paths", "engine", "app_info", "setup_wizard", "orchestrator", "app_tools", "library", "web_server",
-        "agent_runner", "labels", "usage", "schedules", "aec", "denoise",
+        "agent_runner", "labels", "usage", "schedules", "aec", "denoise", "echo_guard",
         "voice", "workspace", "voice_agent", "webview", "claude_agent_sdk", "mlx.core", "parakeet_mlx",
         "mlx_audio.tts.models.kokoro", "misaki.en", "spacy", "en_core_web_sm", "silero_vad", "torch",
         "sounddevice", "soundfile", "huggingface_hub", "mcp", "AppKit", "WebKit", "certifi"]

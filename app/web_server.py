@@ -1,8 +1,10 @@
 """Item 15: serve the app to a phone browser (PWA). The phone streams its mic to the Mac (the Mac runs
 speech-to-text and Claude) and the Mac streams the spoken replies back to the phone.
 
-Security: binds to 127.0.0.1 unless settings["phone_lan"] is on (then 0.0.0.0). EVERY request needs
-the token (settings["phone_token"]): `?token=` on the first load, then an HttpOnly SameSite=Strict
+Security (6.5): settings["phone_network"] picks where it listens: "local" = 127.0.0.1 only (for
+`tailscale serve`), "tailscale" (the default) = 127.0.0.1 plus the Mac's Tailscale address (100.x, so
+only devices on your tailnet can reach it), "lan" = every interface (0.0.0.0: anyone on the Wi-Fi who
+has the link; clearly warned in Settings). EVERY request needs the token (settings["phone_token"]): `?token=` on the first load, then an HttpOnly SameSite=Strict
 cookie. The token is required on localhost too. Anyone with it controls this Mac's agent.
 
 Transport is plain HTTP (no WebSocket library is installed in .venv, and uvicorn needs one for
@@ -63,6 +65,28 @@ PROTECTED_KEYS = ("phone_", "full_access", "setup_", "auto_approve_helpers",   #
                   "disabled_tools", "disabled_mcp", "allow", "max_agent")             # 5.9: tool permissions
 
 
+NETWORKS = ("local", "tailscale", "lan")
+
+
+def network_mode(settings: dict) -> str:
+    """6.5: where the phone server listens. Settings without phone_network are the old meaning of
+    phone_lan (True = 0.0.0.0, False = 127.0.0.1); the engine's default is "tailscale"."""
+    m = settings.get("phone_network")
+    if m in NETWORKS:
+        return m
+    return "lan" if settings.get("phone_lan") else "local"
+
+
+def bind_hosts(mode: str, ts_ip: str | None) -> list:
+    """The addresses to listen on. Tailscale mode always includes 127.0.0.1 (tailscale serve proxies
+    there) and adds the Tailscale address when Tailscale is up."""
+    if mode == "lan":
+        return ["0.0.0.0"]
+    if mode == "tailscale" and ts_ip:
+        return ["127.0.0.1", ts_ip]
+    return ["127.0.0.1"]
+
+
 def _lan_ip() -> str | None:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
@@ -89,7 +113,11 @@ class PhoneServer:
         self.server = None          # uvicorn.Server
         self.thread = None
         self.host = None
+        self.hosts = []
         self.port = None
+        self.ts_ip = None
+        import tailscale
+        self.tailscale_ip = tailscale.ip4      # 6.5: injectable (tests use a fake)
         self._events: list = []     # [(asyncio.Queue, loop)] one per /events stream
         self._audio: list = []      # [(asyncio.Queue, loop)] one per /audio/out stream
         self._lock = threading.Lock()
@@ -117,12 +145,23 @@ class PhoneServer:
     def running(self) -> bool:
         return bool(self.thread and self.thread.is_alive())
 
+    def _wanted_hosts(self) -> list:
+        mode = network_mode(self.settings)
+        ts = None
+        if mode == "tailscale":
+            try:
+                ts = self.tailscale_ip()
+            except Exception:
+                ts = None
+        self.ts_ip = ts
+        return bind_hosts(mode, ts)
+
     def apply_settings(self):
         """Start, stop or restart to match the phone_* settings (call after they change)."""
         want = bool(self.settings.get("phone_enabled"))
-        host = "0.0.0.0" if self.settings.get("phone_lan") else "127.0.0.1"
+        hosts = self._wanted_hosts() if want else []
         port = int(self.settings.get("phone_port") or 8765)
-        if self.running() and (not want or (host, port) != (self.host, self.port)):
+        if self.running() and (not want or hosts != self.hosts or (port and port != self.port)):
             self.stop()
         if want and not self.running():
             self.start()
@@ -133,14 +172,32 @@ class PhoneServer:
         if self.running():
             return True
         self.token()
-        self.host = "0.0.0.0" if self.settings.get("phone_lan") else "127.0.0.1"
+        self.hosts = self._wanted_hosts()
+        self.host = self.hosts[-1]
         self.port = int(port if port is not None else (self.settings.get("phone_port") or 8765))
+        socks = []
+        try:
+            for h in self.hosts:
+                sk = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                sk.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sk.bind((h, self.port))
+                if self.port == 0:      # tests: every address on the same (random) port
+                    self.port = sk.getsockname()[1]
+                sk.listen(64)
+                sk.setblocking(False)
+                socks.append(sk)
+        except OSError as e:
+            for sk in socks:
+                sk.close()
+            print(f"phone server: could not listen on {', '.join(self.hosts)}:{self.port} ({e})", file=sys.stderr)
+            return False
         self._start_sink()
-        config = uvicorn.Config(self.app(), host=self.host, port=self.port, log_level="warning",
+        config = uvicorn.Config(self.app(), host=self.hosts[0], port=self.port, log_level="warning",
                                 lifespan="off", ws="none", timeout_graceful_shutdown=1,
                                 access_log=False)
         self.server = uvicorn.Server(config)
-        self.thread = threading.Thread(target=self.server.run, daemon=True, name="phone-server")
+        self.thread = threading.Thread(target=self.server.run, kwargs={"sockets": socks}, daemon=True,
+                                       name="phone-server")
         self.thread.start()
         t0 = time.monotonic()
         while not self.server.started and self.thread.is_alive() and time.monotonic() - t0 < 5:
@@ -149,9 +206,7 @@ class PhoneServer:
             print(f"phone server: could not start on {self.host}:{self.port}", file=sys.stderr)
             self.stop()
             return False
-        if self.port == 0:   # tests: pick up the real port
-            self.port = self.server.servers[0].sockets[0].getsockname()[1]
-        print(f"phone server on http://{self.host}:{self.port}", file=sys.stderr)
+        print("phone server on " + ", ".join(f"http://{h}:{self.port}" for h in self.hosts), file=sys.stderr)
         return True
 
     def stop(self):
@@ -176,12 +231,26 @@ class PhoneServer:
     def info(self) -> dict:
         tok = self.settings.get("phone_token") or ""
         port = self.port or int(self.settings.get("phone_port") or 8765)
-        lan = bool(self.settings.get("phone_lan"))
+        mode = network_mode(self.settings)
+        lan = mode == "lan"
         ip = _lan_ip() if lan else None
+        if self.running() and mode == "tailscale" and not self.ts_ip:
+            self.apply_settings()           # Tailscale came up since the server started: listen there too
+        https = self.settings.get("phone_https_url") or None
+        ts_url = f"http://{self.ts_ip}:{port}/?token={tok}" if (mode == "tailscale" and self.ts_ip) else None
+        note = None
+        if mode == "tailscale" and not self.ts_ip:
+            note = "Tailscale isn't connected on this Mac, so only this Mac can reach the server right now."
+        elif mode == "lan":
+            note = "LAN: anyone on your Wi-Fi network who has the link can control Claude on this Mac."
         return {
-            "enabled": bool(self.settings.get("phone_enabled")), "lan": lan, "running": self.running(),
-            "token": tok, "url": f"http://127.0.0.1:{port}/?token={tok}",
+            "enabled": bool(self.settings.get("phone_enabled")), "lan": lan, "network": mode,
+            "running": self.running(), "token": tok, "url": f"http://127.0.0.1:{port}/?token={tok}",
             "lan_url": f"http://{ip}:{port}/?token={tok}" if ip else None,
+            "tailscale_ip": self.ts_ip, "tailscale_url": ts_url,
+            "https_url": f"{https.rstrip('/')}/?token={tok}" if https else None, "note": note,
+            "pair_url": (f"{https.rstrip('/')}/?token={tok}" if https else ts_url or
+                         (f"http://{ip}:{port}/?token={tok}" if ip else None)),
         }
 
     # ------------------------------------------------------------ fan-out (any thread)

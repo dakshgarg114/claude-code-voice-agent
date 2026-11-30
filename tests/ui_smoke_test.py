@@ -321,7 +321,7 @@ R5_SETTINGS_JS = r"""
   showSettingsTab("recording");
   out.recording = has("set-keep") && vis().length === 1;
   showSettingsTab("permissions");
-  out.permissions = has("set-full") && has("set-autoapprove") && has("set-maxagents") && has("set-maxdepth") && has("set-phone") && has("set-phone-lan");
+  out.permissions = has("set-full") && has("set-autoapprove") && has("set-maxagents") && has("set-maxdepth") && has("set-phone") && has("set-phone-net");   // 6.5: LAN switch -> Who can connect
   showSettingsTab("advanced");
   out.advanced = has("set-warmup") && has("set-autoresume") && has("set-unload") && has("set-maxchats");
   return JSON.stringify(out);

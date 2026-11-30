@@ -21,6 +21,7 @@ import numpy as np
 
 import voice_agent as va
 import aec
+import echo_guard
 import fuzzy
 import intents
 import labels
@@ -65,9 +66,11 @@ DEFAULT_SETTINGS = {
     "live_transcript": True,     # show your words while you speak
     "barge_in": False,           # talking over Claude stops it (off = half duplex)
     "aec_mode": "auto",          # 4.9: barge-in echo handling: auto / vpio (voice processing) / gate
-    "smart_turn": False,         # wait ~3 s at a pause that sounds unfinished ("and", "um"...)
+    "smart_turn": True,          # wait ~3 s at a pause that sounds unfinished ("and", "um"...); 6.6: on by default
     "phone_enabled": False,      # item 15: serve the app to a phone browser (app/web_server.py)
-    "phone_lan": False,          # listen on all interfaces (LAN/Tailscale) instead of 127.0.0.1
+    "phone_lan": False,          # kept in step with phone_network == "lan" (older settings / voice tool)
+    "phone_network": "tailscale",  # 6.5: local (127.0.0.1) / tailscale (+ the Mac's 100.x address) / lan (0.0.0.0)
+    "phone_https_url": None,     # 6.5: https://<mac>.<tailnet>.ts.net/ after "Set up secure address"
     "phone_port": 8765,
     "phone_token": None,         # auth token for the phone server (generated on first start)
     "max_agent_depth": 3,        # items 9/11: how deep the helper-agent tree may grow
@@ -83,7 +86,32 @@ DEFAULT_SETTINGS = {
     "vocab_fuzzy": True,         # 5.10: also correct near-misses of known terms (Handy-style fuzzy matching)
     "noise_reduction": True,     # 5.3: RNNoise on the mic before VAD/STT (app/denoise.py)
     "unload_models_min": 5,      # 5.2: free the STT/VAD/TTS models after this many idle minutes (0 = never)
+    "migrations": [],            # 6.5/6.6: one-time settings migrations already applied
 }
+
+# 6.5/6.6: one-time changes to existing installs (each runs once, recorded in settings["migrations"])
+MIGRATIONS = {
+    # remote access was LAN (0.0.0.0, the whole Wi-Fi) or nothing; Tailscale-only is the new default
+    "6.5-phone-network": lambda st: {"phone_network": "tailscale", "phone_lan": False},
+    # people were cut off mid-sentence: smart end of turn on, once (it was off by default before)
+    "6.6-smart-turn-on": lambda st: {"smart_turn": True},
+}
+
+
+def apply_migrations(saved: dict | None) -> dict:
+    """Changes to write for the migrations this install hasn't had yet ({} for a new install: it gets
+    the new defaults anyway, and every migration is marked done)."""
+    if not isinstance(saved, dict):
+        return {}
+    done = list(saved.get("migrations") or [])
+    changes = {}
+    for name, fn in MIGRATIONS.items():
+        if name not in done:
+            changes.update(fn(saved))
+            done.append(name)
+    if changes or done != list(saved.get("migrations") or []):
+        changes["migrations"] = done
+    return changes
 
 TYPING_PROMPT = """\
 # Typing mode
@@ -165,7 +193,14 @@ class Engine:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         CHATS_DIR.mkdir(parents=True, exist_ok=True)
         saved = self._read_json(SETTINGS_FILE, None)
+        migrated = apply_migrations(saved)
+        if migrated:                   # 6.5/6.6: write only the migrated keys (never in-memory extras)
+            saved = {**saved, **migrated}
+            self._write_json(SETTINGS_FILE, saved)
+            print(f"settings migrated: {', '.join(k for k in migrated if k != 'migrations')}", file=sys.stderr, flush=True)
         self.settings = {**DEFAULT_SETTINGS, **(saved if isinstance(saved, dict) else {})}
+        if not isinstance(saved, dict):
+            self.settings["migrations"] = list(MIGRATIONS)     # a new install starts with the new defaults
         self.active = ChatSession(self._new_chat_record())   # 5.4: the chat on screen
         self.sessions: list[ChatSession] = [self.active]     # every chat with a live session
         if setup_wizard.setup_done_by_migration(saved):   # R6: pre-wizard install with a workspace
@@ -187,8 +222,17 @@ class Engine:
         self.voice_stop_file = self.stop_file
         # item 15: holds "host:port" of the phone audio sink while a phone is listening (TTS reads it)
         self.sink_file = os.path.join(tmp, f"voice-agent-dev-sink-{os.getpid()}")
+        # 6.3: the TTS server sends a copy of what the speakers play here (echo-aware barge-in)
+        self.ref_file = os.path.join(tmp, f"voice-agent-dev-ref-{os.getpid()}")
+        self.echo_ref = echo_guard.EchoReference()
+        self.ref_receiver = echo_guard.RefReceiver(self.echo_ref)
+        try:
+            aec.write_sink_file(self.ref_file, f"127.0.0.1:{self.ref_receiver.start()}")
+        except OSError as e:
+            print(f"echo reference unavailable: {e}", file=sys.stderr, flush=True)
         self.voice = AppVoice(self.state_file, self.stop_file, sink_file=self.sink_file,
-                              mute=os.environ.get("VOICE_AGENT_TEST_MUTE") == "1")
+                              mute=os.environ.get("VOICE_AGENT_TEST_MUTE") == "1", ref_file=self.ref_file)
+        self.voice.on_text = self.echo_ref.add_text
 
         self.loop = asyncio.new_event_loop()
         self.listening = False
@@ -422,6 +466,7 @@ class Engine:
 
     def set_ui_playing(self, on: bool):
         self.ui_playing = bool(on)
+        self.echo_ref.untracked = self.ui_playing    # 6.3: a recording isn't in the echo reference
 
     def set_listening(self, on: bool) -> bool:
         if not self.models_ready:
@@ -543,6 +588,14 @@ class Engine:
 
     def update_settings(self, changes: dict) -> dict:
         changes = {k: v for k, v in changes.items() if k in DEFAULT_SETTINGS}
+        if "phone_network" in changes:                 # 6.5: keep the old LAN flag in step
+            if changes["phone_network"] not in ("local", "tailscale", "lan"):
+                changes.pop("phone_network")
+            else:
+                changes["phone_lan"] = changes["phone_network"] == "lan"
+        elif "phone_lan" in changes:
+            cur = self.settings.get("phone_network", "tailscale")
+            changes["phone_network"] = "lan" if changes["phone_lan"] else ("tailscale" if cur == "lan" else cur)
         new_cwd = changes.get("cwd")
         self.settings.update(changes)
         self._write_json(SETTINGS_FILE, self.settings)
@@ -647,7 +700,8 @@ class Engine:
             asyncio.run_coroutine_threadsafe(self.voice.close(), self.loop).result(timeout=3)
         except Exception:
             pass
-        for f in (self.state_file, self.stop_file, self.voice_state_file, self.voice_stop_file, self.sink_file):
+        for f in (self.state_file, self.stop_file, self.voice_state_file, self.voice_stop_file, self.sink_file,
+                  getattr(self, "ref_file", None)):
             try:
                 os.remove(f)
             except OSError:
@@ -749,6 +803,8 @@ class Engine:
                 aec_mode=self._aec_mode(),
                 on_aec_sink=self._on_aec_sink,
                 denoise=self._noise_reduction(),
+                echo_ref=self.echo_ref,
+                confirm_barge=self._confirm_barge,
             )
             threading.Thread(target=self._partial_worker, daemon=True, name="partials").start()
             self.models_ready = True
@@ -950,6 +1006,18 @@ class Engine:
             self.phone._update_sink_file()
         else:
             aec.write_sink_file(self.sink_file, aec.sink_target(None, port))
+
+    def _confirm_barge(self, audio, t0: float, t1: float, delay: float) -> bool:
+        """6.3: quick transcript of a barge-in candidate, compared with what CVA was playing at that
+        moment. Echo (no real words, or the words CVA was saying) -> False. Speech recognition not
+        loaded -> trust the echo gate."""
+        stt = self.stt
+        if stt is None or not stt.loaded:
+            return True
+        user, heard, _spoken = echo_guard.confirm_with_reference(stt.transcribe, audio, t0, t1, self.echo_ref, delay)
+        print(f"barge-in check: {len(heard.split())} word(s) heard -> {'the user' if user else 'echo, ignored'}",
+              file=sys.stderr, flush=True)
+        return user
 
     def _on_barge_in(self):
         """Item 7: the user talked over Claude: stop speaking at once and interrupt the turn."""

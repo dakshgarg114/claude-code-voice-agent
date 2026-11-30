@@ -1,0 +1,245 @@
+"""Round 6 offline checks (no Claude, no mic, no audio, no screen, throwaway data dirs).
+
+  .venv/bin/python tests/round6_test.py              # every group
+  .venv/bin/python tests/round6_test.py vocabulary   # just some groups
+
+Prints one PASS/FAIL line per check and exits non-zero on any failure.
+(The 6.1/6.2 UI checks are in ui_smoke_test.py / phone_ui_test.py; 6.3 is tests/echo_test.py.)
+"""
+
+import asyncio
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import traceback
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = Path(tempfile.mkdtemp(prefix="cva-r6-test-"))
+os.environ["VOICE_AGENT_DATA_DIR"] = str(DATA)
+os.environ["VOICE_AGENT_TEST_MUTE"] = "1"
+os.environ["VOICE_AGENT_CLAUDE_PROJECTS"] = str(DATA / "claude-projects")
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "app"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+RESULTS: list[tuple[str, bool, str]] = []
+
+
+def check(name: str, ok, detail=""):
+    RESULTS.append((name, bool(ok), str(detail)))
+    d = str(detail)
+    print(f"{'PASS' if ok else 'FAIL'}  {name}{('  ' + d[:300]) if d else ''}", flush=True)
+
+
+GROUPS = {}
+
+
+def group(fn):
+    GROUPS[fn.__name__] = fn
+    return fn
+
+
+# ---------------------------------------------------------------- 6.4 fuzzy vocabulary
+
+@group
+def vocabulary():
+    import vocab
+    v = vocab.Vocabulary(DATA / "vocab-r6.json")          # a fresh file with the default entries
+    fixed = {
+        "clot code": "Claude Code",
+        "open clot code please": "open Claude Code please",
+        "Clot Code.": "Claude Code.",
+        "clawed code": "Claude Code",
+        "cloud code": "Claude Code",
+        "plot code": "Claude Code",
+        "clod code is great": "Claude Code is great",
+        "C V A": "CVA",
+        "start c v a now": "start CVA now",
+    }
+    for heard, want in fixed.items():
+        check(f"6.4 '{heard}' -> '{want}'", v.apply(heard) == want, v.apply(heard))
+    # without the default exact entries, the fuzzy matcher alone still catches the sound-alikes
+    bare = vocab.Vocabulary(DATA / "vocab-r6-bare.json", defaults={})
+    for heard in ("clot code", "clawed code", "cloud code", "clod code"):
+        check(f"6.4 fuzzy alone: '{heard}' -> 'Claude Code'", bare.apply(heard) == "Claude Code", bare.apply(heard))
+    safe = ["a cloud computing course", "cold code", "close code", "clock code", "glad code", "load code",
+            "the clot is gone", "my clot coat", "I like code", "the cloud", "dale scale",
+            "the cat clawed the sofa", "Claude stops when you talk"]
+    for t in safe:
+        check(f"6.4 left alone: {t!r}", v.apply(t) == t, v.apply(t))
+    check("6.4 phonetic keys keep vowel positions", vocab.phonetic("clot") == vocab.phonetic("claude") == vocab.phonetic("clawed")
+          == vocab.phonetic("cloud") and vocab.phonetic("cold") != vocab.phonetic("clot"),
+          [vocab.phonetic(w) for w in ("clot", "claude", "clawed", "cloud", "cold")])
+    v.fuzzy = False
+    check("6.4 'Fix near-misses' off: 'clot code' stays", v.apply("clot code") == "clot code")
+    # the app applies the vocabulary (fuzzy included) to final and live transcripts
+    src = (ROOT / "app" / "engine.py").read_text()
+    check("6.4 final transcripts go through the vocabulary (with fuzzy matching)",
+          "self.vocab.apply(self.stt.transcribe(audio, release=True))" in src and "fuzzy=bool(self.settings.get(\"vocab_fuzzy\", True))" in src)
+
+
+# ---------------------------------------------------------------- 6.5 Tailscale only + HTTPS
+
+class FakeRun:
+    """subprocess.run stand-in: maps an argument tuple (after the CLI path) to (code, stdout, stderr)."""
+    def __init__(self, table):
+        self.table, self.calls = table, []
+
+    def __call__(self, cmd, capture_output=True, text=True, timeout=None):
+        import subprocess
+        self.calls.append(list(cmd))
+        r = self.table.get(tuple(cmd[1:]))
+        if r == "timeout":
+            raise subprocess.TimeoutExpired(cmd, timeout, output="Serve is not enabled on your tailnet.\nTo enable, visit:\n\n         https://login.tailscale.com/f/serve?node=nABC123\n")
+        code, out, err = r if r else (1, "", "unknown command")
+        return type("R", (), {"returncode": code, "stdout": out, "stderr": err})()
+
+
+@group
+def tailscale_https():
+    import tailscale
+    import web_server as ws
+    cli = "/fake/tailscale"
+    check("6.5 serve command: tailscale serve --bg <port> (to localhost)", tailscale.serve_command(8765, cli) == [cli, "serve", "--bg", "8765"])
+    ok_out = ("Available within your tailnet:\n\nhttps://studio-mac.tail1a2b3.ts.net/\n|-- / proxy http://127.0.0.1:8765\n\n"
+              "Serve started and running in the background.\nTo disable the proxy, run: tailscale serve --https=443 off\n")
+    r = tailscale.setup_https(8765, runner=FakeRun({("serve", "--bg", "8765"): (0, ok_out, "")}), cli=cli)
+    check("6.5 setup: parses the https://….ts.net address", r["ok"] and r["url"] == "https://studio-mac.tail1a2b3.ts.net/", r)
+    fr = FakeRun({("serve", "--bg", "8765"): (0, "Serve started.\n", ""),
+                  ("status", "--json"): (0, json.dumps({"Self": {"DNSName": "studio-mac.tail1a2b3.ts.net."}}), "")})
+    r = tailscale.setup_https(8765, runner=fr, cli=cli)
+    check("6.5 setup: falls back to the MagicDNS name from status --json", r["ok"] and r["url"] == "https://studio-mac.tail1a2b3.ts.net/"
+          and fr.calls[1][1:] == ["status", "--json"], r)
+    r = tailscale.setup_https(8765, runner=FakeRun({("serve", "--bg", "8765"): "timeout"}), cli=cli)
+    check("6.5 setup: Serve not enabled -> the enable link, not a crash", not r["ok"] and r["enable_link"] == "https://login.tailscale.com/f/serve?node=nABC123"
+          and "enable" in r["message"].lower(), r)
+    r = tailscale.setup_https(8765, runner=FakeRun({("serve", "--bg", "8765"): (1, "", "Tailscale is stopped.")}), cli=cli)
+    check("6.5 setup: Tailscale stopped -> says so", not r["ok"] and "isn't connected" in r["message"], r["message"])
+    real_cli = tailscale.cli_path
+    tailscale.cli_path = lambda: None
+    try:
+        r = tailscale.setup_https(8765, runner=FakeRun({}))
+        check("6.5 setup: Tailscale not installed -> install hint", not r["ok"] and "isn't installed" in r["message"], r["message"])
+    finally:
+        tailscale.cli_path = real_cli
+    check("6.5 Tailscale address from the CLI", tailscale.ip4(runner=FakeRun({("ip", "-4"): (0, "100.101.102.103\n", "")}), cli=cli) == "100.101.102.103")
+    ifc = "lo0: flags\n\tinet 127.0.0.1 netmask 0xff000000\nen0: flags\n\tinet 192.168.1.20 netmask\nutun4: flags\n\tinet 100.88.1.2 --> 100.88.1.2 netmask 0xffffffff\n"
+    check("6.5 ... or from the interfaces (100.64/10 only)", tailscale.interface_ip(ifc) == "100.88.1.2"
+          and tailscale.interface_ip("inet 192.168.1.2\ninet 100.200.1.1") is None)
+    check("6.5 bind: Tailscale only = localhost + the 100.x address", ws.bind_hosts("tailscale", "100.88.1.2") == ["127.0.0.1", "100.88.1.2"])
+    check("6.5 bind: Tailscale down = localhost only", ws.bind_hosts("tailscale", None) == ["127.0.0.1"])
+    check("6.5 bind: This Mac = localhost; LAN = every interface", ws.bind_hosts("local", "100.88.1.2") == ["127.0.0.1"]
+          and ws.bind_hosts("lan", None) == ["0.0.0.0"])
+    check("6.5 old settings keep their meaning", ws.network_mode({"phone_lan": True}) == "lan" and ws.network_mode({"phone_lan": False}) == "local"
+          and ws.network_mode({"phone_network": "tailscale", "phone_lan": True}) == "tailscale")
+    # a real PhoneServer in Tailscale mode, with a fake Tailscale lookup (nothing touches the real tailnet)
+    from phone_test import FakeEngine, FakeApi, req
+    eng = FakeEngine()
+    eng.settings.update({"phone_network": "tailscale", "phone_https_url": None})
+    srv = ws.PhoneServer(FakeApi(eng), eng)
+    srv.tailscale_ip = lambda: None
+    started = srv.start(port=0)
+    info = srv.info()
+    check("6.5 Tailscale only but Tailscale is off: localhost only, with a note", started and srv.hosts == ["127.0.0.1"] and info["network"] == "tailscale"
+          and "isn't connected" in (info["note"] or "") and info["tailscale_url"] is None, info)
+    r, _ = req(srv.port, "GET", "/")
+    check("6.5 the token is still required", r.status == 403, r.status)
+    calls = []
+    srv.tailscale_ip = lambda: (calls.append(1), "100.88.1.2")[1]
+    check("6.5 wanted addresses once Tailscale is up", srv._wanted_hosts() == ["127.0.0.1", "100.88.1.2"] and calls)
+    srv.stop()
+    eng.settings["phone_https_url"] = "https://studio-mac.tail1a2b3.ts.net/"
+    srv.ts_ip = "100.88.1.2"
+    info = srv.info()
+    check("6.5 pairing link prefers the secure address, with the token", info["pair_url"] == f"https://studio-mac.tail1a2b3.ts.net/?token={eng.settings['phone_token']}", info["pair_url"])
+    # QR of the pairing link decodes back to it (macOS CoreImage's own QR reader)
+    import qr
+    try:
+        import Quartz
+        from Foundation import NSData
+        png = qr.to_png(qr.encode(info["pair_url"]), scale=6)
+        img = Quartz.CIImage.imageWithData_(NSData.dataWithBytes_length_(png, len(png)))
+        det = Quartz.CIDetector.detectorOfType_context_options_(Quartz.CIDetectorTypeQRCode, None, {Quartz.CIDetectorAccuracy: Quartz.CIDetectorAccuracyHigh})
+        got = [f.messageString() for f in det.featuresInImage_(img)]
+        check("6.5 pairing QR decodes to the link (CoreImage)", got == [info["pair_url"]], got)
+        lens = [1, 30, 77, 120, 300]
+        ok = all([f.messageString() for f in det.featuresInImage_(Quartz.CIImage.imageWithData_(NSData.dataWithBytes_length_(p, len(p))))] == [t]
+                 for t in ("x" * n for n in lens) for p in [qr.to_png(qr.encode(t), scale=5)])
+        check("6.5 QR generator: several sizes decode", ok)
+    except ImportError as e:
+        check("6.5 QR decode (CoreImage unavailable, skipped)", True, e)
+    svg = qr.to_svg(qr.encode("hello"))
+    check("6.5 QR as SVG", svg.startswith("<svg") and "<path" in svg)
+
+
+@group
+def settings_migration():
+    import engine as E
+    old = {"phone_enabled": True, "phone_lan": True, "smart_turn": False, "mute": False}
+    ch = E.apply_migrations(old)
+    check("6.5 migration: LAN -> Tailscale only (once)", ch.get("phone_network") == "tailscale" and ch.get("phone_lan") is False, ch)
+    check("6.6 migration: smart end of turn on (once)", ch.get("smart_turn") is True, ch)
+    again = E.apply_migrations({**old, **ch})
+    check("6.5/6.6 migrations run only once", again == {}, again)
+    user_off = {**old, **ch, "smart_turn": False}
+    check("6.6 turning it off after the migration sticks", E.apply_migrations(user_off) == {})
+    check("6.5/6.6 new install: defaults, nothing to migrate", E.apply_migrations(None) == {}
+          and E.DEFAULT_SETTINGS["smart_turn"] is True and E.DEFAULT_SETTINGS["phone_network"] == "tailscale")
+    # a real Engine on an old settings file: migrated and written, nothing else written
+    d = Path(tempfile.mkdtemp(prefix="cva-r6-mig-"))
+    (d / "settings.json").write_text(json.dumps({"cwd": str(d), "smart_turn": False, "phone_lan": True, "mute": True}))
+    import subprocess
+    code = ("import sys, json; sys.path[:0]=[sys.argv[1]+'/app', sys.argv[1]]\n"
+            "import engine; e=engine.Engine(lambda ev: None)\n"
+            "print(json.dumps({k: e.settings.get(k) for k in ('smart_turn','phone_network','phone_lan','migrations')}))\n"
+            "print(open(sys.argv[2]).read().replace(chr(10), ' '))\n"
+            "e.update_settings({'phone_lan': True}); print(e.settings['phone_network'])\n"
+            "e.update_settings({'phone_network': 'local'}); print(e.settings['phone_lan'])\n"
+            "e.update_settings({'phone_network': 'bogus'}); print(e.settings['phone_network'])\n")
+    env = {**os.environ, "VOICE_AGENT_DATA_DIR": str(d), "VOICE_AGENT_CLAUDE_PROJECTS": str(d / "cp")}
+    out = subprocess.run([sys.executable, "-c", code, str(ROOT), str(d / "settings.json")], capture_output=True, text=True,
+                         env=env, timeout=120).stdout.strip().splitlines()
+    first = json.loads(out[0]) if out else {}
+    saved = json.loads(out[1]) if len(out) > 1 else {}
+    out = out[:1] + out[2:]
+    check("6.5/6.6 Engine migrates an old settings file", first.get("smart_turn") is True and first.get("phone_network") == "tailscale"
+          and first.get("phone_lan") is False and set(first.get("migrations") or []) == set(E.MIGRATIONS), first)
+    check("6.5 phone_lan and phone_network stay in step", out[1:4] == ["lan", "False", "local"], out[1:])
+    check("6.5/6.6 only the migrated keys were written", set(saved) == {"cwd", "smart_turn", "phone_lan", "mute", "phone_network", "migrations"}, sorted(saved))
+
+
+@group
+def phone_voice_setting():
+    import asyncio as aio
+    import app_tools
+    from round4_test import SettingsEngine, app_tools_for
+    e = SettingsEngine()
+    e.settings["phone_network"] = "tailscale"
+    tools = app_tools_for(e)
+    n = len(e.prompts)
+    aio.run(tools["change_setting"]({"name": "phone_network", "value": "this mac"}))
+    check("6.5 voice: 'who can connect' = this Mac, no popup", e.settings.get("phone_network") == "local" and len(e.prompts) == n, e.settings.get("phone_network"))
+    aio.run(tools["change_setting"]({"name": "who can connect", "value": "lan"}))
+    check("6.5 voice: LAN needs the popup", len(e.prompts) == n + 1 and e.prompts[-1]["tool"] == "phone_network", e.prompts[-1:])
+
+
+def main():
+    want = [a for a in sys.argv[1:] if not a.startswith("-")] or list(GROUPS)
+    for name in want:
+        try:
+            GROUPS[name]()
+        except Exception as e:
+            traceback.print_exc()
+            check(f"{name} crashed", False, str(e))
+    bad = [r for r in RESULTS if not r[1]]
+    print(f"\n{len(RESULTS) - len(bad)}/{len(RESULTS)} passed", flush=True)
+    os._exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main()

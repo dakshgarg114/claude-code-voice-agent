@@ -350,6 +350,11 @@ select.enhanced { display: none !important; }
 .phone .cs-btn { min-height: 44px; min-width: 120px; font-size: 15px; }
 .phone .cs-list { left: 0 !important; right: 0 !important; top: auto !important; bottom: 0 !important; max-height: 60vh; border-radius: 16px 16px 0 0; padding: 8px 8px calc(env(safe-area-inset-bottom) + 10px); }
 .phone .cs-opt { min-height: 48px; font-size: 16px; }
+.warn-field { background: var(--warn-soft); border-radius: 10px; padding: 10px 12px; border-bottom: 0; margin: 4px 0; }
+.warn-field .label b, .warn-field .label small { color: var(--warn); }
+.dlg-body [hidden] { display: none !important; }
+.qr-img { margin-top: 10px; width: 220px; max-width: 100%; background: #fff; border-radius: 10px; padding: 6px; }
+.qr-img svg { display: block; width: 100%; height: auto; }
 .phone .stabs { flex-wrap: wrap; overflow: visible; }
 .phone .stabs button { min-height: 44px; }
 .phone .tp-perm { min-height: 44px; }
@@ -753,12 +758,28 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
       <label class="switch"><input type="checkbox" id="set-phone"><span class="track"></span></label>
     </div>
     <div class="field" data-tab="permissions">
-      <div class="label"><b>Allow LAN / Tailscale</b><small>Listen on the network, not only this Mac. Not needed with <code>tailscale serve</code>.</small></div>
-      <label class="switch"><input type="checkbox" id="set-phone-lan"><span class="track"></span></label>
+      <div class="label"><b>Who can connect</b><small id="set-phone-net-note">Tailscale only: just your own devices on your tailnet (recommended). This Mac: only this Mac (use with the secure address below). LAN: any device on your Wi-Fi.</small></div>
+      <select id="set-phone-net" class="btn" data-seg-wide>
+        <option value="local" data-icon="💻">This Mac</option><option value="tailscale" data-icon="🔒">Tailscale only</option><option value="lan" data-icon="📶">LAN</option>
+      </select>
+    </div>
+    <div class="field warn-field" data-tab="permissions" id="set-phone-lan-warn" hidden>
+      <div class="label"><b>⚠ LAN is open to your whole Wi-Fi</b><small>Anyone on this network who gets the link can control Claude on this Mac. Use Tailscale only unless you trust everyone on the network. The token is still required.</small></div>
+    </div>
+    <div class="field" data-tab="permissions">
+      <div class="label"><b>Secure address (HTTPS)</b><small id="set-phone-https-note">Phone browsers only allow the microphone on HTTPS. This runs <code>tailscale serve</code> so your phone gets an https://….ts.net address (Tailscale must be on, on both devices).</small></div>
+      <button class="btn" id="set-phone-https">Set up secure address (Tailscale)</button>
     </div>
     <div class="field" data-tab="permissions">
       <div class="label"><b>Phone link</b><span class="folder-path" id="set-phone-url" style="user-select:all;white-space:pre-line;word-break:break-all">Off</span></div>
+      <button class="btn" id="set-phone-qr">Pairing QR…</button>
     </div>
+    <div class="field" data-tab="permissions" id="set-phone-qr-box" hidden>
+      <div class="label"><b>Scan with your phone's camera</b><small>The code holds the link and its token: anyone who scans it can control Claude here. Close it when you're done.</small><div id="set-phone-qr-img" class="qr-img"></div></div>
+      <button class="btn" id="set-phone-qr-close">Hide</button>
+    </div>
+    <!-- kept for older code paths and tests: mirrors "Who can connect" == LAN -->
+    <input type="checkbox" id="set-phone-lan" hidden>
     <div class="field" data-tab="general">
       <div class="label"><b>Setup</b><small>Workspace folder, speech models, microphone, voice test and defaults</small></div>
       <button class="btn" id="set-wizard-btn">Run setup again</button>
@@ -1877,12 +1898,41 @@ function renderTools() {
   box.querySelectorAll("[data-perm]").forEach((c) => c.onchange = async () => { TOOLS = await api.set_tool_permission(c.dataset.perm, c.value === "allowed"); S.settings.allow = (S.settings.allow || []); renderTools(); });
   const rf = $("tp-refresh"); if (rf) rf.onclick = () => loadTools(true);
 }
-async function fillPhone() {   // item 15
+async function fillPhone() {   // item 15; 6.5: who can connect, secure address, pairing QR
   const p = (api.phone_info && await api.phone_info()) || {};
   $("set-phone").checked = !!p.enabled;
   $("set-phone-lan").checked = !!p.lan;
-  $("set-phone-url").textContent = !p.enabled ? "Off" : [p.url, p.lan_url].filter(Boolean).join("\n");
-  $("set-phone").disabled = $("set-phone-lan").disabled = !!window.__PHONE;   // only from the Mac
+  $("set-phone-net").value = p.network || (p.lan ? "lan" : "tailscale");
+  $("set-phone-lan-warn").hidden = (p.network || (p.lan ? "lan" : "")) !== "lan";
+  const lines = !p.enabled ? ["Off"] : [p.https_url && `Secure: ${p.https_url}`, p.tailscale_url && `Tailscale: ${p.tailscale_url}`,
+    p.lan_url && `LAN: ${p.lan_url}`, `This Mac: ${p.url}`, p.note].filter(Boolean);
+  $("set-phone-url").textContent = lines.join("\n");
+  const mac = !window.__PHONE;
+  $("set-phone").disabled = $("set-phone-lan").disabled = $("set-phone-net").disabled = !mac;   // only from the Mac
+  $("set-phone-https").disabled = $("set-phone-qr").disabled = !mac || !p.enabled;
+  if (p.https_url) $("set-phone-https").textContent = "Set up again";
+}
+async function setupHttps() {
+  const b = $("set-phone-https"), note = $("set-phone-https-note");
+  b.disabled = true; const label = b.textContent; b.textContent = "Setting up…";
+  try {
+    const r = await api.phone_setup_https();
+    note.textContent = r.message + (r.url ? ` ${r.url}` : "");
+    if (r.enable_link) {
+      const a = document.createElement("a"); a.href = "#"; a.textContent = " Open the Tailscale page"; a.onclick = (e) => { e.preventDefault(); api.open_url && api.open_url(r.enable_link); };
+      note.appendChild(a);
+    }
+    note.classList.toggle("err", !r.ok);
+  } catch (e) { note.textContent = "Couldn't run tailscale: " + e; }
+  b.textContent = label; b.disabled = false;
+  fillPhone();
+}
+async function showPairQr() {
+  const r = await api.phone_qr();
+  const box = $("set-phone-qr-box");
+  if (!r || !r.ok) { toast({ title: "Pairing QR", text: (r && r.message) || "No phone link yet." }); return; }
+  $("set-phone-qr-img").innerHTML = r.svg;
+  box.hidden = false;
 }
 async function save(changes) { S.settings = await api.update_settings(changes); fillSettings(); renderState(); }
 $("settings-btn").onclick = () => openSettings();
@@ -1916,6 +1966,14 @@ $("set-wizard-btn").onclick = () => { dlg.close(); window.Wizard && Wizard.open(
 $("set-wizard-btn").disabled = !!window.__PHONE;
 $("set-phone").onchange = async (e) => { await save({ phone_enabled: e.target.checked }); fillPhone(); };
 $("set-phone-lan").onchange = async (e) => { await save({ phone_lan: e.target.checked }); fillPhone(); };
+$("set-phone-net").onchange = async (e) => {   // 6.5
+  const v = e.target.value;
+  if (v === "lan" && !confirm("LAN lets any device on your Wi-Fi network reach CVA (the token is still needed). Use Tailscale only unless you trust everyone on this network. Continue?")) { fillPhone(); return; }
+  await save({ phone_network: v }); fillPhone();
+};
+$("set-phone-https").onclick = setupHttps;
+$("set-phone-qr").onclick = showPairQr;
+$("set-phone-qr-close").onclick = () => { $("set-phone-qr-box").hidden = true; $("set-phone-qr-img").innerHTML = ""; };
 $("set-silence").oninput = (e) => { $("set-silence-label").textContent = `${Number(e.target.value).toFixed(1)} s of silence ends your turn`; };
 $("set-silence").onchange = (e) => save({ silence: Number(e.target.value) });
 document.querySelectorAll(".tool-toggle").forEach((b) => b.onclick = () => {
