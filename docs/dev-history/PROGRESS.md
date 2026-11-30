@@ -409,6 +409,21 @@ Scanned all 79 commits on all refs (`git log --all -p`, every file) and the list
 - 6.9 CI lint uses `ruff 0.17.6` (run with `uvx` locally, `pip` in CI): a dev tool only, not a project dependency. CI installs the full pinned requirements, and `tests/ci_guard.py` blocks the heavy packages (torch, MLX, Parakeet, Kokoro, Silero, spaCy, sounddevice, pywebview) while the light tests run, so they can't silently start needing models.
 - 6.5: a test bound the phone port 8765 (in tests the port setting 0 means "any free port", which `apply_settings` read as 8765). Fixed: 0 never means 8765, and no test uses 8765.
 
+## Round 6 tests (all passing at the end)
+| Test | What it covers |
+|---|---|
+| `tests/round6_test.py` | offline, by group: `vocabulary` (6.4), `tailscale_https` / `settings_migration` / `phone_voice_setting` (6.5, 6.6 migration), `smart_turn` (6.6 on the turn WAVs, Parakeet), `small_fixes` (6.7), `screen_control` (6.8, fake screen): 119 checks |
+| `tests/echo_test.py` | 6.3 synthetic speaker echo through the real Listener: 96 echo-only runs with 0 false barge-ins (the old gate: 29 in 48); 48/48 interruptions detected (median 0.54 s, max 1.05 s); fallback gate; tee, TCP link and transcript matcher unit checks: 20/20 (`--quick`, `--unit` for CI) |
+| `tests/screen_live_test.py` | 6.8 live (haiku), fake screen: screenshot seen ("red"), click lands on the square, readable card: 4/4 |
+| `tests/ui_smoke_test.py` ROUND 6 | 6.1 Settings opens on a tab (real button), 6.2 segmented and styled controls (save, mirror, mode switch), 6.5 Who can connect and LAN warning, 6.7 Tools refresh, 6.8 screen control toggle, warning and permission rows |
+| `tests/phone_ui_test.py` | phone layout 64/64 (every Settings tab, an open menu as a bottom sheet) + desktop 4/4 |
+| `tests/run_ci.py` | the light set CI runs (13 test files, heavy packages blocked by `tests/ci_guard.py`): 13/13 |
+| Earlier rounds | all still pass (regression below) |
+
+**Final regression (2026-11-30 18:10–18:37, `build/r6/regression.log`):** run_ci 13/13 files, round6 119/119, round5 87/87, aec 37/37, echo 20/20 (full), listener and offline on the synthetic WAVs (2 turns, smart waits, barge-in 0/1 as expected), device_follow, noise, UI smoke OK + wizard PASS, phone UI 64/64 + 4/4; live (haiku): screen 4/4, engine, popup, mode, app_info, app_control, replay, voice_input, orchestrator (all scenarios), restart, warm-up, schedules, shared TTS, chats 7/7, nested 8/8, model 6/6, grep 4/4. Tests changed for round 6, not the app: `test_units` ("Can you open the?" is now unfinished, 6.6), the R5 settings check (the LAN switch became Who can connect), `orchestrator_test`'s fake STT (gained `.loaded`).
+
+All silent: muted TTS, no mic, no audio out, throwaway data dirs, hidden windows, a fake screen. The live tests used claude-haiku-5-5. `/Applications/CVA.app`, the running apps and their data dirs were not touched (read-only: the 1.2.0 log and settings, to find the 6.3 and 6.4 causes). The release was built into `build/`.
+
 ## How to test round 6 (for you)
 0. **Get the new build:** quit the dev app; in the repo run `./build_app.sh` and open `dist/CVA Dev.app`, or install the release with `scripts/release.sh --app build/release-1.3.0/CVA.app --install /Applications --open`. That quits CVA, backs it up and replaces it, so do it when you're ready. Your settings get two one-time changes: smart end of turn turns on, and phone access moves from LAN to Tailscale only.
 1. **Settings (6.1, 6.2):** click the Settings button: it opens on General the first time, then on the last tab you used. Mode is a 🎙 Voice / ⌨ Typing toggle; the other dropdowns are toggles or styled menus. Check the same on your phone.

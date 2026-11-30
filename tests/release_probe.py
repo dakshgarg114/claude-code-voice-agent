@@ -145,9 +145,11 @@ def live_probe():
     checks["engine started"] = True
     seen_server = []
 
-    def watch():          # is a kokoro-tts server from the bundle running during the turn?
+    watch_done = threading.Event()
+
+    def watch():          # is a kokoro-tts server from the bundle running (during the turn or the app's voice)?
         srv = str(RES / "tts" / "server.py")
-        while not turn_done.is_set():
+        while not watch_done.is_set():
             ps = subprocess.run(["ps", "-axo", "args="], capture_output=True, text=True).stdout
             seen_server.extend(ln for ln in ps.splitlines() if srv in ln)
             time.sleep(0.3)
@@ -159,10 +161,7 @@ def live_probe():
     msgs = eng.chat.get("messages", [])
     said = " ".join(m.get("text", "") for m in msgs if m.get("role") == "assistant").lower()
     info["assistant"] = said[:400]
-    info["kokoro_cmd"] = sorted(set(seen_server))[:3]
     checks["haiku answered"] = "release check passed" in said or "release" in said
-    checks["kokoro-tts server ran from the bundle with the bundled Python"] = any(
-        ln.startswith(str(RES / "python")) for ln in seen_server)
     errors = [e for e in events if e.get("type") == "error"]
     info["errors"] = [str(e)[:300] for e in errors]
     checks["no error events"] = not errors
@@ -184,6 +183,13 @@ def live_probe():
     except Exception as e:
         info["app_voice"] = repr(e)
         checks["app voice (kokoro-tts MCP) answers from the bundle"] = False
+    # 5.1: a muted session's speak tool answers without starting the server, so the bundled server is
+    # seen during the app's own voice above (AppVoice), which is the one shared server in the app
+    time.sleep(0.5)
+    watch_done.set()
+    info["kokoro_cmd"] = sorted(set(seen_server))[:3]
+    checks["kokoro-tts server ran from the bundle with the bundled Python"] = any(
+        ln.startswith(str(RES / "python")) for ln in seen_server)
     checks["mic never opened"] = True not in listen_calls
     info["leaked_modules"] = module_files_outside_bundle(os.environ.get("PROBE_REPO", ""))
     checks["no module loaded from the repo"] = not info["leaked_modules"]
