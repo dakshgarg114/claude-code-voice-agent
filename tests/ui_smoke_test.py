@@ -442,6 +442,20 @@ def round6_checks(win, engine):
         win.evaluate_js('showSettingsTab("tools")')
         time.sleep(1.5)
         out["tools_perm_segmented"] = win.evaluate_js('(() => { const b = document.querySelector(\'#tools-panel .tp-row[data-tool="Bash"] select.tp-perm\'); return !!b && b.nextElementSibling.classList.contains("seg") && b.nextElementSibling.querySelectorAll("button").length === 2; })()')
+        # 6.5: Who can connect (segmented), LAN warning, secure address + QR buttons
+        win.evaluate_js('showSettingsTab("permissions")')
+        time.sleep(0.6)
+        out["phone_net_segmented"] = win.evaluate_js('(() => { const s = document.getElementById("set-phone-net"); const g = s.nextElementSibling; return g.classList.contains("seg") && [...g.querySelectorAll("button")].map(b => b.dataset.v).join(",") === "local,tailscale,lan"; })()')
+        out["phone_https_button"] = win.evaluate_js('!!document.getElementById("set-phone-https") && document.getElementById("set-phone-https").textContent.includes("Tailscale") && !!document.getElementById("set-phone-qr")')
+        out["lan_warning_hidden"] = win.evaluate_js('document.getElementById("set-phone-lan-warn").hidden === true')
+        win.evaluate_js('document.querySelector("#set-phone-net + .seg [data-v=local]").click()')
+        time.sleep(1.0)
+        out["phone_net_saved"] = engine.settings.get("phone_network") == "local" and engine.settings.get("phone_lan") is False
+        engine.update_settings({"phone_network": "lan"})
+        win.evaluate_js('S.settings.phone_network = "lan"; window.__fakePhone = true; api.phone_info = async () => ({enabled: true, lan: true, network: "lan", url: "http://127.0.0.1:1/?token=t", lan_url: "http://192.168.1.2:1/?token=t", note: "LAN: anyone"}); fillPhone()')
+        time.sleep(0.6)
+        out["lan_warning_shown"] = win.evaluate_js('document.getElementById("set-phone-lan-warn").hidden === false && document.getElementById("set-phone-url").textContent.includes("LAN:")')
+        engine.update_settings({"phone_network": "tailscale"})
         win.evaluate_js('showSettingsTab("general"); document.getElementById("settings").close()')
         return out
     except Exception as e:
