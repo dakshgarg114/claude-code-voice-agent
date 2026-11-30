@@ -1,100 +1,151 @@
 # CVA: Claude Code Voice Agent
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+**Talk to Claude Code. A hands-free voice agent and orchestrator for macOS.**
 
-Talk to [Claude Code](https://docs.claude.com/en/docs/claude-code) on your Mac, hands-free, and hear it
-answer. CVA is a native macOS app. You speak, local speech recognition turns your words into text, Claude
-Code does the work in your project folder with its usual tools, and a local voice speaks the reply.
-Everything except Claude itself runs on your Mac: speech recognition, voice detection, noise reduction,
-echo handling and text-to-speech.
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/dakshgarg114/claude-code-voice-agent?label=release)](https://github.com/dakshgarg114/claude-code-voice-agent/releases/latest)
+[![macOS 13+](https://img.shields.io/badge/macOS-13%2B-black?logo=apple)](#requirements)
+[![Apple silicon](https://img.shields.io/badge/Apple%20silicon-M1%20or%20newer-blue)](#requirements)
 
-- **Voice or typing.** Talk with live transcription, or type and read written replies (markdown).
-- **Several chats at once.** Each chat keeps its own Claude Code session and keeps working in the
-  background. The sidebar shows which chats are working, unread replies, and popups waiting for you.
-- **Helper agents.** Claude can start helpers (their own Claude Code sessions) that work in parallel,
-  start helpers of their own, and keep running when the app quits. A live agent tree shows them all.
-- **Popups you answer by voice.** Permission requests and multiple-choice questions ("yes", "option two").
-- **Barge-in, even on the Mac's speakers.** Talk over Claude to stop it. CVA knows exactly what it is
-  playing, so its own voice coming back through the mic doesn't count as you.
-- **Screen control (optional).** Claude can look at your screen and click, scroll and type, for example to
-  approve a dialog a helper is stuck on, or when you say "check my screen". It asks before password
-  fields and payments.
-- **Your phone as a remote.** The same UI on your phone over Tailscale, with an HTTPS address and a
-  pairing QR code.
-- **Reminders and scheduled tasks**, a **model picker** and Claude Code's slash commands (`/compact`,
-  `/clear`, `/context`, `/usage`, custom commands and skills).
-- **Readable activity.** Tool calls appear as "Terminal: run the tests", "Read file app.py",
-  "Click at 190, 246" and so on, grouped and expandable.
+<!-- TODO: add a screenshot or short GIF of the main window (chat + agent tree) as docs/images/cva-main.png
+     (or .gif) and show it here: ![CVA](docs/images/cva-main.png). See docs/images/README.md. -->
 
-## How it works
+You speak. Speech recognition on your Mac turns it into text. [Claude Code](https://docs.claude.com/en/docs/claude-code)
+does the work in your project folder with all its usual tools. A voice on your Mac reads the answer back. You
+can interrupt at any time, keep several chats going, and let Claude start helper agents for the long jobs
+while you carry on talking.
 
-```
-        ┌──────────────────────────── CVA.app (one process: native launcher + embedded Python) ─────────────┐
- mic ──►│ voice processing* ─► RNNoise ─► Silero VAD + echo gate ─► Parakeet (MLX) ─► vocabulary fixes ─┐     │
-        │   (*when it can)      (noise)    (turns, barge-in)        (speech to text)  (exact + fuzzy)   │     │
-        │                                         ▲ what is playing                                      ▼     │
-        │  pywebview UI (chats, agents, settings) │◄──── Engine: one ChatSession per chat ──► Claude Code CLI ──┼──► Claude
-        │        ▲                                │      in-process MCP tools: app control,  (one per running chat)
-        │        │ phone web app (token, Tailscale)│     voice, helpers hub, screen control  │                  │
-        └────────┼────────────────────────────────┼──────────────────────────────────────────┼─────────────────┘
-                 │                                └── one Kokoro TTS server (MLX) ──► speakers / phone
-              phone                                   detached helper runners (agent_runner.py) ─► Claude Code
+```bash
+curl -fsSL https://raw.githubusercontent.com/dakshgarg114/claude-code-voice-agent/main/install.sh | bash
 ```
 
-- `app/main.py`: the window and the API the page calls. `app/engine.py`: chats and sessions, the mic,
-  speech recognition, popups, usage limits. `app/orchestrator.py`: helper agents. `app/app_tools.py`:
-  the tools Claude uses to control the app (and the screen, when allowed). `app/ui/`: the web UI.
-- `voice_agent.py`: the listening pipeline (VAD, end of turn, barge-in) and a terminal-only voice mode.
-  `app/echo_guard.py`: telling your voice from CVA's own on speakers. `tts/server.py`: the Kokoro voice
-  (an MCP server). `native/launcher.c`: the app's executable.
-- `workspace-template/`: the default orchestrator workspace (`CLAUDE.md`, `.claude/agents`, `.claude/skills`).
+**Contents:** [Why](#why) · [Features](#features) · [Requirements](#requirements) · [Install](#install) ·
+[Updating and uninstalling](#updating) · [Using it](#using-it) · [Phone](#phone-access-with-tailscale) ·
+[Privacy & security](#privacy--security) · [Troubleshooting](#troubleshooting) · [Architecture](#architecture) ·
+[Development](#development) · [Roadmap](#roadmap) · [Credits](#credits)
+
+## Why
+
+- **Local-first and private.** Speech-to-text, voice detection, noise reduction, echo handling and the voice
+  all run on your Mac (MLX on Apple silicon). Your audio never leaves the Mac. Only text goes to Claude.
+- **Hands-free.** Talk naturally. A short pause sends what you said, and with barge-in on you can talk over
+  Claude to stop it, even on the Mac's speakers.
+- **Claude Code is the brain.** It isn't a separate chatbot. Every chat is a real Claude Code session, with
+  its tools, skills, agents, MCP servers, slash commands and your Claude login.
+- **An orchestrator, not just a chatbot.** Claude can start helper agents that work in parallel, start helpers
+  of their own, and tell you when they're done.
+- **You stay in control.** Permission requests and questions pop up (and you can answer them by voice). New
+  helpers need your approval, and every tool call shows in the chat in plain words.
+- **Open source**, MIT licensed.
+
+## Features
+
+**Voice**
+- Live transcription: your words appear as you speak.
+- Smart end of turn: it waits longer when you pause after "and…", "um" or "the file called…".
+- Barge-in with echo cancellation: talk over Claude to stop it. On speakers, CVA uses macOS voice processing
+  or its own echo gate, so its own voice doesn't count as you ([how](docs/barge-in.md)).
+- Noise reduction (RNNoise) before speech detection and transcription.
+- Replay any reply, and keep recordings of what you said (play button on your message; optional, with a
+  retention period).
+- Custom vocabulary with near-miss correction ("clawed code" → Claude Code) ([details](docs/vocabulary.md)).
+
+**Agents**
+- The orchestrator: your main chat runs in a workspace folder (default `~/Desktop/Orchestrator`) set up with a
+  `CLAUDE.md`, agent types and skills, and can start helpers for bigger jobs.
+- Nested helpers: helpers can start their own helpers, within limits you set (how many at once, how deep).
+- A live agent tree shows every helper and what it's doing. Open one to read its chat.
+- Helpers keep running when the app quits and are picked up again at the next launch.
+- New helpers ask for approval first, or turn on auto-approve. Ask "tell me when it's done" and CVA speaks up
+  when a helper finishes.
+
+**Chats**
+- Several chats, each its own Claude Code session, all working in the background. The sidebar shows which are
+  working, unread replies and popups waiting for you.
+- Model picker per chat, and Claude Code's slash commands (`/compact`, `/clear`, `/context`, `/usage`, your
+  custom commands and skills).
+- A note in the chat when Claude Code compacts the conversation.
+
+**Control**
+- Permission and question popups, answered by click or voice ("yes", "option two").
+- Full-access mode for when you don't want to be asked (off by default).
+- A Tools tab listing every built-in tool and MCP server, with on/off switches and "asks first" or "allowed".
+- Readable tool activity: "Terminal: run the tests", "Read file app.py", grouped and expandable.
+- Voice control of the app: "new chat", "switch to Sonnet", "turn on barge-in", "open settings".
+- Screen control (optional, off by default): Claude can take screenshots and click, scroll and type.
+
+**Anywhere**
+- Phone web app over Tailscale, with an HTTPS address and a pairing QR code.
+- Claude Remote Control: continue a chat from claude.ai or the Claude app (needs a claude.ai login).
+
+**Housekeeping**
+- Memory-safe: the voice models unload after 5 idle minutes (from about 2.2 GB to 0.3 GB) and reload in
+  about a second when you talk.
+- Reminders and scheduled tasks while the app is open ("remind me in 10 minutes to stretch").
+- A usage panel for the 5-hour window, and auto-resume after a usage limit.
+- In-app updates from GitHub releases, with checksum and signature checks.
 
 ## Requirements
 
-- A Mac with **Apple silicon** (M1 or newer) and **macOS 13 or newer**. macOS 15+ is recommended:
-  noise reduction's library needs it, and turns itself off on older versions.
-- **[Claude Code](https://docs.claude.com/en/docs/claude-code), logged in** with a Claude subscription
-  (Pro or Max) or an API key. Run `claude` in Terminal once and sign in. CVA uses the Claude Code CLI that
-  ships with the Claude Agent SDK, and your login.
-- About **3 GB of disk** for the models (Parakeet 0.6B, Kokoro 82M, Silero VAD). They download once, on
-  first launch.
+- A Mac with **Apple silicon** (M1 or newer) and **macOS 13 Ventura or newer**. macOS 15+ is recommended:
+  noise reduction needs it and turns itself off on older versions.
+- A **Claude plan with Claude Code** (Pro or Max), or an Anthropic API key. You sign in once in the setup
+  wizard. CVA uses the Claude Code CLI that comes with the Claude Agent SDK.
+- **Disk:** about 5 GB: the app is 1.7 GB, and the speech models download once on first launch (about 2.9 GB:
+  Parakeet 2.5 GB and Kokoro 0.4 GB).
+- **Memory:** while you talk, CVA uses about 2.2 GB (1.5 GB for speech recognition and the app, 0.7 GB for the
+  voice), plus up to 0.2 GB per running chat. After 5 idle minutes it drops to about 0.3 GB. 16 GB of RAM is
+  comfortable; 8 GB works if you keep other heavy apps closed.
 
-## Install (release DMG)
+## Install
 
-1. Download **CVA.dmg** from the [latest release](https://github.com/dakshgarg114/claude-code-voice-agent/releases/latest).
-2. Open it and drag **CVA** to Applications.
-3. **The first time, open it with right-click → Open**, then Open again. The app is ad-hoc signed, not
-   notarized by Apple, so a plain double-click shows "CVA can't be opened". If macOS still refuses, go to
-   System Settings → Privacy & Security, scroll down, and click **Open Anyway** next to the CVA message.
-4. The setup wizard picks a workspace folder (default `~/Desktop/Orchestrator`), downloads the models,
-   checks the microphone, runs a short voice test and sets the defaults. Allow the microphone when macOS
-   asks for "CVA".
+### a) One line in Terminal (recommended)
 
-### Updates
+```bash
+curl -fsSL https://raw.githubusercontent.com/dakshgarg114/claude-code-voice-agent/main/install.sh | bash
+```
 
-From 1.4.0, CVA updates itself from this repo's GitHub releases. It checks at launch and once a day; turn
-that off in **Settings > General > Check for updates automatically**, or press **Check for updates**
-there. Settings shows your version, the latest release and when it last checked. When a newer version
-exists, a bar at the top says "CVA 1.x is available" with **What's new**, **Update** and **Later**, and
-the notes window has **Skip this version**. You can also say "check for updates" or "update CVA". CVA
-asks you to confirm first.
+It checks your Mac (Apple silicon, macOS 13+), downloads the latest release's `CVA.app.zip`, verifies it
+against the release's `SHA256SUMS.txt`, checks the app inside (bundle id, version, code signature), installs
+it into `/Applications` (or `~/Applications` if that isn't writable) and opens it. If CVA is already running it
+asks it to quit first, and the old version is kept in `~/Library/Caches/CVA/app-backups/`. Files downloaded
+with curl aren't quarantined, so you don't get the "CVA Not Opened" dialog. No sudo.
 
-**Update** downloads `CVA.app.zip` from the release, checks its SHA-256 against the release's
-`SHA256SUMS.txt`, and checks that the app inside is CVA (bundle id `local.cva`, the right version, an intact
-code signature). Then CVA quits and a small helper swaps the app. The old one goes to
-`~/Library/Caches/CVA/app-backups/` (the last 3 are kept). The helper clears the quarantine flag and opens
-the new one. Your chats, settings and helpers are not touched (helpers keep running). If anything fails,
-nothing is replaced, and the bar offers to open the release page so you can install it by hand.
+Options go after `bash -s --`:
 
-**Coming from 1.3.0 or older:** install 1.4.0 by hand once (download CVA.dmg and replace the app). Later
-versions update from inside the app. Your chats and settings are kept in
-`~/Library/Application Support/CVA`. The developer build (CVA Dev) doesn't install updates: update it from
-source with `git pull`, `./setup.sh` and `./build_app.sh`.
+```bash
+curl -fsSL https://raw.githubusercontent.com/dakshgarg114/claude-code-voice-agent/main/install.sh | bash -s -- --version 1.4.0
+```
 
-## Build from source
+| Option | What it does |
+|---|---|
+| `--version X.Y.Z` | install that release instead of the latest |
+| `--dir DIR` | install somewhere else (default `/Applications`) |
+| `--no-open` | don't open CVA afterwards |
+| `--force` | reinstall the same version |
+| `--uninstall` | remove CVA (your data is kept) |
+| `--uninstall --purge` | also delete your chats, settings, caches and logs (asks first; `--yes` skips the question) |
 
-You need Python 3.12 (for example via [uv](https://github.com/astral-sh/uv)) and the Xcode command line
-tools (`xcode-select --install`, for `clang`).
+Prefer to read it first? `curl -fsSLO https://raw.githubusercontent.com/dakshgarg114/claude-code-voice-agent/main/install.sh`,
+read `install.sh`, then `bash install.sh`.
+
+### b) The DMG from Releases
+
+1. Download **CVA.dmg** from the [latest release](https://github.com/dakshgarg114/claude-code-voice-agent/releases/latest),
+   open it, and drag **CVA** to Applications.
+2. The first time you open it, macOS says **"CVA" Not Opened** (or "can't be opened"). CVA is ad-hoc signed,
+   not notarized by Apple, and browsers mark downloads as quarantined. Either:
+   - open **System Settings > Privacy & Security**, scroll down to the message about CVA, click **Open Anyway**,
+     then confirm with **Open** (and your password or Touch ID); or
+   - clear the quarantine flag in Terminal, then open it normally:
+     ```bash
+     xattr -dr com.apple.quarantine /Applications/CVA.app
+     ```
+
+### c) Build from source
+
+You need Python 3.12 (for example via [uv](https://github.com/astral-sh/uv)) and the Xcode command line tools
+(`xcode-select --install`).
 
 ```bash
 git clone https://github.com/dakshgarg114/claude-code-voice-agent.git
@@ -104,104 +155,185 @@ cd claude-code-voice-agent
 open "dist/CVA Dev.app"
 ```
 
-You can also run it straight from Terminal with `.venv/bin/python app/main.py`. Use
-`VOICE_AGENT_DATA_DIR=/tmp/cva-dev` to keep a separate set of chats and settings while developing.
+`CVA Dev` keeps its own data (`~/Library/Application Support/CVA Dev`), so it can sit next to the release
+app. More in [Development](#development).
 
-**A self-contained app** (bundled Python, nothing to install on the target Mac):
+### First run
+
+A setup wizard walks you through it, and you can run it again later from **Settings > General > Setup**:
+
+1. **Workspace folder:** where the orchestrator works (default `~/Desktop/Orchestrator`). It gets a
+   `CLAUDE.md`, `.claude/agents` and `.claude/skills`; existing files are never overwritten.
+2. **Speech models:** downloads Parakeet (speech recognition) and Kokoro (the voice), about 2.9 GB, once.
+3. **Permissions and sign-in:** the microphone (macOS asks for **CVA** the first time the mic turns on) and
+   your Claude Code sign-in (**Sign in** opens a Terminal window that opens your browser).
+4. **Voice test:** say a sentence and hear a short reply.
+5. **Settings:** a few switches to start with (speak replies, mic on at launch, barge-in, smart end of turn,
+   recordings, full access, auto-approve helpers).
+
+## Updating
+
+From 1.4.0, CVA updates itself. It checks GitHub at launch and once a day (turn that off in **Settings >
+General > Check for updates automatically**, or press **Check for updates**). When a new version is out, a bar
+offers **What's new · Update · Later**. Update downloads it, checks the SHA-256 and the code signature, quits,
+swaps the app (the old one goes to `~/Library/Caches/CVA/app-backups/`) and reopens. You can also say "check
+for updates" or "update CVA" (it asks first). Details: [docs/update-button.md](docs/update-button.md).
+
+Or run the install line again: it installs the latest version over the old one, the same way.
+
+Coming from 1.3.0 or older: install 1.4.0 once with the install line or the DMG. Later versions update from
+inside the app.
+
+### Uninstalling
 
 ```bash
-scripts/release.sh --version 1.4.0 --out build/release --dmg      # CVA.app, CVA.dmg, CVA.app.zip, SHA256SUMS.txt
-scripts/release.sh --version 1.4.0 --install /Applications --open # build, then quit and replace the installed app
-scripts/release.sh --remote me@other-mac.local                     # copy and install on another Mac over SSH
+curl -fsSL https://raw.githubusercontent.com/dakshgarg114/claude-code-voice-agent/main/install.sh | bash -s -- --uninstall
+# also delete chats, settings, recordings, caches and logs (asks y/N):
+curl -fsSL https://raw.githubusercontent.com/dakshgarg114/claude-code-voice-agent/main/install.sh | bash -s -- --uninstall --purge
 ```
+
+By hand: quit CVA and delete `/Applications/CVA.app`. Your data is in:
+
+| Path | What |
+|---|---|
+| `~/Library/Application Support/CVA` | chats, settings, vocabulary, recordings, schedules |
+| `~/Library/Caches/CVA` | update downloads and app backups |
+| `~/Library/Logs/CVA.log`, `~/Library/Logs/CVA-updater.log` | logs |
+| `~/.cache/huggingface/hub/models--mlx-community--parakeet-tdt-0.6b-v2`, `…--Kokoro-82M-bf16` | the speech models (a shared cache; `--purge` leaves them) |
+| `~/Desktop/Orchestrator` (or the folder you chose) | your workspace: your files, never deleted |
 
 ## Using it
 
-- Click the mic (or let it start at launch) and talk. A pause of about a second sends what you said.
-  **Smart end of turn** (on by default) waits longer when you stop after "and…", "um", "the file called…".
-  Esc or Stop interrupts Claude.
-- Ask for anything Claude Code can do: "what's in this folder?", "fix the failing test", "start a helper to
-  research note-taking apps and tell me when it's done".
-- Control the app by voice: "new chat", "switch to the trip chat", "what's happening in my other chats?",
-  "switch to Sonnet", "compact this chat", "turn on barge-in", "remind me in 10 minutes to stretch",
-  "check my screen".
-- Shortcuts: ⌘N new chat, ⌘1–9 open a chat, ⌘[ / ⌘] previous/next chat, ⌘, Settings. Type `/` in the
-  composer for slash commands.
+**First conversation.** The mic turns on when the app opens (or click it). Say something like "what's in this
+folder?" and pause for about a second: what you said is sent, Claude works, and you hear the answer. Press Esc
+or Stop to interrupt, or just talk over it if barge-in is on.
 
-## Settings
+**Things to say:**
+- Work: "fix the failing test", "summarize the README", "start a helper to research note-taking apps and tell
+  me when it's done", "what are my helpers doing?"
+- Chats: "new chat", "switch to the trip chat", "what's happening in my other chats?", "rename this chat to
+  Taxes", "compact this chat", "switch to Sonnet"
+- The app: "turn on barge-in", "switch to typing mode", "mute the mic", "open settings", "play that again",
+  "add Kubernetes to my vocabulary", "check for updates"
+- Time: "remind me in 10 minutes to stretch", "every weekday at 9, summarize my inbox folder"
+- The screen (when screen control is on): "check my screen", "click Allow"
 
-Settings are in tabs. Switches and segmented controls work the same on the Mac and on the phone.
+**Modes.** **Voice**: talk and hear the replies. **Typing**: no mic and no speech; type and read (markdown). Switch
+in Settings > General, or say "switch to typing mode".
 
-- **General**: voice or typing mode, speak replies, the workspace folder, run setup again.
-- **Audio**: the devices in use (CVA follows the Mac's default input and output), mic on at launch, pause
-  to send, live transcription, smart end of turn, barge-in and echo cancellation (Auto / Voice processing /
-  Echo gate), noise reduction, custom vocabulary, fix near-misses ("clot code" → Claude Code).
-- **Recording**: keep your recordings, and for how long.
-- **Permissions & Security**: full access, auto-approve helpers, helper limits, **screen control** (with the
-  status of its two macOS permissions and buttons to open them), phone access, who can connect, the secure
-  address and the pairing QR code.
-- **Tools**: every built-in tool and MCP server Claude can use, their live status, on/off switches, and
-  "asks first" or "allowed".
-- **Advanced**: usage-window warm-up, auto-resume after usage limits, unload the voice models after N minutes
-  (frees about 2 GB when idle), how many chats run at once.
+**Keyboard:** ⌘N new chat, ⌘1–9 open a chat, ⌘[ / ⌘] previous/next chat, ⌘, Settings, Esc stop. Type `/` in
+the message box for slash commands.
 
-## Barge-in on speakers
+**The side panel** (top right) has **Usage** (the 5-hour window), **Remote** (Claude Remote Control),
+**Agents & Skills** (the workspace's agent types and skills: add, edit, turn off), **Agents** (the live helper
+tree) and **Schedules**.
 
-With earphones, Claude's voice never reaches the mic. On the Mac's speakers it does. CVA handles this in
-layers:
+**Settings** are in tabs ([all of them](docs/settings.md)):
 
-1. Apple's voice-processing echo canceller, when macOS can start it for your mic and speaker pair.
-2. Always: the TTS server tells CVA exactly what it plays and when it reaches the speaker. An echo gate
-   learns how loud CVA's echo comes back in your room, per frequency band. It only counts a sound as you
-   when it is clearly louder than that.
-3. A quick transcript check: if what the mic heard is just what CVA was saying at that moment, it's ignored.
+| Tab | What's there |
+|---|---|
+| General | voice or typing mode, speak replies, workspace folder, updates, run setup again |
+| Audio | the mic and speaker in use (CVA follows the Mac's defaults), mic on at launch, pause to send, live transcription, smart end of turn, barge-in, echo cancellation, noise reduction, vocabulary, fix near-misses |
+| Recording | keep my recordings, and for how long |
+| Permissions & Security | full access, auto-approve helpers, helper limits, screen control, phone access |
+| Tools | every tool and MCP server: on/off, asks first or allowed |
+| Advanced | usage warm-up, auto-resume after limits, unload voice models after, running chats at once |
 
-In offline tests with simulated laptop-speaker echo, the gate had no false interruptions in 96 runs and caught
-every interruption by a normal speaking voice, about half a second after the first word.
+## Phone access with Tailscale
 
-## Phone (Tailscale)
+Settings > Permissions & Security > **Phone access** serves the same app to your phone's browser, with a phone
+layout and a big mic button. It's off by default, and a random token protects every request.
 
-Settings → Permissions & Security → **Phone access** serves the same UI to your phone's browser, with a phone
-layout and a big mic button, and it can be installed as an app. A random token protects every request.
+1. Install [Tailscale](https://tailscale.com) on the Mac and the phone, signed in to the same account.
+2. Turn on **Phone access** (Who can connect: **Tailscale only**, the default).
+3. Click **Set up secure address (Tailscale)** to get an `https://….ts.net` address. Phone browsers only allow
+   the microphone on HTTPS.
+4. Click **Pairing QR…** and scan it with the phone's camera. Add it to the home screen to use it like an app.
 
-- **Who can connect**: **Tailscale only** (default: your own devices on your tailnet), **This Mac**, or
-  **LAN** (your whole Wi-Fi network, with a warning).
-- **Set up secure address (Tailscale)** runs `tailscale serve` and gives you an `https://….ts.net` address.
-  Phone browsers only allow the microphone on HTTPS.
-- **Pairing QR…** shows a QR code of the link and token: scan it once with the phone's camera.
+Details, the other network options and using your own domain: [docs/phone-access.md](docs/phone-access.md).
 
-Details, and how to use your own domain instead (advanced), are in [docs/phone-access.md](docs/phone-access.md).
+## Privacy & security
 
-## Screen control
+- **What leaves the Mac:** the text of what you say and Claude's work go to Anthropic through Claude Code, under
+  your Claude account's terms (plus screenshots, if you turn on screen control and Claude takes one). Your
+  audio, recordings, chats and settings stay on the Mac. The models download once from Hugging Face. The update
+  check asks GitHub's public API for the latest release (no account, no data about you); turn it off in
+  Settings > General. Remote Control and Tailscale, when you turn them on, go through claude.ai and your
+  tailnet.
+- **The phone token:** anyone with the phone link (it includes the token) or the QR code can control Claude on
+  your Mac. Keep it to yourself; **Tailscale only** limits access to your own devices, and **LAN** opens it to
+  your whole Wi-Fi (with a warning).
+- **Full access** lets Claude and its helpers use every tool (edit files, run commands) without asking. Leave it
+  off unless you trust the task; with it off, anything outside the allowed tools asks with a popup, and a popup
+  nobody answers counts as "no" after 5 minutes. **Auto-approve helpers** lets helpers start without asking.
+- **Screen control** is off by default. When on, Claude can read anything on screen, and its clicks and keys are
+  real. It asks before clicking or typing in password fields or anything that looks like a payment, and every
+  action shows in the chat. It needs Screen Recording and Accessibility permissions for CVA.
+- Releases are ad-hoc signed, not notarized. The installer and the updater check each download's SHA-256
+  against the release's `SHA256SUMS.txt` and verify the code signature. See [SECURITY.md](SECURITY.md) to
+  report a problem.
 
-Off by default. When you turn it on (Settings → Permissions & Security), Claude gets tools to take
-screenshots and to click, scroll, type and press shortcuts. Every action shows in the chat. It asks you
-before clicking a password field or anything that looks like a payment, and before typing into a password
-field. macOS security prompts ignore synthetic clicks on purpose, so CVA alerts you to click those yourself.
-It needs two macOS permissions for CVA: **Screen Recording** and **Accessibility**. The settings show their
-status and open the right page in System Settings.
+## Troubleshooting
 
-## Privacy
+| Problem | What to do |
+|---|---|
+| **"CVA" Not Opened** / "can't be opened" | Use the install line, or System Settings > Privacy & Security > **Open Anyway**, or `xattr -dr com.apple.quarantine /Applications/CVA.app` (see [Install](#b-the-dmg-from-releases)). |
+| It doesn't hear me | Allow the microphone for **CVA** in System Settings > Privacy & Security > Microphone (**CVA Dev** for the source build; **Terminal** or **Python** when run from Terminal). Then turn the mic off and on. |
+| Wrong mic or speaker | CVA follows the Mac's default input and output and switches when they change (AirPods, a USB mic). Pick them in System Settings > Sound or the menu bar. Settings > Audio shows what's in use. |
+| Claude hears itself on speakers | Use earphones, or keep Echo cancellation on **Auto**, or turn barge-in off (then the mic is ignored while Claude speaks). See [docs/barge-in.md](docs/barge-in.md). |
+| Model download fails or stalls | Settings > General > Setup > Run setup again, and **Retry**. It needs about 3 GB free; downloads resume. |
+| "You've hit your usage limit" | CVA pauses the chat and helpers and says when the limit resets. It asks "Resume?" then, or carries on by itself with **Auto-resume after usage limit** (Settings > Advanced). The Usage panel shows the 5-hour window. |
+| Claude Code isn't signed in | Settings > General > Setup > Run setup again > **Sign in**, or run `claude` in Terminal once. |
+| Something else | The log is `~/Library/Logs/CVA.log`. [Open an issue](https://github.com/dakshgarg114/claude-code-voice-agent/issues) with what you did and the relevant lines (check them for anything private first). |
 
-- Speech recognition, voice detection, noise reduction, echo handling and the voice all run locally (MLX on
-  Apple silicon). Your audio never leaves the Mac. Only the text of what you say (and screenshots, if you
-  turn on screen control and Claude takes one) goes to Claude through Claude Code, under your Claude
-  account's terms.
-- Your recordings, chats, settings and vocabulary stay in `~/Library/Application Support/CVA`. Recording
-  your voice can be turned off or limited in Settings → Recording.
-- The phone server is off by default, needs a token, and listens only on this Mac and your Tailscale address
-  unless you choose LAN.
-- Claude asks before using tools that change things, unless you turn on full access. Helpers need your
-  approval unless you turn on auto-approve.
+## Architecture
+
+```
+ mic ─► voice processing / echo gate ─► RNNoise ─► Silero VAD ─► Parakeet STT (MLX) ─► vocabulary fixes
+                                         (noise)    (turns, barge-in)                          │
+                                                                                               ▼
+ speakers ◄─ Kokoro TTS (MLX, one server) ◄─ Engine: one chat = one Claude Code session (Agent SDK) ─► Claude
+                                                │   in-process tools: app control, voice, helpers, screen
+ pywebview UI (chats, agents, settings) ◄──────┤
+ phone web app (token, Tailscale HTTPS) ◄──────┤
+                                                └─► helper agents: detached runners, each a Claude Code session
+```
+
+- `app/main.py`: the window and the API the page calls. `app/engine.py`: chats, sessions, the mic, popups, usage
+  limits. `app/orchestrator.py`: the helper agent hub. `app/app_tools.py`: the tools Claude uses to control the app
+  (and the screen). `app/voice.py`: the shared Kokoro voice. `app/ui/`: the web UI.
+- `voice_agent.py`: the listening pipeline (VAD, end of turn, barge-in). `app/echo_guard.py`: telling your voice
+  from CVA's own. `tts/server.py`: the Kokoro voice server. `native/launcher.c`: the app's executable.
 
 ## Development
 
-- Tests live in `tests/` (see [tests/README.md](tests/README.md)). Most run offline with fake Claude clients,
-  muted audio, no mic and no screen access. A few "live" tests make small requests with Claude Haiku. The light
-  ones (`tests/run_ci.py`) are what CI runs; the workflow is in [docs/ci](docs/ci).
-- `docs/` has notes on phone access, vocabulary matching, Remote Control and the planned in-app updater.
-  `docs/dev-history/` has the build plans and progress notes from each development round.
-- See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) and [CHANGELOG.md](CHANGELOG.md).
+```
+app/                 the app: engine, UI (app/ui), tools, orchestrator, updater
+tts/                 the Kokoro TTS server (an MCP server)
+voice_agent.py       listening pipeline, and a terminal-only voice mode
+native/              the native launcher (C)
+workspace-template/  the default orchestrator workspace (CLAUDE.md, .claude/agents, .claude/skills)
+scripts/release.sh   build the self-contained CVA.app, DMG, zip and checksums; install locally or over SSH
+install.sh           the one-line installer
+tests/               offline tests (fakes for Claude, audio and GitHub) and a few live ones
+docs/                detail pages; docs/dev-history has the build plans and progress notes
+```
+
+- Run from source: `.venv/bin/python app/main.py`. Use `VOICE_AGENT_DATA_DIR=/tmp/cva-dev` for a separate set
+  of chats and settings.
+- Tests: see [tests/README.md](tests/README.md). Most run offline with fake Claude clients, muted audio and no
+  mic or screen. `tests/run_ci.py` runs the light ones (what CI runs; the workflow is in [docs/ci](docs/ci)).
+  Live tests make small requests with Claude Haiku.
+- A self-contained release: `scripts/release.sh --version X.Y.Z --out build/release --dmg` writes `CVA.app`,
+  `CVA.dmg`, `CVA.app.zip` and `SHA256SUMS.txt`.
+- See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
+
+## Roadmap
+
+- A speech-recognition model picker with a Models manager (download, switch, delete).
+- Vocabulary biasing inside the recognizer, not only corrections afterwards.
+- Notarization, so the DMG opens without the Gatekeeper step.
+- Roll back automatically when a new version doesn't start.
 
 ## Credits
 
@@ -210,16 +342,15 @@ status and open the right page in System Settings.
 - [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) text-to-speech by hexgrad (Apache 2.0), run with
   [mlx-audio](https://github.com/Blaizzy/mlx-audio).
 - [Parakeet TDT 0.6B](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) speech recognition by NVIDIA
-  (CC-BY-4.0), run with [parakeet-mlx](https://github.com/senstella/parakeet-mlx) and
-  [MLX](https://github.com/ml-explore/mlx).
+  (CC-BY-4.0), run with [parakeet-mlx](https://github.com/senstella/parakeet-mlx).
+- [MLX](https://github.com/ml-explore/mlx) by Apple.
 - [Silero VAD](https://github.com/snakers4/silero-vad) voice activity detection (MIT).
-- [RNNoise](https://github.com/xiph/rnnoise) noise suppression by Xiph (BSD), via the
-  [pyrnnoise](https://github.com/pengzhendong/pyrnnoise) build (Apache 2.0).
-- [Handy](https://github.com/cjpais/Handy) by CJ Pais (MIT): the fuzzy custom-word matching approach
-  (see [docs/vocabulary.md](docs/vocabulary.md)).
+- [RNNoise](https://github.com/xiph/rnnoise) noise suppression by Xiph (BSD), via
+  [pyrnnoise](https://github.com/pengzhendong/pyrnnoise) (Apache 2.0).
+- [Handy](https://github.com/cjpais/Handy) by CJ Pais (MIT): the fuzzy custom-word matching approach.
 - [pywebview](https://pywebview.flowrl.com), [python-build-standalone](https://github.com/astral-sh/python-build-standalone),
   [Tailscale](https://tailscale.com).
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The models and libraries above have their own licences.
+MIT, see [LICENSE](LICENSE). The models and libraries above have their own licenses.
