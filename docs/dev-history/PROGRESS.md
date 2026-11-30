@@ -489,3 +489,20 @@ Status line (kept current): All four round 7 items are done and all tests pass. 
 ## Round 7 spoken summary
 Round seven is done: the chat no longer jumps to the bottom while you're reading, the voice crash is fixed and restarts itself if anything goes wrong, and CVA can now update itself from GitHub. Version 1.4.0 is published and verified; install it by hand once from the DMG, and after that updates come from inside the app.
 
+
+## 7b (2026-12-01, BUILD_PLAN_7b.md): README and a one-line installer
+
+Status line (kept current): 7b.1 (install.sh) is done; 7b.2 (README) is in progress.
+
+| Item | Status | Notes |
+|---|---|---|
+| 7b.1 `install.sh` | done | One-line install: `curl -fsSL https://raw.githubusercontent.com/dakshgarg114/claude-code-voice-agent/main/install.sh \| bash` (options after `bash -s --`). Checks macOS 13+ and Apple silicon (`hw.optional.arm64`, so a Rosetta shell still counts), asks the GitHub API for `releases/latest` (or `tags/vX.Y.Z` with `--version`), parses the JSON with JavaScript for Automation (`osascript -l JavaScript`, in every macOS, so no python/jq), refuses drafts and a prerelease "latest", downloads `CVA.app.zip` + `SHA256SUMS.txt` into a temp folder (removed on exit), verifies the SHA-256, unpacks with ditto and checks the bundle id `local.cva`, the version and `codesign --verify --deep --strict` (like the in-app updater). If CVA runs from the target it is asked to quit (osascript) and the script waits up to 60 s, then stops with advice instead of killing it. The old app goes to `~/Library/Caches/CVA/app-backups/` (newest 3 kept; restored if the copy fails), then ditto, `xattr -dr com.apple.quarantine`, open (`--no-open` skips). `--dir` (default /Applications, falls back to ~/Applications when not writable), `--force`, `--uninstall` (quits it, removes CVA.app from the folder or from /Applications and ~/Applications; a `CVA.app` with another bundle id is left alone; data kept), `--purge` (data, caches, WebKit storage, prefs, logs, after a y/N read from /dev/tty so it works under `curl \| bash`; `--yes` for scripts; never the workspace or CVA Dev's data). The whole script is functions plus a final `main "$@"`, so a cut-off download runs nothing. No sudo. Tests: `tests/install_test.py` (42 checks, in run_ci) against a local fake GitHub with tiny signed bundles, temporary HOME and install folders; shellcheck 0.11 clean. |
+| 7b.2 README | in progress | |
+
+### 7b decisions / notes
+- shellcheck isn't installed on this Mac. I used the `shellcheck-py` wheel installed with `pip --target build/r7b/sc` (inside the ignored build folder, not a system install); `install_test.py` uses it if it's there, or any `shellcheck` on the PATH, and skips that check otherwise.
+- When the API can't be reached (GitHub allows 60 unauthenticated requests an hour), the script falls back to the direct links `releases/latest/download/CVA.app.zip` (or `releases/download/vX/…`) and takes the version from the unpacked app. Releases before 1.4.0 have no `CVA.app.zip`; the script says to use the DMG.
+- Same version already installed: it says so and stops before downloading (`--force` reinstalls).
+- `--purge` doesn't delete the speech models: they're in the shared Hugging Face cache (`~/.cache/huggingface`), which other tools may use. The script prints their folder names instead.
+- A downloaded zip from curl isn't quarantined, but ditto passes an archive's quarantine flag on to what it unpacks, so the test quarantines its download with a curl wrapper and checks the installed app comes out clean (it fails if the `xattr -dr` line is removed).
+- The running-app test uses a fake bundle with its own bundle id (`local.cva.installtest`) and a temporary path, so the quit request can never reach the real CVA.

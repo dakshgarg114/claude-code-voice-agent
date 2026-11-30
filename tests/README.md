@@ -21,6 +21,7 @@ the repo root with the venv's Python, e.g. `.venv/bin/python tests/round5_test.p
 | `scroll_checks.py` | 7.1 auto-scroll checks, run by `ui_smoke_test.py` and `phone_ui_test.py` |
 | `release_check.py` | checks a release build (`--dist DIR`, `--no-dmg`, `--offline`) |
 | `update_test.py` | 7.3: in-app updates against a local fake release server (small signed test bundles in build/r7-update, temp install folders) |
+| `install_test.py` | 7b: the one-line installer `install.sh` against a local fake GitHub (temp HOME and install folders, never /Applications; shellcheck when available) |
 | `release_verify.py` | 7.4: a published release, end to end with the updater against the real GitHub API (download + checks into build/, no install) |
 | `run_ci.py` | the light tests GitHub Actions runs (no models, mic, GUI or Claude); `--list` shows which tests are local-only and why |
 
