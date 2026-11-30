@@ -27,6 +27,7 @@ LIGHT = [
     ["phone_test.py"],
     ["aec_test.py"],
     ["echo_test.py", "--unit"],
+    ["tts_crash_test.py"],
 ]
 
 LOCAL_ONLY = {   # test -> why CI skips it

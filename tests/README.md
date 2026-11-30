@@ -17,6 +17,8 @@ the repo root with the venv's Python, e.g. `.venv/bin/python tests/round5_test.p
 | `phone_test.py`, `aec_test.py`, `library_test.py`, `wizard_test.py`, `workspace_change_test.py`, `release_paths_test.py`, `device_follow_test.py` | phone server, echo cancellation, agents & skills library, wizard, workspace changes, release paths, device following |
 | `round6_test.py` | vocabulary sound-alikes, Tailscale/HTTPS/QR (fake `tailscale`), settings migrations, smart end of turn on the turn WAVs, MCP status polling, screen control with a fake screen (groups can be run by name) |
 | `echo_test.py` (`--quick`) | barge-in vs CVA's own voice on speakers: synthetic speaker echo (colouring, distortion, reverb, timing errors) with and without a user voice, real Silero VAD and (full run) Parakeet |
+| `tts_crash_test.py` | 7.2: the in-process kokoro-tts server under concurrent speak/stop/interrupts/chat switches, TTS process death, the bridge guard (fake stdio TTS server `fake_tts_server.py`) |
+| `scroll_checks.py` | 7.1 auto-scroll checks, run by `ui_smoke_test.py` and `phone_ui_test.py` |
 | `release_check.py` | checks a release build (`--dist DIR`, `--no-dmg`, `--offline`) |
 | `run_ci.py` | the light tests GitHub Actions runs (no models, mic, GUI or Claude); `--list` shows which tests are local-only and why |
 

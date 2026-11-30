@@ -38,6 +38,7 @@ import setup_wizard
 import usage
 import workspace
 from voice import AppVoice, build_tts_server
+import mcp_guard
 
 import paths
 
@@ -232,6 +233,8 @@ class Engine:
         self.voice = AppVoice(self.state_file, self.stop_file, sink_file=self.sink_file,
                               mute=os.environ.get("VOICE_AGENT_TEST_MUTE") == "1", ref_file=self.ref_file)
         self.voice.on_text = self.echo_ref.add_text
+        self.voice.on_restart = lambda reason: self.voice_notice("restarted", reason)   # 7.2
+        self._voice_notice_at = {}
 
         self.loop = asyncio.new_event_loop()
         self.listening = False
@@ -1178,6 +1181,8 @@ class Engine:
             self.emit({"type": "error", "text": f"Could not start Claude Code: {e}"})
             raise
         self.client, self.client_key = client, key
+        for name in ("kokoro-tts", "app"):   # 7.2: an in-process server that stops is restarted, not lost
+            mcp_guard.guard_bridge(client, name, on_restart=lambda n, cause: self.voice_notice("server", cause, n))
         if not self.tts_muted() and not self.voice.running:   # load Kokoro before the first reply
             asyncio.get_running_loop().create_task(self._warm_voice())
         self.reader = asyncio.get_running_loop().create_task(self._read(client))
@@ -1752,6 +1757,33 @@ class Engine:
                 except Exception:
                     traceback.print_exc()
             self._call(say())
+
+    def voice_notice(self, what: str, detail: str = "", server: str = "kokoro-tts"):
+        """7.2: a small note instead of silently losing the voice (at most one of each kind a minute)."""
+        now = time.monotonic()
+        key = (what, server)
+        if now - self._voice_notice_at.get(key, -1e9) < 60:
+            return
+        self._voice_notice_at[key] = now
+        print(f"voice notice: {what} {server}: {detail}", file=sys.stderr, flush=True)
+        text = {"restarted": "The voice had a problem and was restarted.",
+                "failed": "The voice isn't working right now; replies still show here. It will try again on the next reply."
+                }.get(what) or ("The voice had a problem and was restarted." if server == "kokoro-tts"
+                                else "The app tools had a problem and were restarted.")
+
+        def add():
+            try:
+                self._add_message({"role": "app", "kind": "voice", "text": text})
+            except Exception:
+                traceback.print_exc()
+        try:
+            running = asyncio.get_running_loop() is self.loop
+        except RuntimeError:
+            running = False
+        if running:
+            add()
+        else:
+            self.loop.call_soon_threadsafe(add)
 
     def limit_note(self, name: str, limit: dict, speak: bool = False):
         self.note(f"{name} paused: usage limit, resets {usage.fmt_time((limit or {}).get('reset'))}.",

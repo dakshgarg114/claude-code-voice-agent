@@ -46,6 +46,9 @@ def on_ev(eng, ev):
     if ev["type"] == "turn_done":
         holder["pids"] = tts_children()
         holder["starts"] = eng.voice.starts
+        q = getattr(eng.client, "_query", None)   # 7.2: the in-process servers are guarded
+        holder["guarded"] = sorted(n for n, b in (getattr(q, "_sdk_mcp_bridges", None) or {}).items()
+                                   if getattr(b, "_cva_guard", None) is not None)
 
 
 eng, events = engine_test.run(["Answer out loud with your speak tool: say hello in five words."], linger=0, settings={"mute": False}, on_event=on_ev)
@@ -56,4 +59,6 @@ print("tts server pids while the session was up:", pids, "server starts:", start
 ok2 = len(pids) == 1 and starts == 1
 print("PASS" if ok1 else "FAIL", " reply spoken through mcp__kokoro-tts__speak", flush=True)
 print("PASS" if ok2 else "FAIL", " exactly one TTS server process (shared), started once", flush=True)
-os._exit(0 if ok1 and ok2 else 1)
+ok3 = holder.get("guarded") == ["app", "kokoro-tts"]
+print("PASS" if ok3 else "FAIL", " 7.2: the kokoro-tts and app SDK servers are guarded (restart if they stop)", holder.get("guarded"), flush=True)
+os._exit(0 if ok1 and ok2 and ok3 else 1)
