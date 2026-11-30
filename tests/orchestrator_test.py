@@ -133,7 +133,7 @@ def test_direct():
                 break
             time.sleep(0.5)
         # by voice, with the agent view open: a fake transcript stands in for the mic
-        eng.stt = SimpleNamespace(transcribe=lambda audio: "And what is 3+3? Reply with just the number.")
+        eng.stt = SimpleNamespace(loaded=True, last_used=0.0, transcribe=lambda audio, release=False: "And what is 3+3? Reply with just the number.")
         eng.direct_agent = a.id
         eng._on_utterance(np.zeros(16000, dtype=np.float32))
         for _ in range(120):
