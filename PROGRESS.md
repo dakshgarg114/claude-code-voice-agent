@@ -381,3 +381,21 @@ All silent: muted TTS, no mic, throwaway data dirs, hidden windows; live tests u
 
 ## Round 5 spoken summary
 All fourteen round five items are done: the 12 gigabyte memory leak is fixed and the voice models unload when idle, chats keep working in the background with a sidebar that shows what each is doing, there's noise reduction, a model picker with slash commands, readable tool activity, settings in tabs with a Tools tab, smarter vocabulary, a release script, and the open-source export and orchestrator kit are ready to review. To try it, run build app and open CVA Dev; macOS will ask for permissions for CVA Dev now instead of python, so please allow them and remove the old python entries.
+
+# Round 6 (BUILD_PLAN_6.md)
+
+Status line: round 6 started 2026-11-30 13:22. One line per item, so it can be read aloud.
+
+| Item | Status | What changed / how verified |
+|---|---|---|
+| 6.1 Settings opens empty | done | **Cause:** the Settings button was wired as `onclick = openSettings`, so the click event was passed in as the tab name; no tab matched and every section was hidden (⌘, and the menu worked because they pass nothing). **Fix:** `openSettings` only accepts a known tab name, otherwise it opens the last tab used (kept in the page's local storage) or General the first time; the dialog opens before the fields are filled, so a fill error can't leave it blank. **Verified:** new ROUND 6 block in `tests/ui_smoke_test.py` clicks the real button (first open shows General, reopening shows the last tab, an event or unknown name falls back) and `tests/phone_ui_test.py` checks the phone sheet opens with content (47/47 + 4/4). |
+| 6.2 Mode control and dropdowns | todo | |
+| 6.3 Speaker echo barge-in | todo | |
+| 6.4 Fuzzy vocabulary "clot code" | todo | |
+| 6.5 Tailscale-only and HTTPS | todo | |
+| 6.6 Smart end of turn default on | todo | |
+| 6.7 Small fixes | todo | |
+| 6.8 Screen control | todo | |
+| 6.9 Open source, release, public | todo | |
+
+## Round 6 decisions / notes

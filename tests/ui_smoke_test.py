@@ -359,6 +359,42 @@ R5_TOOLS_JS2 = r"""
 """
 
 
+R6_SETTINGS_OPEN_JS = r"""
+(() => {
+  const out = {};
+  const dlg = document.getElementById("settings");
+  const vis = () => [...document.querySelectorAll("#settings .dlg-body [data-tab]")].filter((f) => !f.classList.contains("off-tab") && f.offsetParent !== null);
+  const onTab = () => (document.querySelector("#stabs button.on") || {}).dataset;
+  if (dlg.open) dlg.close();
+  try { localStorage.removeItem("cva-settings-tab"); } catch (e) {}
+  SET_TAB = "general";
+  document.getElementById("settings-btn").click();            // the real button (passes a click Event)
+  out.first_open_general = dlg.open && vis().length > 0 && onTab() && onTab().stab === "general";
+  showSettingsTab("audio");
+  dlg.close();
+  document.getElementById("settings-btn").click();
+  out.reopen_last_tab = dlg.open && onTab().stab === "audio" && vis().some((f) => f.querySelector("#set-barge"));
+  dlg.close();
+  openSettings(new MouseEvent("click"));                        // any non-tab argument falls back
+  out.event_arg_safe = vis().length > 0;
+  dlg.close();
+  openSettings("bogus");
+  out.bogus_tab_safe = vis().length > 0 && onTab().stab === "audio";
+  showSettingsTab("general");
+  dlg.close();
+  return JSON.stringify(out);
+})()
+"""
+
+
+def round6_checks(win, engine):
+    try:
+        out = json.loads(win.evaluate_js(R6_SETTINGS_OPEN_JS))
+        return out
+    except Exception as e:
+        return {"js_error": str(e)[:300]}
+
+
 def round5_checks(win, engine):
     try:                       # a JS error must fail the test, not hang it
         out = json.loads(win.evaluate_js(R5_CHATS_JS))
@@ -431,9 +467,12 @@ def main():
         r5 = round5_checks(win, engine)
         print("ROUND 5:", json.dumps(r5), flush=True)
         result.setdefault("r5", r5)
+        r6 = round6_checks(win, engine)
+        print("ROUND 6:", json.dumps(r6), flush=True)
         result["fail"] = [k for k, v in lib.items() if v is not True]
         result["fail"] += [f"round4.{k}" for k, v in r4.items() if v is not True]
         result["fail"] += [f"round5.{k}" for k, v in r5.items() if v is not True]
+        result["fail"] += [f"round6.{k}" for k, v in r6.items() if v is not True]
         result["fail"] += [f"ws_change.{k}" for k, v in wsc.items() if v is not True]
         try:   # R1, R3 and R4 checks count too
             ui = json.loads(result["r"])

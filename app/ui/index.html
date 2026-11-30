@@ -1689,11 +1689,22 @@ function fillSettings() {
   $("set-silence-label").textContent = `${Number(s.silence).toFixed(1)} s of silence ends your turn`;
   document.querySelectorAll(".tool-toggle").forEach((b) => b.classList.toggle("on", (s.allow || []).includes(b.dataset.tool)));
 }
-function openSettings(tab) { if (isPhone()) closeSheets(); fillSettings(); fillPhone(); dlg.showModal(); showSettingsTab(tab || SET_TAB); }
+// 6.1: always open on a real tab (the last one used, else General). A click handler passes an Event
+// as the first argument, which used to hide every tab and left the dialog empty.
+function openSettings(tab) {
+  if (isPhone()) closeSheets();
+  dlg.showModal();
+  showSettingsTab(typeof tab === "string" && SET_TABS.includes(tab) ? tab : SET_TAB);
+  try { fillSettings(); } catch (e) { console.error("fillSettings", e); }
+  Promise.resolve().then(fillPhone).catch((e) => console.error("fillPhone", e));
+}
 // 5.8: settings tabs
-let SET_TAB = "general";
+const SET_TABS = ["general", "audio", "recording", "permissions", "tools", "advanced"];
+let SET_TAB = (() => { try { const t = localStorage.getItem("cva-settings-tab"); return SET_TABS.includes(t) ? t : "general"; } catch (e) { return "general"; } })();
 function showSettingsTab(tab) {
+  if (!SET_TABS.includes(tab)) tab = "general";
   SET_TAB = tab;
+  try { localStorage.setItem("cva-settings-tab", tab); } catch (e) {}
   document.querySelectorAll("#stabs [data-stab]").forEach((b) => b.classList.toggle("on", b.dataset.stab === tab));
   document.querySelectorAll("#settings .dlg-body [data-tab]").forEach((f) => f.classList.toggle("off-tab", f.dataset.tab !== tab));
   if (tab === "tools") loadTools();
@@ -1751,7 +1762,7 @@ async function fillPhone() {   // item 15
   $("set-phone").disabled = $("set-phone-lan").disabled = !!window.__PHONE;   // only from the Mac
 }
 async function save(changes) { S.settings = await api.update_settings(changes); fillSettings(); renderState(); }
-$("settings-btn").onclick = openSettings;
+$("settings-btn").onclick = () => openSettings();
 $("settings-close").onclick = () => dlg.close();
 dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
 $("set-folder-btn").onclick = chooseFolder;
