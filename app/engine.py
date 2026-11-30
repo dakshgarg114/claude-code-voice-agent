@@ -1189,16 +1189,35 @@ class Engine:
                 print(f"mcp: could not turn off {name}: {e}", flush=True)
         await self.refresh_mcp(client)
 
-    async def refresh_mcp(self, client=None):
+    async def refresh_mcp(self, client=None, poll: bool = True):
+        """5.9: the MCP servers' status for Settings > Tools. 6.7: servers that are still connecting
+        ("pending": claude.ai connectors and slow stdio servers take a few seconds) are asked about again
+        a few times, so the Tools tab doesn't keep showing a status from the first second."""
         client = client or self.active.client
         if client is None:
             return
         try:
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(MCP_FIRST_DELAY)
             st = await asyncio.wait_for(client.get_mcp_status(), 15)
         except Exception as e:
             print(f"mcp status unavailable: {e}", flush=True)
             return
+        self._store_mcp(st)
+        if not poll:
+            return
+        for wait in MCP_PENDING_RETRY:
+            if not any(x.get("status") == "pending" for x in self.mcp_status):
+                return
+            await asyncio.sleep(wait)
+            if client is not self.active.client:
+                return
+            try:
+                st = await asyncio.wait_for(client.get_mcp_status(), 15)
+            except Exception:
+                return
+            self._store_mcp(st)
+
+    def _store_mcp(self, st):
         servers = []
         for x in (st or {}).get("mcpServers") or []:
             name = x.get("name")
@@ -2252,6 +2271,8 @@ class Engine:
         tmp.replace(path)
 
 
+MCP_FIRST_DELAY = 1.0        # 5.9: seconds after a session starts before asking for MCP status
+MCP_PENDING_RETRY = (2, 4, 8, 15)   # 6.7: ask again while any server is still "pending"
 USAGE_RESUME_DELAY = 60      # 4.4: seconds after the reset time before resuming (or asking)
 WARMUP_DELAY = 30            # 4.5: seconds after a reset before the warm-up "hi"
 WARMUP_RETRY = 600           # 4.5: at most one warm-up try per 10 minutes

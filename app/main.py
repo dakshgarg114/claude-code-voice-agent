@@ -218,7 +218,14 @@ class Api:
         return self._engine.set_tool_permission(str(name), bool(allowed))
 
     def refresh_tools(self):
-        self._engine._call(self._engine.refresh_mcp())
+        """6.7: wait (briefly) for the fresh MCP status, so the tab shows it at once."""
+        try:
+            fut = self._engine._call(self._engine.refresh_mcp(poll=False))
+            if hasattr(fut, "result"):
+                fut.result(timeout=8)
+        except Exception:
+            pass
+        self._engine._call(self._engine.refresh_mcp())     # and keep polling while anything is pending
         return self._engine.tools_overview()
 
     def audio_devices(self):               # 5.8: Settings > Audio

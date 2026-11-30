@@ -275,6 +275,50 @@ def smart_turn():
         check(f"6.6 sounds finished: {t!r}", not seems_unfinished(t))
 
 
+# ---------------------------------------------------------------- 6.7 small fixes
+
+@group
+def small_fixes():
+    progress = (ROOT / "PROGRESS.md").read_text()
+    check("6.7 PROGRESS: no stale 'todo' rows for 5.9 / 5.12", "| 5.9 Tools tab (and the missing Grep) | todo |" not in progress
+          and "| 5.12 Release script | todo |" not in progress)
+    import engine as E
+    eng = E.Engine(lambda ev: None)
+    events = []
+    eng.emit = events.append
+
+    class FakeClient:
+        def __init__(self):
+            self.n = 0
+
+        async def get_mcp_status(self):
+            self.n += 1
+            st = "pending" if self.n < 3 else "connected"
+            return {"mcpServers": [
+                {"name": "claude.ai Gmail", "status": st, "scope": "claudeai", "tools": [] if st == "pending" else [{"name": "search"}]},
+                {"name": "github", "status": "failed", "scope": "user", "error": "spawn npx ENOENT", "tools": []}]}
+    fc = FakeClient()
+    eng.active.client = fc
+    E.MCP_FIRST_DELAY, E.MCP_PENDING_RETRY = 0.01, (0.01, 0.01, 0.01, 0.01)
+    import asyncio as aio
+    aio.run(eng.refresh_mcp(fc))
+    tv = eng.tools_overview()
+    gm = next(x for x in tv["mcp"] if x["name"] == "claude.ai Gmail")
+    gh = next(x for x in tv["mcp"] if x["name"] == "github")
+    check("6.7 a server that was still connecting is asked again until it settles", fc.n == 3 and gm["status"] == "connected"
+          and gm["tools"] == ["search"], (fc.n, gm["status"]))
+    check("6.7 failures keep their reason", gh["status"] == "failed" and gh["error"] == "spawn npx ENOENT")
+    check("6.7 every status change reaches the Tools tab", sum(1 for e in events if e.get("type") == "tools") == 3)
+    fc2 = FakeClient()
+    fc2.n = 10                    # already connected: one question only
+    eng.active.client = fc2
+    aio.run(eng.refresh_mcp(fc2))
+    check("6.7 no extra polling when nothing is pending", fc2.n == 11)
+    ui = (ROOT / "app" / "ui" / "index.html").read_text()
+    check("6.7 the Tools tab asks for fresh status when opened, and shows 'connecting…'", "loadTools(true); }   // 6.7" in ui
+          and 'm.status === "pending" ? "connecting…"' in ui)
+
+
 def main():
     want = [a for a in sys.argv[1:] if not a.startswith("-")] or list(GROUPS)
     for name in want:

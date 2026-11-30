@@ -1850,7 +1850,7 @@ function showSettingsTab(tab) {
   try { localStorage.setItem("cva-settings-tab", tab); } catch (e) {}
   document.querySelectorAll("#stabs [data-stab]").forEach((b) => b.classList.toggle("on", b.dataset.stab === tab));
   document.querySelectorAll("#settings .dlg-body [data-tab]").forEach((f) => f.classList.toggle("off-tab", f.dataset.tab !== tab));
-  if (tab === "tools") loadTools();
+  if (tab === "tools") { loadTools(); if (api && api.refresh_tools) loadTools(true); }   // 6.7: cached first, then fresh status
   if (tab === "audio") fillDevices();
 }
 document.querySelectorAll("#stabs [data-stab]").forEach((b) => b.onclick = () => showSettingsTab(b.dataset.stab));
@@ -1888,7 +1888,7 @@ function renderTools() {
   if (!TOOLS.mcp.length) h += `<div class="tp-note">No MCP servers yet (they show up once a Claude session has started).</div>`;
   h += TOOLS.mcp.map((m) => `<div class="tp-server" data-server="${esc(m.name)}"><div class="tp-row"><div class="tp-main"><b>${esc(m.label)}</b>` +
     `<small>${m.builtin ? "Part of the app" : esc(m.scope || "")}${m.error ? " · " + esc(m.error) : ""}</small></div>` +
-    `<span class="tp-badge ${esc(m.status || "")}">${esc(m.status || "unknown")}</span>` + (m.builtin ? "" : sw("data-mon", m.name, m.enabled)) + `</div>` +
+    `<span class="tp-badge ${esc(m.status || "")}" title="${esc(m.status || "unknown")}">${esc(m.status === "pending" ? "connecting…" : (m.status || "unknown"))}</span>` + (m.builtin ? "" : sw("data-mon", m.name, m.enabled)) + `</div>` +
     (m.tools && m.tools.length ? `<details><summary>${m.tools.length} tool${m.tools.length === 1 ? "" : "s"}</summary><ul>${m.tools.map((t, i) => `<li>${esc((m.tool_labels || [])[i] || t)} <code>${esc(t)}</code></li>`).join("")}</ul></details>` : "") +
     `</div>`).join("");
   box.innerHTML = h;
