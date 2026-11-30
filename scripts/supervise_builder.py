@@ -96,6 +96,8 @@ def main():
     ap.add_argument("--done", default="build/round5.done")
     ap.add_argument("--hours", type=float, default=14)
     ap.add_argument("--max-runs", type=int, default=12)
+    ap.add_argument("--session", help="resume this builder session instead of starting a new one")
+    ap.add_argument("--wait-pid", type=int, help="first wait for this already-running claude process to exit")
     args = ap.parse_args()
 
     BUILD.mkdir(exist_ok=True)
@@ -126,8 +128,19 @@ def main():
               f"running were killed, so redo their unfinished work. Stop starting new items after {end}. When "
               f"everything is done or blocked, finish PROGRESS.md and create {args.done}.")
 
-    session, runs = None, 0
-    log(f"supervisor started; deadline {end}; claude={CLAUDE}")
+    session, runs = args.session, 0
+    log(f"supervisor started; deadline {end}; session={session}; claude={CLAUDE}")
+    if args.wait_pid:
+        log(f"waiting for running claude pid {args.wait_pid} to exit")
+        while True:
+            try:
+                os.kill(args.wait_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(20)
+        log("previous claude exited")
+        resume = ("The deadline has been EXTENDED: ignore any earlier instruction to stop at 12:31. " + resume +
+                  " If you already marked items as blocked only because of the old deadline, do them now.")
     while time.time() < deadline and runs < args.max_runs and not done.exists():
         runs += 1
         session, tail = run_claude(first if session is None else resume, session, out_log)
