@@ -250,6 +250,20 @@ class Api:
             self._engine.update_settings({"phone_https_url": r["url"]})
         return {**r, "info": self.phone_info()}
 
+    def screen_permissions(self):
+        """6.8: Screen Recording / Accessibility status for CVA (read-only checks: no prompts)."""
+        import screen
+        sc = getattr(self._engine, "screen", None)
+        try:
+            return (sc.backend if sc else screen.QuartzBackend()).permissions()
+        except Exception:
+            return {"screen_recording": None, "accessibility": None}
+
+    def open_privacy_pane(self, which):
+        """6.8: open System Settings at Privacy & Security > Screen Recording / Accessibility."""
+        import screen
+        return screen.open_pane(str(which))
+
     def phone_qr(self):
         """6.5 (Mac only): SVG QR code of the best phone link (HTTPS, else Tailscale, else LAN) with the token."""
         import qr

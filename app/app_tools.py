@@ -84,6 +84,7 @@ def build_app_server(engine):
         "phone_enabled": ("phone_enabled", _bool),
         "phone_lan": ("phone_lan", _bool),
         "phone_network": ("phone_network", _network),     # 6.5: local / tailscale / lan
+        "screen_control": ("screen_control", _bool),      # 6.8
         "auto_approve_helpers": ("auto_approve_helpers", _bool),
         "auto_resume_after_limit": ("auto_resume_after_limit", _bool),
         "usage_warmup": ("usage_warmup", _bool),
@@ -118,6 +119,8 @@ def build_app_server(engine):
         "phone_network": ("Allow LAN access", "Let the phone server listen on your whole Wi-Fi network (LAN)? "
                           "Anyone on the network with the link can control Claude on this Mac."),
     }
+    CONFIRM_ON["screen_control"] = ("Turn on screen control", "Let Claude see your screen and click and type "
+                                    "on this Mac? It asks before password fields and payments.")
     CONFIRM_VALUE = {"phone_network": "lan"}      # 6.5: only this value needs the popup
 
     def find_chat(query: str):
@@ -573,5 +576,137 @@ def build_app_server(engine):
 
     for extra in getattr(engine, "extra_app_tools", lambda: [])():
         tools.append(extra)
+    if (getattr(engine, "settings", None) or {}).get("screen_control"):     # 6.8
+        tools.extend(screen_tools(engine))
 
     return create_sdk_mcp_server("app", tools=tools), {f"mcp__app__{t.name}" for t in tools}
+
+
+# ---------------------------------------------------------------- 6.8 screen control
+
+
+def screen_tools(engine):
+    """The orchestrator's screen tools (only while Settings > Screen control is on). Every action is a
+    tool call, so it shows in the chat as a tool card; risky ones ask the user with a popup first."""
+    import asyncio
+    import screen as scr
+
+    def ctl():
+        sc = getattr(engine, "screen", None)
+        if sc is None:
+            sc = engine.screen = scr.ScreenControl()
+        return sc
+
+    async def run(fn, *a):
+        return await asyncio.to_thread(fn, *a)
+
+    def alert(text):
+        try:
+            engine.emit({"type": "toast", "title": "Screen control", "text": text, "failed": True})
+        except Exception:
+            pass
+
+    async def ask(label, detail):
+        ok = await engine._open_prompt({"kind": "permission", "tool": "screen_control", "label": label, "detail": detail})
+        return ok is True
+
+    @tool("screenshot", "See the Mac's screen. display: 0 = main (default), 1.. = others; or window_id (from "
+          "list_windows) or app (an app name) for one window. Returns an image; click/move/scroll then take "
+          "coordinates in this image's pixels.", {"type": "object", "properties": {
+              "display": {"type": "integer"}, "window_id": {"type": "integer"}, "app": {"type": "string"}}})
+    async def screenshot(args):
+        try:
+            r = await run(ctl().screenshot, args.get("display"), args.get("window_id"), args.get("app"))
+        except Exception as e:
+            return _err(str(e))
+        return {"content": [{"type": "image", "data": r["data"], "mimeType": r["mime"]}, {"type": "text", "text": r["text"]}]}
+
+    @tool("list_windows", "List the windows on screen (front to back): id, app, title, position and size in points.", {})
+    async def list_windows(_args):
+        try:
+            wins = await run(ctl().list_windows)
+        except Exception as e:
+            return _err(str(e))
+        lines = [f"{w['id']}: {w['app']} — {w['title'] or 'untitled'} at {w['bounds'][0]:.0f},{w['bounds'][1]:.0f} "
+                 f"size {w['bounds'][2]:.0f}x{w['bounds'][3]:.0f}{' (overlay)' if w.get('layer') else ''}" for w in wins[:40]]
+        return _ok("\n".join(lines) or "No windows on screen.")
+
+    @tool("focus_app", "Bring a running app to the front.", {"name": str})
+    async def focus_app(args):
+        try:
+            await run(ctl().focus_app, args["name"])
+        except Exception as e:
+            return _err(str(e))
+        return _ok(f"{args['name']} is in front. Take a screenshot to see it.")
+
+    @tool("click", "Click at x, y in the last screenshot's pixels. button: left (default) or right; double: true "
+          "for a double-click. Password fields and payment buttons ask the user first; macOS security prompts "
+          "can't be clicked (tell the user).", {"type": "object", "properties": {
+              "x": {"type": "number"}, "y": {"type": "number"}, "button": {"type": "string"}, "double": {"type": "boolean"}},
+              "required": ["x", "y"]})
+    async def click(args):
+        sc = ctl()
+        try:
+            gx, gy = sc.to_global(float(args["x"]), float(args["y"]))
+            chk = await run(sc.check_click, gx, gy)
+        except Exception as e:
+            return _err(str(e))
+        if chk["risk"] == "secure_prompt":
+            alert("A macOS security prompt needs your click: " + chk["reason"])
+            return _err(chk["reason"] + " Ask the user to click it; it has been told with an alert.")
+        if chk["risk"] in ("password", "payment"):
+            if not await ask("Click " + chk["reason"] + "?", "Claude wants to click " + chk["reason"] + " on your screen."):
+                return _ok("The user said no: not clicked.")
+        try:
+            r = await run(sc.click, args["x"], args["y"], args.get("button") or "left", bool(args.get("double")))
+        except Exception as e:
+            return _err(str(e))
+        if r["note"]:
+            alert("A dialog may need your click (it ignored Claude's).")
+        return _ok(f"Clicked at screen point ({r['x']:.0f}, {r['y']:.0f}).{r['note']}")
+
+    @tool("move", "Move the pointer to x, y (last screenshot's pixels), e.g. to show a tooltip.",
+          {"x": float, "y": float})
+    async def move(args):
+        try:
+            r = await run(ctl().move, args["x"], args["y"])
+        except Exception as e:
+            return _err(str(e))
+        return _ok(f"Pointer at ({r['x']:.0f}, {r['y']:.0f}).")
+
+    @tool("scroll", "Scroll at x, y (last screenshot's pixels): dy lines (negative = down), dx sideways.",
+          {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"},
+                                            "dy": {"type": "integer"}, "dx": {"type": "integer"}}, "required": ["x", "y", "dy"]})
+    async def scroll(args):
+        try:
+            await run(ctl().scroll, args["x"], args["y"], args["dy"], args.get("dx") or 0)
+        except Exception as e:
+            return _err(str(e))
+        return _ok("Scrolled.")
+
+    @tool("type_text", "Type text into whatever has keyboard focus. Never passwords: a password field asks the user.",
+          {"text": str})
+    async def type_text(args):
+        sc = ctl()
+        text = str(args.get("text") or "")
+        chk = await run(sc.check_typing, text)
+        if chk["risk"]:
+            if not await ask("Type into " + ("a password field" if chk["risk"] == "password" else "this field") + "?",
+                             f"Claude wants to type {len(text)} characters: {chk['reason']}."):
+                return _ok("The user said no: nothing typed.")
+        try:
+            r = await run(sc.type_text, text)
+        except Exception as e:
+            return _err(str(e))
+        return _ok(f"Typed {r['chars']} characters.")
+
+    @tool("press_keys", "Press a key or shortcut, e.g. \"return\", \"escape\", \"cmd+s\", \"cmd+shift+t\", \"tab\".",
+          {"keys": str})
+    async def press_keys(args):
+        try:
+            r = await run(ctl().press_keys, args["keys"])
+        except Exception as e:
+            return _err(str(e))
+        return _ok(f"Pressed {r['keys']}.")
+
+    return [screenshot, list_windows, focus_app, click, move, scroll, type_text, press_keys]

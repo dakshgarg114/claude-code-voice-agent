@@ -355,6 +355,8 @@ select.enhanced { display: none !important; }
 .dlg-body [hidden] { display: none !important; }
 .qr-img { margin-top: 10px; width: 220px; max-width: 100%; background: #fff; border-radius: 10px; padding: 6px; }
 .qr-img svg { display: block; width: 100%; height: auto; }
+.perm-btns { display: flex; flex-direction: column; gap: 6px; flex: none; }
+.phone .field:has(.perm-btns) { flex-wrap: wrap; }
 .phone .stabs { flex-wrap: wrap; overflow: visible; }
 .phone .stabs button { min-height: 44px; }
 .phone .tp-perm { min-height: 44px; }
@@ -753,6 +755,17 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
       <div class="label"><b>Helper tree depth</b><small>How many levels deep helpers may start their own helpers</small></div>
       <select id="set-maxdepth" class="btn"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select>
     </div>
+    <div class="field" data-tab="permissions">
+      <div class="label"><b>Screen control</b><small>Let Claude see your screen and click, scroll and type on this Mac (for example to approve a dialog a helper is stuck on, or when you say “check my screen”). Every action shows in the chat. It asks before password fields and payments, and can't click macOS security prompts.</small></div>
+      <label class="switch"><input type="checkbox" id="set-screen"><span class="track"></span></label>
+    </div>
+    <div class="field warn-field" data-tab="permissions" id="set-screen-warn" hidden>
+      <div class="label"><b>⚠ Claude can see and use your screen</b><small>Anything on screen (messages, documents, other apps) can be read, and clicks and keys are real. Turn it off when you don't need it.</small></div>
+    </div>
+    <div class="field" data-tab="permissions" id="set-screen-perms" hidden>
+      <div class="label"><b>macOS permissions for CVA</b><small id="set-screen-perm-text">Checking…</small></div>
+      <div class="perm-btns"><button class="btn" id="set-open-screen">Open Screen Recording settings</button><button class="btn" id="set-open-ax">Open Accessibility settings</button></div>
+    </div>
     <div class="field" data-tab="permissions" id="phone-fields">
       <div class="label"><b>Phone access</b><small>Use the app from your phone's browser (see README, Phone / Tailscale). Anyone with the link can control Claude on this Mac.</small></div>
       <label class="switch"><input type="checkbox" id="set-phone"><span class="track"></span></label>
@@ -976,6 +989,7 @@ function renderMessage(m, idx) {
 
 // 5.7: tool lines
 const TOOL_ICON = {
+  screen: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>',
   term: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-5-6-5M12 19h8"/></svg>',
   file: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>',
   edit: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
@@ -1745,6 +1759,7 @@ function openSettings(tab) {
   dlg.showModal();
   showSettingsTab(typeof tab === "string" && SET_TABS.includes(tab) ? tab : SET_TAB);
   try { fillSettings(); } catch (e) { console.error("fillSettings", e); }
+  Promise.resolve().then(fillScreen).catch((e) => console.error("fillScreen", e));
   Promise.resolve().then(fillPhone).catch((e) => console.error("fillPhone", e));
 }
 // 6.2: styled controls for the Settings dropdowns. Each native <select> stays in the DOM (hidden) as the
@@ -1912,6 +1927,18 @@ async function fillPhone() {   // item 15; 6.5: who can connect, secure address,
   $("set-phone-https").disabled = $("set-phone-qr").disabled = !mac || !p.enabled;
   if (p.https_url) $("set-phone-https").textContent = "Set up again";
 }
+async function fillScreen() {   // 6.8
+  const on = !!S.settings.screen_control;
+  $("set-screen").checked = on;
+  $("set-screen").disabled = !!window.__PHONE;
+  $("set-screen-warn").hidden = !on;
+  $("set-screen-perms").hidden = !on || !!window.__PHONE;
+  if (!on || window.__PHONE || !api.screen_permissions) return;
+  const p = await api.screen_permissions() || {};
+  const word = (v) => v === true ? "allowed ✓" : v === false ? "not allowed" : "unknown";
+  $("set-screen-perm-text").textContent = `Screen Recording: ${word(p.screen_recording)} · Accessibility (clicks and keys): ${word(p.accessibility)}. ` +
+    (p.screen_recording === true && p.accessibility === true ? "All set." : "Turn CVA on in System Settings, then reopen this tab.");
+}
 async function setupHttps() {
   const b = $("set-phone-https"), note = $("set-phone-https-note");
   b.disabled = true; const label = b.textContent; b.textContent = "Setting up…";
@@ -1972,6 +1999,12 @@ $("set-phone-net").onchange = async (e) => {   // 6.5
   await save({ phone_network: v }); fillPhone();
 };
 $("set-phone-https").onclick = setupHttps;
+$("set-screen").onchange = async (e) => {   // 6.8
+  if (e.target.checked && !confirm("Screen control lets Claude see everything on your screen and click and type on this Mac. It asks before password fields and payments. Turn it on?")) { e.target.checked = false; return; }
+  await save({ screen_control: e.target.checked }); fillScreen();
+};
+$("set-open-screen").onclick = () => api.open_privacy_pane("screen");
+$("set-open-ax").onclick = () => api.open_privacy_pane("accessibility");
 $("set-phone-qr").onclick = showPairQr;
 $("set-phone-qr-close").onclick = () => { $("set-phone-qr-box").hidden = true; $("set-phone-qr-img").innerHTML = ""; };
 $("set-silence").oninput = (e) => { $("set-silence-label").textContent = `${Number(e.target.value).toFixed(1)} s of silence ends your turn`; };

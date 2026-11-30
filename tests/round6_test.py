@@ -319,6 +319,208 @@ def small_fixes():
           and 'm.status === "pending" ? "connecting…"' in ui)
 
 
+# ---------------------------------------------------------------- 6.8 screen control (fakes only)
+
+def _png(w, h):
+    import struct
+    import zlib
+    raw = zlib.compress(b"".join(b"\x00" + bytes(w) for _ in range(h)), 1)
+
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0)) + chunk(b"IDAT", raw) + chunk(b"IEND", b"")
+
+
+class FakeScreen:
+    """Two displays (a Retina main one, and an external one up and to the right), a few windows, and
+    Accessibility elements by region. Records every action; never touches the real screen."""
+    settle_s = 0.0
+
+    def __init__(self):
+        self.actions, self.perms = [], {"screen_recording": True, "accessibility": True}
+        self.dialog_stays = False
+        self.focused = {"role": "AXTextField"}
+
+    def permissions(self):
+        return dict(self.perms)
+
+    def displays(self):
+        return [{"id": 1, "bounds": [0, 0, 1512, 982], "scale": 2.0, "main": True},
+                {"id": 2, "bounds": [1512, -200, 1920, 1080], "scale": 1.0, "main": False}]
+
+    def windows(self):
+        return [{"id": 77, "app": "SecurityAgent", "title": "", "layer": 0, "bounds": [600, 300, 300, 200]},
+                {"id": 55, "app": "Code", "title": "Allow folder access?", "layer": 0, "bounds": [100, 100, 400, 200]},
+                {"id": 10, "app": "Safari", "title": "Shop", "layer": 0, "bounds": [0, 0, 1512, 982]}]
+
+    def window_at(self, x, y):
+        for w in self.windows():
+            bx, by, bw, bh = w["bounds"]
+            if bx <= x < bx + bw and by <= y < by + bh:
+                if w["id"] == 55 and not self.dialog_stays and any(a[0] == "click" for a in self.actions):
+                    continue          # the dialog went away after the click
+                return w
+        return None
+
+    def element_at(self, x, y):
+        if 1000 <= x < 1200 and 800 <= y < 850:
+            return {"role": "AXButton", "title": "Place your order", "app": "Safari"}
+        if 1000 <= x < 1200 and 700 <= y < 740:
+            return {"role": "AXTextField", "subrole": "AXSecureTextField", "app": "Safari"}
+        return {"role": "AXButton", "title": "Allow"}
+
+    def focused_element(self):
+        return self.focused
+
+    def capture_rect(self, rect):
+        self.actions.append(("capture", tuple(rect)))
+        d = next(d for d in self.displays() if d["bounds"] == list(rect))
+        return _png(int(rect[2] * d["scale"]), int(rect[3] * d["scale"]))
+
+    def capture_window(self, wid):
+        self.actions.append(("capture_window", wid))
+        w = next(w for w in self.windows() if w["id"] == wid)
+        return _png(int(w["bounds"][2] * 2), int(w["bounds"][3] * 2))
+
+    @staticmethod
+    def downscale(png, max_edge):
+        import screen
+        return screen.downscale(png, max_edge)      # the real Quartz resize, on a synthetic image
+
+    def click(self, x, y, button="left", double=False):
+        self.actions.append(("click", round(x, 1), round(y, 1), button, double))
+
+    def move(self, x, y):
+        self.actions.append(("move", round(x, 1), round(y, 1)))
+
+    def scroll(self, x, y, dy, dx=0):
+        self.actions.append(("scroll", round(x, 1), round(y, 1), dy, dx))
+
+    def type_text(self, text):
+        self.actions.append(("type", text))
+
+    def press(self, code, flags):
+        self.actions.append(("press", code, flags))
+
+    def activate(self, name):
+        return name.lower() == "safari"
+
+
+@group
+def screen_control():
+    import asyncio as aio
+    import app_tools
+    import labels
+    import screen
+    import web_server
+    import engine as E
+    from round4_test import SettingsEngine, app_tools_for
+    check("6.8 off by default", E.DEFAULT_SETTINGS["screen_control"] is False)
+    off = SettingsEngine()
+    names_off = set(app_tools_for(off))
+    on = SettingsEngine()
+    on.settings["screen_control"] = True
+    names_on = set(app_tools_for(on))
+    tools8 = {"screenshot", "list_windows", "focus_app", "click", "move", "scroll", "type_text", "press_keys"}
+    check("6.8 the screen tools exist only while it's on", not (tools8 & names_off) and tools8 <= names_on, sorted(tools8 - names_on))
+    check("6.8 the phone can't turn it on", any("screen_control".startswith(k) for k in web_server.PROTECTED_KEYS))
+
+    fake = FakeScreen()
+    eng = SettingsEngine()
+    eng.settings["screen_control"] = True
+    eng.screen = screen.ScreenControl(fake)
+    t = {x.name: x.handler for x in app_tools.screen_tools(eng)}
+    run = aio.run
+
+    r = run(t["screenshot"]({}))
+    img = r["content"][0]
+    check("6.8 screenshot: an image Claude can see, downscaled to 1568 px", img["type"] == "image" and img["mimeType"] == "image/jpeg"
+          and eng.screen.last["w"] == 1568 and eng.screen.last["h"] == 1018 and "1568x1018" in r["content"][1]["text"],
+          (eng.screen.last, r["content"][1]["text"][:80]))
+    run(t["click"]({"x": 1400, "y": 900}))
+    a = fake.actions[-1]
+    check("6.8 Retina: image pixels -> screen points (1400,900 in a 1568-px image of a 1512-pt display)",
+          a[0] == "click" and abs(a[1] - 1350.0) < 0.1 and abs(a[2] - 868.2) < 0.1, a)
+    run(t["screenshot"]({"display": 1}))
+    run(t["click"]({"x": 0, "y": 0}))
+    run(t["click"]({"x": 1568, "y": 882, "double": True}))
+    check("6.8 second display: top left and bottom right map to its global points", fake.actions[-2][1:3] == (1512.0, -200.0)
+          and fake.actions[-1][1:3] == (3432.0, 880.0) and fake.actions[-1][4] is True, fake.actions[-2:])
+    run(t["screenshot"]({"window_id": 55}))
+    run(t["click"]({"x": 400, "y": 200}))
+    check("6.8 window screenshot: coordinates relative to the window", fake.actions[-1][1:3] == (300.0, 200.0), fake.actions[-1])
+    r = run(t["click"]({"x": 5000, "y": 5}))
+    check("6.8 outside the screenshot -> an error, no click", r.get("is_error") and "outside" in r["content"][0]["text"])
+    run(t["screenshot"]({}))
+    n = len(fake.actions)
+    eng.events.clear()
+    r = run(t["click"]({"x": 750 * 1568 / 1512, "y": 400 * 1018 / 982}))     # on the SecurityAgent window
+    check("6.8 macOS security prompt: not clicked, the user is alerted", r.get("is_error") and len(fake.actions) == n
+          and any(e.get("type") == "toast" and "security prompt" in e.get("text", "") for e in eng.events), r["content"][0]["text"][:100])
+    sx, sy = 1568 / 1512, 1018 / 982
+    eng.confirm = False
+    p0 = len(eng.prompts)
+    r = run(t["click"]({"x": 1100 * sx, "y": 820 * sy}))
+    check("6.8 payment button: asks first; 'no' = not clicked", len(eng.prompts) == p0 + 1 and "payment" in eng.prompts[-1]["label"]
+          and fake.actions[-1][0] != "click" and "said no" in r["content"][0]["text"], eng.prompts[-1:])
+    r = run(t["click"]({"x": 1100 * sx, "y": 720 * sy}))
+    check("6.8 password field: asks first", "password" in eng.prompts[-1]["label"] and fake.actions[-1][0] != "click")
+    eng.confirm = True
+    run(t["click"]({"x": 1100 * sx, "y": 820 * sy}))
+    check("6.8 ... and clicks when the user says yes", fake.actions[-1][0] == "click")
+    fake.focused = {"role": "AXTextField", "subrole": "AXSecureTextField"}
+    eng.confirm = False
+    p0 = len(eng.prompts)
+    r = run(t["type_text"]({"text": "hunter2"}))
+    check("6.8 typing into a password field asks first ('no' = nothing typed)", len(eng.prompts) == p0 + 1
+          and not any(a[0] == "type" for a in fake.actions), r["content"][0]["text"])
+    fake.focused = {"role": "AXTextField"}
+    run(t["type_text"]({"text": "4111 1111 1111 1111"}))
+    check("6.8 a card number asks first", len(eng.prompts) == p0 + 2 and not any(a[0] == "type" for a in fake.actions))
+    eng.confirm = True
+    run(t["type_text"]({"text": "hello world"}))
+    check("6.8 ordinary typing goes straight through", fake.actions[-1] == ("type", "hello world") and len(eng.prompts) == p0 + 2)
+    run(t["press_keys"]({"keys": "cmd+shift+t"}))
+    check("6.8 shortcuts: cmd+shift+t", fake.actions[-1] == ("press", 17, 0x100000 | 0x20000), fake.actions[-1])
+    r = run(t["press_keys"]({"keys": "cmd+banana"}))
+    check("6.8 unknown keys are refused", r.get("is_error"))
+    run(t["scroll"]({"x": 784, "y": 509, "dy": -5}))
+    run(t["move"]({"x": 0, "y": 0}))
+    check("6.8 scroll and move", fake.actions[-2][0] == "scroll" and fake.actions[-2][3] == -5 and fake.actions[-1] == ("move", 0.0, 0.0))
+    check("6.8 focus_app", "in front" in run(t["focus_app"]({"name": "Safari"}))["content"][0]["text"]
+          and run(t["focus_app"]({"name": "Nope"})).get("is_error"))
+    r = run(t["list_windows"]({}))
+    check("6.8 list_windows", "55: Code — Allow folder access?" in r["content"][0]["text"])
+    # a dialog that ignores the synthetic click
+    fake.dialog_stays = True
+    run(t["screenshot"]({}))
+    eng.events.clear()
+    r = run(t["click"]({"x": 300 * sx, "y": 200 * sy}))
+    check("6.8 a dialog still there after the click: 'may have been ignored' + alert", "may have ignored" in r["content"][0]["text"]
+          and any(e.get("type") == "toast" for e in eng.events), r["content"][0]["text"][-160:])
+    fake.perms["screen_recording"] = False
+    r = run(t["screenshot"]({}))
+    check("6.8 Screen Recording off: says how to turn it on", r.get("is_error") and "Screen Recording" in r["content"][0]["text"])
+    check("6.8 every action is logged in plain words", eng.screen.log[-1].startswith("Double-") or len(eng.screen.log) > 10, eng.screen.log[-4:])
+    lab = [labels.describe(f"mcp__app__{n}", a)["label"] for n, a in (("click", {"x": 10, "y": 20, "double": True}), ("type_text", {"text": "abc"}),
+                                                                      ("press_keys", {"keys": "cmd+s"}), ("screenshot", {"app": "Safari"}))]
+    check("6.8 readable tool cards", lab == ["Click twice at 10, 20", "Type 3 characters", "Press keys cmd+s", "Look at the screen (Safari)"], lab)
+    check("6.8 orchestrator instruction: 'check my screen' and stuck-on-a-dialog helpers", "check my screen" in screen.SCREEN_PROMPT
+          and "stuck" in screen.SCREEN_PROMPT and "screen_control" in (ROOT / "app" / "engine.py").read_text())
+    # voice: turning it on needs the popup
+    v = SettingsEngine(confirm=False)
+    tv = app_tools_for(v)
+    run(tv["change_setting"]({"name": "screen_control", "value": "on"}))
+    check("6.8 by voice: turning it on needs the popup (denied -> stays off)", not v.settings.get("screen_control")
+          and v.prompts and v.prompts[-1]["tool"] == "screen_control")
+    # the real Accessibility library loads (read-only: AXIsProcessTrusted never shows a prompt)
+    try:
+        trusted = screen._AX().trusted()
+        check("6.8 Accessibility API reachable (read-only check, no prompt)", trusted in (True, False), trusted)
+    except Exception as e:
+        check("6.8 Accessibility API reachable", False, e)
+
+
 def main():
     want = [a for a in sys.argv[1:] if not a.startswith("-")] or list(GROUPS)
     for name in want:

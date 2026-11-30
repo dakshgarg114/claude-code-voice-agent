@@ -62,7 +62,8 @@ ALLOWED = {
 # change what the agent is allowed to run; lib_start_agent spawns helpers).
 # settings the phone may not change (exposure, auth, and the permission switch stay on the Mac)
 PROTECTED_KEYS = ("phone_", "full_access", "setup_", "auto_approve_helpers",   # R6 wizard; 4.1 auto-approve
-                  "disabled_tools", "disabled_mcp", "allow", "max_agent")             # 5.9: tool permissions
+                  "disabled_tools", "disabled_mcp", "allow", "max_agent",            # 5.9: tool permissions
+                  "screen_control", "migrations")                                    # 6.8 / 6.5
 
 
 NETWORKS = ("local", "tailscale", "lan")

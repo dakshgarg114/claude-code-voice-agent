@@ -456,6 +456,15 @@ def round6_checks(win, engine):
         time.sleep(0.6)
         out["lan_warning_shown"] = win.evaluate_js('document.getElementById("set-phone-lan-warn").hidden === false && document.getElementById("set-phone-url").textContent.includes("LAN:")')
         engine.update_settings({"phone_network": "tailscale"})
+        # 6.8: Screen control toggle, warning and the permission rows (permissions stubbed: no real check)
+        out["screen_off_layout"] = win.evaluate_js('!!document.getElementById("set-screen") && document.getElementById("set-screen-warn").hidden && document.getElementById("set-screen-perms").hidden')
+        win.evaluate_js('api.screen_permissions = async () => ({screen_recording: false, accessibility: true}); save({screen_control: true}).then(fillScreen)')
+        time.sleep(1.0)
+        out["screen_on_layout"] = win.evaluate_js('!document.getElementById("set-screen-warn").hidden && !document.getElementById("set-screen-perms").hidden && document.getElementById("set-screen-perm-text").textContent.includes("Screen Recording: not allowed") && !!document.getElementById("set-open-screen") && !!document.getElementById("set-open-ax")')
+        out["screen_saved"] = engine.settings.get("screen_control") is True
+        win.evaluate_js('save({screen_control: false}).then(fillScreen)')
+        time.sleep(0.8)
+        out["screen_off_again"] = engine.settings.get("screen_control") is False and win.evaluate_js('document.getElementById("set-screen-warn").hidden')
         win.evaluate_js('showSettingsTab("general"); document.getElementById("settings").close()')
         return out
     except Exception as e:

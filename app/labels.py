@@ -64,6 +64,9 @@ APP_TOOL_LABELS = {
     "cancel_schedule": "Cancel a schedule", "pause_schedule": "Pause a schedule",
     "switch_model": "Switch model", "compact_chat": "Compact this chat",
     "change_workspace_folder": "Change the workspace folder", "app_info": "Read app info",
+    # 6.8 screen control
+    "screenshot": "Look at the screen", "list_windows": "List windows", "focus_app": "Bring an app forward",
+    "click": "Click", "move": "Move the pointer", "scroll": "Scroll", "type_text": "Type", "press_keys": "Press keys",
 }
 # (category, singular, plural) for grouping consecutive calls: "Ran 3 commands"
 GROUPS = {"command": ("Ran", "command", "commands"), "read": ("Read", "file", "files"),
@@ -150,7 +153,22 @@ def describe(name: str, inp: dict) -> dict:
             extra = f": {str(inp.get('text', ''))[:60]}"
         elif sub == "switch_model":
             extra = f": {inp.get('model', '')}"
+        elif sub == "screenshot":      # 6.8: readable screen actions
+            extra = (f" (window {inp['window_id']})" if inp.get("window_id") is not None else f" ({inp['app']})" if inp.get("app")
+                     else f" (display {inp['display']})" if inp.get("display") else "")
+        elif sub == "click":
+            extra = f"{' twice' if inp.get('double') else ''}{' (right)' if str(inp.get('button', '')).startswith('r') else ''} at {inp.get('x')}, {inp.get('y')}"
+        elif sub in ("move", "scroll"):
+            extra = f" at {inp.get('x')}, {inp.get('y')}"
+        elif sub == "type_text":
+            extra = f" {len(str(inp.get('text', '')))} characters"
+        elif sub == "press_keys":
+            extra = f" {inp.get('keys', '')}"
+        elif sub == "focus_app":
+            extra = f": {inp.get('name', '')}"
         icon = "agent" if "agent" in sub else "clock" if "schedule" in sub or "reminder" in sub else "app"
+        if sub in ("screenshot", "list_windows", "focus_app", "click", "move", "scroll", "type_text", "press_keys"):
+            icon = "screen"
         return d(base + extra, icon, "app", server="CVA", tool=base)
     if name.startswith("mcp__"):
         parts = name.split("__", 2)

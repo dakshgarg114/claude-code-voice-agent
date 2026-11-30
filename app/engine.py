@@ -86,6 +86,7 @@ DEFAULT_SETTINGS = {
     "vocab_fuzzy": True,         # 5.10: also correct near-misses of known terms (Handy-style fuzzy matching)
     "noise_reduction": True,     # 5.3: RNNoise on the mic before VAD/STT (app/denoise.py)
     "unload_models_min": 5,      # 5.2: free the STT/VAD/TTS models after this many idle minutes (0 = never)
+    "screen_control": False,     # 6.8: the orchestrator may see and use the screen (app/screen.py)
     "migrations": [],            # 6.5/6.6: one-time settings migrations already applied
 }
 
@@ -1159,6 +1160,14 @@ class Engine:
         opts.system_prompt = {**opts.system_prompt,
                               "append": opts.system_prompt["append"] + "\n" + vocab.vocab_prompt(VOCAB_FILE)
                               + "\n" + app_info.about_block(self)}   # R2: the app it runs in
+        if self.settings.get("screen_control"):   # 6.8: the screen tools and how to use them safely
+            import screen
+            opts.system_prompt["append"] += "\n" + screen.SCREEN_PROMPT
+        else:
+            opts.system_prompt["append"] += ("\nScreen control is off: if the user asks you to look at or use the "
+                                              "screen (\"check my screen\"), say it's off and that it can be turned on in "
+                                              "Settings > Permissions & Security > Screen control, or by voice "
+                                              "(change_setting screen_control, which asks them to confirm).")
         if self.typing():   # R8: the voice-mode rules don't apply
             opts.system_prompt["append"] = opts.system_prompt["append"].replace(va.VOICE_PROMPT, TYPING_PROMPT)
         opts.can_use_tool = self._can_use_tool
