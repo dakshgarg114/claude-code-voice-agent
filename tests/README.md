@@ -20,6 +20,8 @@ the repo root with the venv's Python, e.g. `.venv/bin/python tests/round5_test.p
 | `tts_crash_test.py` | 7.2: the in-process kokoro-tts server under concurrent speak/stop/interrupts/chat switches, TTS process death, the bridge guard (fake stdio TTS server `fake_tts_server.py`) |
 | `scroll_checks.py` | 7.1 auto-scroll checks, run by `ui_smoke_test.py` and `phone_ui_test.py` |
 | `release_check.py` | checks a release build (`--dist DIR`, `--no-dmg`, `--offline`) |
+| `update_test.py` | 7.3: in-app updates against a local fake release server (small signed test bundles in build/r7-update, temp install folders) |
+| `release_verify.py` | 7.4: a published release, end to end with the updater against the real GitHub API (download + checks into build/, no install) |
 | `run_ci.py` | the light tests GitHub Actions runs (no models, mic, GUI or Claude); `--list` shows which tests are local-only and why |
 
 ## Live (small Claude Haiku requests)
