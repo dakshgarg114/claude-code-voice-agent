@@ -513,7 +513,7 @@ Status line (kept current): All 7b items are done and pushed: `install.sh` (42/4
 
 ### How to test 7b (for you)
 1. **The installer, safely:** `curl -fsSL https://raw.githubusercontent.com/dakshgarg114/claude-code-voice-agent/main/install.sh | bash -s -- --dir /tmp/cva-try --no-open` installs into a throwaway folder (it says "already installed" if that folder has 1.4.0). `--help` lists the options. Your real CVA isn't touched unless you use the default folder.
-2. **For real:** run the plain line. If CVA 1.4.0 is in /Applications it says it's already installed (`--force` reinstalls; it quits CVA first and keeps a backup in `~/Library/Caches/CVA/app-backups/`).
+2. **For real (this is also the easy way from 1.3.0 to 1.4.0):** /Applications/CVA.app was still 1.3.0 when this round ended. Run the plain line: it asks CVA to quit (a normal quit; helpers keep running), backs up 1.3.0 to `~/Library/Caches/CVA/app-backups/`, installs 1.4.0 and opens it. Run it again and it says 1.4.0 is already installed (`--force` reinstalls).
 3. **Tests:** `.venv/bin/python tests/install_test.py` (42 checks, about 10 s, never touches /Applications) or `tests/run_ci.py`.
 4. **README:** read it on GitHub; add a real screenshot as `docs/images/cva-main.png` and uncomment the line under the badges (see `docs/images/README.md`).
 5. **Optional one-line fix** (noted above): make the wizard recommend Smart end of turn on (`"smart_turn": True` in `RECOMMENDED`, `app/setup_wizard.py`).
