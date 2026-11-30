@@ -387,9 +387,62 @@ R6_SETTINGS_OPEN_JS = r"""
 """
 
 
+R6_CONTROLS_JS = r"""
+(() => {
+  const out = {};
+  openSettings("general");
+  const sels = [...document.querySelectorAll("#settings .dlg-body select")];
+  out.no_native_selects = sels.length >= 7 && sels.every((x) => x.classList.contains("enhanced") && getComputedStyle(x).display === "none");
+  const mode = document.getElementById("set-mode").nextElementSibling;
+  const mb = [...mode.querySelectorAll("button")];
+  out.mode_segmented = mode.classList.contains("seg") && mb.length === 2 && mb[0].textContent.includes("🎙") && mb[0].textContent.includes("Voice")
+    && mb[1].textContent.includes("⌨") && mb[1].textContent.includes("Typing") && mb[0].classList.contains("on") && mb[0].getAttribute("aria-checked") === "true"
+    && mb[0].offsetParent !== null;
+  showSettingsTab("audio");
+  const aec = document.getElementById("set-aec").nextElementSibling;
+  out.aec_segmented = aec.classList.contains("seg") && aec.querySelectorAll("button").length === 3;
+  aec.querySelector('[data-v="gate"]').click();
+  showSettingsTab("advanced");
+  const un = document.getElementById("set-unload").nextElementSibling;
+  out.unload_menu = un.classList.contains("cselect") && un.querySelector(".cs-list").hidden;
+  un.querySelector(".cs-btn").click();
+  out.menu_opens = !un.querySelector(".cs-list").hidden && un.querySelectorAll(".cs-opt").length >= 8;
+  un.querySelector('.cs-opt[data-v="5"]').click();
+  out.menu_closes = un.querySelector(".cs-list").hidden && un.querySelector(".cs-val").textContent === "5 minutes";
+  // programmatic value changes are mirrored
+  document.getElementById("set-maxchats").value = "6";
+  out.mirror_value = document.getElementById("set-maxchats").nextElementSibling.querySelector(".cs-val").textContent === "6";
+  document.getElementById("set-maxchats").value = String(S.settings.max_running_chats || 3);
+  const ma = document.getElementById("set-maxagents");
+  ma.add(new Option("7", "7")); ma.value = "7";
+  out.mirror_added_option = ma.nextElementSibling.querySelector(".cs-val").textContent === "7";
+  return JSON.stringify(out);
+})()
+"""
+
+
 def round6_checks(win, engine):
     try:
         out = json.loads(win.evaluate_js(R6_SETTINGS_OPEN_JS))
+        out.update(json.loads(win.evaluate_js(R6_CONTROLS_JS)))
+        time.sleep(1.0)
+        out["aec_saved"] = engine.settings.get("aec_mode") == "gate"
+        out["unload_saved"] = engine.settings.get("unload_models_min") == 5
+        win.evaluate_js('document.getElementById("settings").close(); save({aec_mode: "auto", unload_models_min: 15})')
+        time.sleep(1.0)
+        win.evaluate_js('openSettings("general")')
+        time.sleep(0.5)
+        out["mirror_after_fill"] = win.evaluate_js('document.getElementById("set-aec").nextElementSibling.querySelector(".on").dataset.v === "auto"')
+        win.evaluate_js('document.querySelector("#set-mode + .seg [data-v=typing]").click()')
+        time.sleep(1.0)
+        out["mode_typing_saved"] = engine.settings.get("mode") == "typing"
+        win.evaluate_js('document.querySelector("#set-mode + .seg [data-v=voice]").click()')
+        time.sleep(1.0)
+        out["mode_voice_back"] = engine.settings.get("mode") == "voice" and win.evaluate_js('document.querySelector("#set-mode + .seg [data-v=voice]").classList.contains("on")')
+        win.evaluate_js('showSettingsTab("tools")')
+        time.sleep(1.5)
+        out["tools_perm_segmented"] = win.evaluate_js('(() => { const b = document.querySelector(\'#tools-panel .tp-row[data-tool="Bash"] select.tp-perm\'); return !!b && b.nextElementSibling.classList.contains("seg") && b.nextElementSibling.querySelectorAll("button").length === 2; })()')
+        win.evaluate_js('showSettingsTab("general"); document.getElementById("settings").close()')
         return out
     except Exception as e:
         return {"js_error": str(e)[:300]}
