@@ -94,6 +94,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--plan", default="BUILD_PLAN_5.md")
     ap.add_argument("--done", default="build/round5.done")
+    ap.add_argument("--round", default="5", help="round number used in prompts and log names")
     ap.add_argument("--hours", type=float, default=14)
     ap.add_argument("--max-runs", type=int, default=12)
     ap.add_argument("--session", help="resume this builder session instead of starting a new one")
@@ -104,7 +105,7 @@ def main():
     (BUILD / "supervisor.pid").write_text(str(os.getpid()))
     done = REPO / args.done
     deadline = time.time() + args.hours * 3600
-    out_log = BUILD / "round5.log"
+    out_log = BUILD / f"round{args.round}.log"
 
     def stop(*_):
         log("supervisor stopping (signal)")
@@ -118,12 +119,12 @@ def main():
     end = dt.datetime.fromtimestamp(deadline).strftime("%H:%M")
     first = (f"You are the builder for this repo ({REPO}). Read {args.plan} and follow it exactly, including "
              f"every ground rule. Work through all items in order, committing after each one and keeping the "
-             f"Round 5 section of PROGRESS.md current. Nobody is watching: don't ask questions, make sensible "
+             f"Round {args.round} section of PROGRESS.md current. Nobody is watching: don't ask questions, make sensible "
              f"decisions and note them. A supervisor restarts you after usage-limit stops, so commit often. "
              f"Stop starting new items after {end} local time (check with `date`). When everything is done "
              f"or blocked, finish PROGRESS.md and create {args.done}.")
-    resume = (f"You were stopped (usage limit or exit) and have been restarted. Continue the round-5 build from "
-              f"where you left off: check `git status`, `git log` and the Round 5 section of PROGRESS.md, commit "
+    resume = (f"You were stopped (usage limit or exit) and have been restarted. Continue the round-{args.round} build from "
+              f"where you left off: check `git status`, `git log` and the Round {args.round} section of PROGRESS.md, commit "
               f"or finish any half-done work first, then continue {args.plan} in order. Subagents that were "
               f"running were killed, so redo their unfinished work. Stop starting new items after {end}. When "
               f"everything is done or blocked, finish PROGRESS.md and create {args.done}.")
