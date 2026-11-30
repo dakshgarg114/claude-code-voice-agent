@@ -233,7 +233,14 @@ class Engine:
 
     def _cur(self) -> ChatSession:
         cur = _CUR.get()
-        return cur if cur is not None else self.active
+        if cur is not None:
+            return cur
+        act = self.__dict__.get("active")
+        if act is None:              # an Engine made without __init__ (tests): give it a session
+            act = ChatSession({"id": None, "messages": []})
+            self.__dict__["active"] = act
+            self.__dict__.setdefault("sessions", [act])
+        return act
 
     def is_active(self) -> bool:
         """Is the code running for the chat on screen? (Background chats never speak or take the mic.)"""
