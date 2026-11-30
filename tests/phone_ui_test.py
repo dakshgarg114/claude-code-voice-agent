@@ -186,6 +186,13 @@ def phone_run(win, engine):
     seg = json.loads(win.evaluate_js('JSON.stringify((() => { const r = document.querySelector("#set-mode + .seg").getBoundingClientRect(); return {w: Math.round(r.width), W: innerWidth}; })())'))
     check("6.2 phone: Mode toggle spans the sheet width", seg["w"] >= seg["W"] - 60, seg)
     win.evaluate_js('document.getElementById("settings").close()')
+    import scroll_checks   # 7.1: the same auto-scroll rules in the phone layout
+    for name, ok in scroll_checks.main_chat_checks(win, prefix="7.1 phone:").items():
+        check(name, ok)
+    win.evaluate_js('document.getElementById("scroll").scrollTop = 0')
+    time.sleep(0.4)
+    pill = json.loads(win.evaluate_js('JSON.stringify((() => { FOLLOW.added(1); const r = document.querySelector(".composer-wrap .follow-pill").getBoundingClientRect(); const o = {l: Math.round(r.left), r: Math.round(r.right), h: Math.round(r.height), W: innerWidth}; FOLLOW.toBottom(); return o; })())'))
+    check("7.1 phone: the pill fits the screen and is easy to tap", pill["l"] >= 0 and pill["r"] <= pill["W"] and pill["h"] >= 40, pill)
     errs = json.loads(win.evaluate_js("JSON.stringify(window.__errs)"))
     check("4.8 phone: no JS errors", not errs, errs)
 

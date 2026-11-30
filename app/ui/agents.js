@@ -223,6 +223,7 @@
     if (!hasTask) out.push(bubble("av-task", "av-left", `Task from ${d.parent_name || "orchestrator"}`, d.task));
     msgs.forEach((m, i) => {
       const next = msgs[i + 1];
+      const start = out.length;
       switch (m.kind) {
         case "task": out.push(bubble("av-task", "av-left", `Task from ${m.from || d.parent_name || "orchestrator"}`, m.text)); break;
         case "text":
@@ -241,6 +242,8 @@
         case "stopped": out.push(`<div class="av-note">■ ${esc(m.text)}</div>`); break;
         default: out.push(`<div class="av-note">${esc(m.text)}</div>`);
       }
+      // 7.1: a data-k key on each item, so the view can keep the reading position across re-renders
+      if (out.length > start) out[start] = out[start].replace(/^<div /, `<div data-k="${i}" `);
     });
     if (["running", "idle"].includes(d.status)) out.push(`<div class="av-note">… ${esc(d.activity || "working")}</div>`);
     return out.join("");
@@ -250,10 +253,15 @@
     if (!view || !d) return;
     view.data = d;
     header(d);
-    const body = view.el.querySelector(".av-body");
-    const atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
-    view.el.querySelector(".av-col.av-msgs").innerHTML = transcript(d);
-    if (atBottom || !view.rendered) body.scrollTop = body.scrollHeight;
+    // 7.1: follow only when at the bottom; otherwise keep the position and show the "New messages" pill
+    const n = (d.messages || []).length;
+    const html = transcript(d);
+    const col = view.el.querySelector(".av-col.av-msgs");
+    if (html !== view.html) view.follow.preserve(() => { col.innerHTML = html; });
+    view.html = html;
+    if (!view.rendered) view.follow.toBottom();
+    else if (n > view.count) view.follow.added(n - view.count);
+    view.count = n;
     view.rendered = true;
     const st = typeof S !== "undefined" ? S : {};   // the page's state (index.html)
     if (view.internal) {
@@ -276,6 +284,7 @@
     const text = box.value.trim();
     if (!text) return;
     box.value = "";
+    view.follow.toBottom();   // 7.1: a typed message jumps to the latest
     const btn = view.el.querySelector(".av-send");
     btn.disabled = true;
     try {
@@ -306,7 +315,8 @@
       <div class="av-foot"><div class="av-col"><textarea class="av-input" rows="1" placeholder="Message this agent directly…"></textarea>
         <button class="av-send">Send</button></div><div class="av-hint"></div></div>`;
     document.body.appendChild(el);
-    view = { id, el, data: null, openTools: new Set(), rendered: false, internal: String(id).includes("#") };
+    view = { id, el, data: null, openTools: new Set(), rendered: false, internal: String(id).includes("#"), count: 0, html: "" };
+    view.follow = window.makeFollow(el.querySelector(".av-body"), el.querySelector(".av-msgs"), { pillHost: el.querySelector(".av-foot") });
     if (view.internal) el.querySelector(".av-foot .av-col").style.display = "none";
     el.querySelector(".av-close").onclick = window.closeAgentView;
     el.querySelector(".av-send").onclick = send;

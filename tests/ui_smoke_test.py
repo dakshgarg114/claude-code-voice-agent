@@ -545,10 +545,15 @@ def main():
         result.setdefault("r5", r5)
         r6 = round6_checks(win, engine)
         print("ROUND 6:", json.dumps(r6), flush=True)
+        import scroll_checks   # 7.1
+        r7 = scroll_checks.main_chat_checks(win)
+        r7.update(scroll_checks.agent_view_checks(win, engine))
+        print("ROUND 7:", json.dumps(r7), flush=True)
         result["fail"] = [k for k, v in lib.items() if v is not True]
         result["fail"] += [f"round4.{k}" for k, v in r4.items() if v is not True]
         result["fail"] += [f"round5.{k}" for k, v in r5.items() if v is not True]
         result["fail"] += [f"round6.{k}" for k, v in r6.items() if v is not True]
+        result["fail"] += [f"round7.{k}" for k, v in r7.items() if v is not True]
         result["fail"] += [f"ws_change.{k}" for k, v in wsc.items() if v is not True]
         try:   # R1, R3 and R4 checks count too
             ui = json.loads(result["r"])

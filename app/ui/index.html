@@ -149,7 +149,7 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: r
 .pill[data-state="speaking"] .dot { background: var(--accent); animation: pulse .6s infinite; }
 @keyframes pulse { 50% { opacity: .3; } }
 
-#scroll { flex: 1; overflow-y: auto; scroll-behavior: smooth; }
+#scroll { flex: 1; overflow-y: auto; }
 .column { max-width: 740px; margin: 0 auto; padding: 0 28px; }
 #messages { padding-top: 12px; padding-bottom: 28px; }
 
@@ -823,6 +823,7 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
   <div class="wsc-btns" id="wsc-btns"></div>
 </dialog>
 
+<script src="follow.js"></script>
 <script src="agents.js"></script>
 <script src="library.js"></script>
 <script src="wizard.js"></script>
@@ -907,10 +908,11 @@ function greeting() {
 const msgs = $("messages");
 let lastGroup = null;   // the assistant body element new assistant items go into
 
-function scrollDown() {
-  const sc = $("scroll");
-  requestAnimationFrame(() => { sc.scrollTop = sc.scrollHeight; });
-}
+// 7.1: follow new content only when the view is at the bottom; otherwise keep the reading position and
+// show a "↓ New messages" pill (follow.js)
+const FOLLOW = makeFollow($("scroll"), msgs, { pillHost: document.querySelector(".composer-wrap > .column") });
+window.FOLLOW = FOLLOW;
+const COUNTS_UNREAD = (m) => m.role === "user" || (m.role === "app") || (m.role === "assistant" && ["speech", "text", "error", "refused"].includes(m.kind) && !m.dup);
 
 function renderMessage(m, idx) {
   if (typeof idx === "number") m._i = idx;
@@ -918,6 +920,7 @@ function renderMessage(m, idx) {
   if (m.role === "app") {   // 4.4/4.7: app notes (usage limits, reminders): always visible
     const n = document.createElement("div");
     n.className = "app-note" + (m.kind ? " " + m.kind : "");
+    if (typeof m._i === "number") n.dataset.k = m._i;
     n.innerHTML = `<span>${m.kind === "reminder" ? "⏰" : m.kind === "limit" ? "⏸" : m.kind === "compact" ? "⇣" : "ℹ"}</span><span>${esc(m.text)}</span>`;
     const typing = msgs.querySelector(".typing");
     msgs.appendChild(n);
@@ -928,6 +931,7 @@ function renderMessage(m, idx) {
   if (m.role === "user") {
     removeTyping();
     const wrap = document.createElement("div");
+    if (typeof m._i === "number") wrap.dataset.k = m._i;
     const rec = (m.audio || []).length ? `<button class="play-rec" title="Play your recording">${ICON.play}</button>` : "";
     wrap.innerHTML = (m.via === "voice" ? `<div class="via">${rec}${ICON.mic} ${m.answer ? "answered" : "spoken"}</div>` : "") +
       `<div class="msg-user"><div class="bubble">${esc(m.text)}</div></div>`;
@@ -974,6 +978,7 @@ function renderMessage(m, idx) {
     const row = document.createElement("div");
     row.className = "tl";
     row.dataset.mi = m._i;
+    if (typeof m._i === "number") row.dataset.k = m._i;
     row.innerHTML = toolRowHTML(m);
     row.querySelector(".tl-row").onclick = () => row.classList.toggle("open");
     box.querySelector(".tg-list").appendChild(row);
@@ -984,6 +989,7 @@ function renderMessage(m, idx) {
     el.className = "note-error";
     el.textContent = m.text;
   } else return;
+  if (typeof m._i === "number") el.dataset.k = m._i;
   g.insertBefore(el, typing);
 }
 
@@ -1052,7 +1058,7 @@ function showTyping() {
   t.className = "typing";
   t.innerHTML = "<i></i><i></i><i></i>";
   lastGroup.appendChild(t);
-  scrollDown();
+  FOLLOW.restore();
 }
 function removeTyping() {
   msgs.querySelectorAll(".typing").forEach((t) => {
@@ -1062,7 +1068,8 @@ function removeTyping() {
   });
 }
 
-function renderChat() {
+function renderChat() { FOLLOW.preserve(renderChatNow); }
+function renderChatNow() {
   msgs.innerHTML = "";
   lastGroup = null;
   const chat = S.chat || { messages: [] };
@@ -1072,7 +1079,6 @@ function renderChat() {
   app.classList.toggle("is-empty", !shown);
   if (S.busy) showTyping();
   renderFolder();
-  scrollDown();
 }
 
 // 5.4: every chat keeps running; the sidebar shows what each one is doing
@@ -1121,17 +1127,16 @@ function renderChats() {
 }
 // per-chat draft and scroll position (kept across switches and restarts)
 const DRAFTS = (() => { try { return JSON.parse(localStorage.getItem("cva-drafts") || "{}"); } catch (e) { return {}; } })();
-function saveChatView() {
+function saveChatView() {   // 7.1: the scroller is #scroll (it used to measure #messages, so it always looked "at the bottom")
   if (!S.chat || !S.chat.id) return;
-  const atBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
-  DRAFTS[S.chat.id] = { text: input.value, scroll: atBottom ? -1 : msgs.scrollTop };
+  DRAFTS[S.chat.id] = { text: input.value, view: FOLLOW.save() };
   try { localStorage.setItem("cva-drafts", JSON.stringify(DRAFTS)); } catch (e) {}
 }
-function restoreChatView() {
+function restoreChatView(unreadBefore) {
   const d = (S.chat && DRAFTS[S.chat.id]) || {};
   input.value = d.text || "";
   input.dispatchEvent(new Event("input"));
-  requestAnimationFrame(() => { msgs.scrollTop = (d.scroll == null || d.scroll < 0) ? msgs.scrollHeight : d.scroll; });
+  FOLLOW.load(d.view, unreadBefore || 0);   // a background chat's new replies count on the pill
 }
 async function openChatById(id) {
   if (S.chat && id === S.chat.id) return;
@@ -1145,6 +1150,7 @@ function applyChat(ev) {
   const cm = S.chat.model || (S.settings && S.settings.model) || "default";   // 5.6
   CHAT_MODEL = { model: cm, label: (modelList().find((x) => x.value === cm) || { label: cm === "default" ? "Default" : cm }).label, resolved: S.chat.last_model };
   renderModelChip();
+  const unreadBefore = switched && CHAT_INFO[S.chat.id] ? (CHAT_INFO[S.chat.id].unread || 0) : 0;
   if (CHAT_INFO[S.chat.id]) CHAT_INFO[S.chat.id].unread = 0;
   if (ev.prompts) { PROMPTS = ev.prompts; renderPrompts(); }
   if (typeof ev.busy === "boolean") S.busy = ev.busy;
@@ -1153,7 +1159,7 @@ function applyChat(ev) {
   window.AGENTS = chatAgents(window.ALL_AGENTS);
   if (window.renderAgents && $("agents-panel")) renderAgents($("agents-panel"), window.AGENTS);
   renderChat(); renderChats();
-  if (switched) restoreChatView();
+  if (switched) restoreChatView(unreadBefore);
   if (S.busy) showTyping(); else removeTyping();
   renderState();
 }
@@ -1455,19 +1461,20 @@ window.__engine = (ev) => {
       }
       renderMessage(ev.message, typeof ev.index === "number" ? ev.index : S.chat.messages.length - 1);
       if (ev.message.role === "user") { S.busy = true; showTyping(); }
-      scrollDown();
+      FOLLOW.added(COUNTS_UNREAD(ev.message) ? 1 : 0);
       break;
     case "partial": {
       let el = $("partial-bubble");
       if (!el) {
         el = document.createElement("div");
         el.id = "partial-bubble";
+        el.dataset.k = "partial";
         el.innerHTML = `<div class="via">${ICON.mic} hearing you…</div><div class="msg-user partial"><div class="bubble"></div></div>`;
         msgs.appendChild(el);
         app.classList.remove("is-empty");
       }
       el.querySelector(".bubble").textContent = ev.text;
-      scrollDown();
+      FOLLOW.added(0);
       break;
     }
     case "usage":
@@ -1517,7 +1524,7 @@ window.__engine = (ev) => {
     case "prompt":
       if (ev.chat_id && S.chat && ev.chat_id !== S.chat.id) break;   // 5.4: waits on its own chat (badge)
       PROMPTS = PROMPTS.filter((p) => p.id !== ev.prompt.id).concat([ev.prompt]);
-      renderPrompts(); scrollDown();
+      renderPrompts(); FOLLOW.restore();
       break;
     case "prompt_progress":
       PROMPTS.forEach((p) => { if (p.id === ev.id) p.answers = ev.answers; });
@@ -1535,6 +1542,7 @@ window.__engine = (ev) => {
     case "error":
       renderMessage({ role: "assistant", kind: "error", text: ev.text });
       app.classList.remove("is-empty");
+      FOLLOW.added(1);
       break;
   }
 };
@@ -1636,6 +1644,7 @@ function send() {
   if (!text || !api) return;
   input.value = "";
   autosize();
+  FOLLOW.toBottom();   // 7.1: sending a typed message jumps to the latest
   api.send_text(text);
 }
 $("send-btn").onclick = () => {

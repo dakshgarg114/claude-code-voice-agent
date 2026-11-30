@@ -446,3 +446,18 @@ All silent: muted TTS, no mic, no audio out, throwaway data dirs, hidden windows
 
 ## Round 6 spoken summary
 All nine round six items are done: Settings opens properly with nicer toggles, barge-in no longer fires on CVA's own voice through the speakers, "clot code" is fixed, phone access is Tailscale only with a one-click secure address and a pairing QR code, smart end of turn is on, and there's optional screen control that asks before passwords and payments. The project is now public on GitHub with version 1.3.0 released; to turn on the automatic tests, run "gh auth refresh dash s workflow", and please try the speaker echo and screen control checks in the how-to-test list.
+
+# Round 7 (2026-11-30, BUILD_PLAN_7.md)
+
+Status line (kept current): 7.1 done; working on 7.2.
+
+| Item | Status | Notes |
+|---|---|---|
+| 7.1 Chat auto-scroll | done | New `app/ui/follow.js` (`makeFollow`), used by the main chat (desktop and phone layout) and the helper agent view. "Pinned" (within 80 px of the bottom) comes from the user's scroll events, so new content (live partials, the final user message, assistant messages, typing dots, tool rows, prompt cards) only follows when the view was at the bottom. Scrolled up: an anchor (the first visible element with a `data-k` key = message index, and its offset) is put back after every change: a ResizeObserver catches growth or shrinking above or below, and full re-renders (`renderChat`, agent view refresh) go through `preserve()`. A floating "↓ New messages N" pill (or "↓ Jump to latest" for a live partial) sits above the composer; clicking it or sending a typed message jumps to the bottom. Per-chat saved positions (5.4) now store the anchor and come back with the background chat's new replies counted on the pill. Bug found on the way: the saved position measured `#messages` instead of the real scroller `#scroll`, so it always looked "at the bottom" and was never kept. Tests: `tests/scroll_checks.py` (run by `ui_smoke_test.py`: 11 main-chat + 4 agent-view checks; by `phone_ui_test.py`: the same 11 in the phone layout + pill size). |
+| 7.2 TTS crash | pending | |
+| 7.3 In-app updates | pending | |
+| 7.4 Release 1.4.0 | pending | |
+
+## Round 7 decisions / notes
+- The deadline "stop starting new items after 11:17" was read as 11:17 on 2026-12-01: the round started at 23:17 on 2026-11-30.
+- 7.1: jumps to the bottom are instant, not smooth. A smooth scroll's own scroll events look like the user scrolling up, content arriving mid-animation races it, and hidden test windows don't animate at all. The `scroll-behavior: smooth` CSS on `#scroll` was removed for the same reason.
