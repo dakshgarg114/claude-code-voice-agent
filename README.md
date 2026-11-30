@@ -1,6 +1,5 @@
 # CVA: Claude Code Voice Agent
 
-[![CI](https://github.com/dakshgarg114/claude-code-voice-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/dakshgarg114/claude-code-voice-agent/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 Talk to [Claude Code](https://docs.claude.com/en/docs/claude-code) on your Mac, hands-free, and hear it
@@ -180,8 +179,8 @@ status and open the right page in System Settings.
 ## Development
 
 - Tests live in `tests/` (see [tests/README.md](tests/README.md)). Most run offline with fake Claude clients,
-  muted audio, no mic and no screen access. A few "live" tests make small requests with Claude Haiku. CI
-  runs the light ones on every push (`tests/run_ci.py`).
+  muted audio, no mic and no screen access. A few "live" tests make small requests with Claude Haiku. The light
+  ones (`tests/run_ci.py`) are what CI runs; the workflow is in [docs/ci](docs/ci).
 - `docs/` has notes on phone access, vocabulary matching, Remote Control and the planned in-app updater.
   `docs/dev-history/` has the build plans and progress notes from each development round.
 - See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) and [CHANGELOG.md](CHANGELOG.md).
