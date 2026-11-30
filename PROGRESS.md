@@ -303,7 +303,7 @@ All ten round 4 items are built, tested and committed: helpers now keep running 
 
 # Round 5 (BUILD_PLAN_5.md)
 
-Status line: in progress (started 2026-11-29 22:31). One line per item, so it can be read aloud. Status: todo / in progress / done / blocked.
+Status line: all 14 round-5 items are done and committed (2026-11-29 22:31 to 2026-11-30 ~12:00; one usage-limit stop overnight). 5.11 needs one manual check by you (the permission prompt naming CVA). Nothing is blocked. One line per item, so it can be read aloud.
 
 | Item | Status | What changed / how verified |
 |---|---|---|
@@ -345,3 +345,37 @@ Status line: in progress (started 2026-11-29 22:31). One line per item, so it ca
 - 5.2: the Silero VAD is only unloaded while the mic is closed. While the mic is open, the VAD is what notices you talking, so unloading it would need a second detector; it is a few MB, so it stays.
 - 5.3: RNNoise steers only the VAD; Parakeet gets the original audio (measured: denoising the STT input too made the word error rate worse). `denoise_stt` exists on the Listener for experiments but has no setting.
 - 5.4: a chat's Stop button interrupts that chat's current turn and clears its queue and popups, but leaves its helpers running (they have their own Stop in the Agents panel). Legacy helpers without a chat id show in every chat. Popups from a chat that isn't on screen wait up to 6 hours (nobody is looking at them) instead of the usual timeout. The running-chats limit counts Claude processes; a chat over the limit waits, it is never refused.
+
+## Round 5 tests (all passing at the end)
+| Test | What it covers |
+|---|---|
+| `tests/round5_test.py` | offline, by group: `memory` (5.1 cache caps, shared TTS), `unload` (5.2), `noise` (5.3), `nested` (5.5 race, names; 5.6 helper model), `tools` (5.7 labels, result attach), `catalog` (5.9), `vocabulary` (5.10): 87 checks |
+| `tests/chats_test.py` | 5.4 background chats, 5.6 model picker / slash commands / compaction, 5.9 tool set and MCP toggles, with a scripted fake Claude client: 41 checks |
+| `tests/memory_soak.py`, `tests/engine_soak.py` | 5.1 memory over time (raw vs fixed; 11-minute engine soak) |
+| `tests/unload_test.py` | 5.2 unload/reload with real models, RAM and reload latency |
+| `tests/noise_test.py` | 5.3 VAD false triggers and WER with noise reduction on/off (5 noises x 2 SNRs) |
+| `tests/shared_tts_live_test.py`, `chats_live_test.py`, `nested_live_test.py`, `model_live_test.py`, `grep_live_test.py` | live (haiku): one shared TTS server; two chats at once; nested helper tree; model switch in place and /context; Grep in a CVA session |
+| `tests/ui_smoke_test.py` ROUND 5 | sidebar dots/badges/status/Stop/toasts/drafts/shortcuts, model picker and slash menu, tool cards, settings tabs, Tools tab (45 checks) |
+| `tests/phone_ui_test.py` | phone layout still 46/46 with the new controls |
+| `tests/release_check.py --dist build/r5-release --no-dmg --offline` | 5.11 release test build: 27/27 incl. the native launcher checks |
+| Earlier rounds | all still pass (see the regression line below) |
+
+All silent: muted TTS, no mic, throwaway data dirs, hidden windows; live tests use claude-haiku-5-5 (one short Sonnet reply in the model test). `/Applications/CVA.app`, `dist/CVA.app`, `dist/Voice Agent Dev.app`, both running apps and their data dirs were not touched; test bundles were built into `build/`.
+
+## How to test round 5 (for you)
+1. **Get the new Dev build:** quit the dev app, then in the repo run `./build_app.sh` and open `dist/CVA Dev.app`. It now has a native launcher, so macOS asks for permissions for **"CVA Dev"**, not "python3.12". Expect a microphone prompt and, the first time, a Desktop-folder prompt (its code lives on your Desktop): allow both. **Afterwards, remove the old "python3.12" entries** in System Settings > Privacy & Security > Accessibility (and Microphone, Automation, Screen Recording if listed), and add CVA there instead when you need it.
+2. **Check the permission names (5.11, needs your click):** open `build/r5-bundles/CVA Dev.app` (or the new dist build), turn the mic on, and check that the prompt says "CVA Dev" would like to access the microphone. In System Settings > Privacy & Security > Microphone the entry is "CVA Dev". For the release: `scripts/release.sh --install /Applications --open` (it quits and backs up the old CVA first), then the same check for "CVA". Write the result in PROGRESS.md.
+3. **Memory (5.1/5.2):** after a long session, `footprint $(pgrep -f "MacOS/CVA Dev")` should stay around 1.5–2.5 GB (it was 12 GB). Leave it idle 5 minutes: it drops to about 0.3 GB, plus the Claude processes. Then just talk: the first sentence still comes through. Settings > Advanced > Unload voice models after.
+4. **Noise (5.3):** with a fan or typing nearby, it should start listening less often by mistake. Settings > Audio > Noise reduction is on by default.
+5. **Background chats (5.4):** ask something slow ("run sleep 20 then tell me a joke"), press ⌘N and ask something else. The first chat gets a green dot, then an unread count and a toast, and it never speaks. Opening it shows the reply. Try ⌘1/⌘2, ⌘[ ⌘], the Stop button on a working chat, and "what's happening in my other chats?". Quit while a chat is working and reopen: it carries on.
+6. **Nested helpers (5.5):** "start a coordinator helper that starts two helpers, one finds an owl fact, the other waits 20 seconds and writes an owl poem, and reports both". The coordinator stays "Waiting for poet" until both are done, then reports once.
+7. **Model and commands (5.6):** the ✦ chip by the composer switches the model (the next reply uses it, same conversation). Type `/` for commands: `/context`, `/compact`, `/usage`, `/clear`, your skills. Say "switch to Haiku" or "compact this chat".
+8. **Tool activity (5.7):** ask for something that runs a few commands. You see "Ran 3 commands" (click to expand, click a row for its input and output), errors in red, and "Not allowed: …" when you refuse a tool.
+9. **Settings tabs and Tools (5.8/5.9):** Settings has General / Audio / Recording / Permissions & Security / Tools / Advanced. The Tools tab lists every tool (Grep now works) and your MCP servers with their status. Turn one off and Claude won't have it.
+10. **Vocabulary (5.10):** say "clawed code" or "C V A": it's written as Claude Code / CVA. Settings > Audio > Fix near-misses.
+11. **Release script (5.12):** `scripts/release.sh --help`. To update the installed app: `scripts/release.sh --version 1.2.0 --install /Applications --open`. To install on another Mac: `--remote you@other-mac.local` (turn on Remote Login there first).
+12. **Open-source export (5.13):** look through `~/Desktop/Research/claude-voice-agent-public` (one commit). Before publishing, replace `YOUR_GITHUB_USER` and decide the LICENSE holder name (see the privacy report). Then create the GitHub repo yourself and push.
+13. **Orchestrator kit (5.14):** `~/Desktop/Research/cva-orchestrator-kit`. Follow "Moving your live workspace into the orchestrator kit" above, then point CVA at it in Settings > General.
+
+## Round 5 spoken summary
+All fourteen round five items are done: the 12 gigabyte memory leak is fixed and the voice models unload when idle, chats keep working in the background with a sidebar that shows what each is doing, there's noise reduction, a model picker with slash commands, readable tool activity, settings in tabs with a Tools tab, smarter vocabulary, a release script, and the open-source export and orchestrator kit are ready to review. To try it, run build app and open CVA Dev; macOS will ask for permissions for CVA Dev now instead of python, so please allow them and remove the old python entries.
