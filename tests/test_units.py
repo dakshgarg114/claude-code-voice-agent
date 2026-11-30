@@ -114,12 +114,16 @@ UNFINISHED = [
 
 FINISHED = [
     "", "   ", "yes", "Yes.", "no", "No.", "okay", "Okay.", "thanks", "Thanks!", "stop",
-    "Stop.", "thank you", "What time is it?", "Can you open the?", "Is it and?",
+    "Stop.", "thank you", "What time is it?", "What is it for?", "Who did you go with?",
     "Open the file.", "Run the tests.", "I think so.", "I hope so.", "I like that.",
     "What's that?", "Fix that.", "Go ahead.", "Turn it on.", "That's all for now.",
     "Read me the latest email.", "How are you doing today", "Please delete it.",
     "Sure.", "Yes I do.", "I can.", "It is.", "Hold on.",
 ]
+
+
+# 6.6: speech recognition adds "?" to a paused yes/no question; ending on "the" is unfinished anyway
+UNFINISHED += ["Can you open the?", "Is it and?", "Can you check the weather for?"]
 
 
 def test_seems_unfinished():

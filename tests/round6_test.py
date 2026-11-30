@@ -228,6 +228,53 @@ def phone_voice_setting():
     check("6.5 voice: LAN needs the popup", len(e.prompts) == n + 1 and e.prompts[-1]["tool"] == "phone_network", e.prompts[-1:])
 
 
+# ---------------------------------------------------------------- 6.6 smart end of turn
+
+@group
+def smart_turn():
+    """Synthetic sentences with a 1.8 s pause in the middle, through the real Listener (Silero VAD),
+    Parakeet and the turn-end policy, as the app does it (1.0 s pause to send)."""
+    import numpy as np
+    import soundfile as sf
+    import voice_agent as va
+    from turn_end import TurnEndPolicy, seems_unfinished
+    import engine as E
+    from make_echo_fixtures import TURNS
+    check("6.6 smart end of turn is on by default", E.DEFAULT_SETTINGS["smart_turn"] is True)
+    stt = va.Transcriber()
+    results = {}
+    for smart in (True, False):
+        for name, (_, _, want) in TURNS.items():
+            audio, sr = sf.read(ROOT / "tests" / "audio" / f"{name}.wav", dtype="float32")
+            turns, pauses = [], []
+
+            def needed(a):
+                text = stt.transcribe(a)
+                secs = TurnEndPolicy(1.0, smart=True).needed_silence(text)
+                pauses.append((text, secs))
+                return secs
+            lis = va.Listener(lambda a: turns.append(stt.transcribe(a)), 1.0, lambda: False, on_speech_start=lambda: None,
+                              needed_silence=needed if smart else None)
+            lis.stream = object()
+            t0 = 1000.0
+            for j in range(0, len(audio) - 512 + 1, 512):
+                lis.process(audio[j:j + 512], t0 + (j + 512) / sr)
+            results[(name, smart)] = (turns, pauses)
+            if smart:
+                ok = len(turns) == (1 if want == "wait" else 2)
+                check(f"6.6 smart on: '{name}' -> {'one turn (waited)' if want == 'wait' else 'two turns'}", ok, (turns, pauses))
+    cut = sum(1 for (n, sm), (t, _) in results.items() if not sm and TURNS[n][2] == "wait" and len(t) > 1)
+    waits = sum(1 for n in TURNS if TURNS[n][2] == "wait")
+    check(f"6.6 with it off, {cut}/{waits} of the unfinished sentences are cut in two (what you hit)", cut >= waits - 1, cut)
+    for t in ("Open the file called", "Send a message saying", "Compare it with", "Show me everything except"):
+        check(f"6.6 sounds unfinished: {t!r}", seems_unfinished(t + "."))
+    for t in ("Can you check the weather for?", "Remind me too.", "Tell her that the file is called"):
+        check(f"6.6 sounds unfinished (speech-recognition punctuation): {t!r}", seems_unfinished(t))
+    for t in ("What time is it?", "Turn off the lights.", "Thanks.", "I think so.", "Call him.", "What is it for?",
+              "Who did you go with?", "Where is it from?", "Can you help?", "Me too.", "I love you too."):
+        check(f"6.6 sounds finished: {t!r}", not seems_unfinished(t))
+
+
 def main():
     want = [a for a in sys.argv[1:] if not a.startswith("-")] or list(GROUPS)
     for name in want:

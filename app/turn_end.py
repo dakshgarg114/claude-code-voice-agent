@@ -27,7 +27,26 @@ TRAILING_WORDS = {
     "is", "are", "was", "were", "am", "be", "been", "being", "can", "could", "should",
     "would", "will", "shall", "may", "might", "must", "do", "does", "did", "have", "has",
     "had", "gonna", "wanna", "let's",
+    # 6.6: words that announce what comes next ("the file called", "a message saying", "everything except")
+    "called", "named", "titled", "saying", "except", "including", "excluding", "versus", "vs", "until",
+    "till", "unlike", "besides", "regarding", "concerning", "against", "among", "across", "along",
+    "during", "within", "beyond", "upon", "whereas",
 }
+
+# 6.6: speech recognition adds "?" to a paused yes/no question ("Can you check the weather for?"). These
+# endings are unfinished even with a "?" ...
+STRONG_TRAILING = {
+    "uh", "um", "umm", "uhm", "erm", "er", "ah", "hmm", "mm", "and", "or", "but", "because", "so",
+    "the", "a", "an", "my", "your", "our", "their", "his", "its", "to", "of", "with", "for", "in", "on",
+    "at", "from", "about", "into", "by", "than", "if",
+}
+# ... unless it's a wh-question, where a final preposition is normal English ("What is it for?")
+WH_WORDS = {"what", "what's", "where", "where's", "who", "who's", "whom", "which", "how", "why"}
+PREPOSITIONS = {"to", "of", "with", "for", "in", "on", "at", "from", "about", "into", "by"}
+# 6.6: "remind me to ..." heard as "remind me too": these verbs + a pronoun + "too" are unfinished
+TO_VERBS = {"remind", "ask", "want", "need", "expect", "invite", "teach", "help", "get", "allow",
+            "encourage", "tell", "wants", "needs", "asked", "told"}
+PRONOUNS = {"me", "him", "her", "them", "us", "you", "it"}
 
 TRAILING_PHRASES = {
     ("you", "know"), ("i", "mean"), ("kind", "of"), ("sort", "of"), ("and", "then"),
@@ -84,7 +103,12 @@ def seems_unfinished(text: str) -> bool:
     if not t:
         return False
     if t.endswith("?"):
-        return False
+        qw = _WORD_RX.findall(t)
+        if not qw or qw[-1] not in STRONG_TRAILING:
+            return False
+        if qw[-1] in PREPOSITIONS and any(w in WH_WORDS for w in qw):
+            return False                     # "What is it for?", "Who did you go with?"
+        return True                          # "Can you check the weather for?"
     if t.endswith("...") or t.endswith("…") or t[-1] in ",-–—:;&+/":
         return True
     t = t.rstrip(".!;\"') ")
@@ -95,6 +119,8 @@ def seems_unfinished(text: str) -> bool:
         return False
     if " ".join(words) in SHORT_COMPLETE:
         return False
+    if len(words) >= 3 and words[-1] == "too" and words[-2] in PRONOUNS and words[-3] in TO_VERBS:
+        return True                          # "Remind me too." = "Remind me to ..." (6.6)
     for n in (4, 3, 2):
         if len(words) >= n and tuple(words[-n:]) in COMPLETE_ENDINGS:
             return False
