@@ -358,7 +358,9 @@ Status line: all 14 round-5 items are done and committed (2026-11-29 22:31 to 20
 | `tests/ui_smoke_test.py` ROUND 5 | sidebar dots/badges/status/Stop/toasts/drafts/shortcuts, model picker and slash menu, tool cards, settings tabs, Tools tab (45 checks) |
 | `tests/phone_ui_test.py` | phone layout still 46/46 with the new controls |
 | `tests/release_check.py --dist build/r5-release --no-dmg --offline` | 5.11 release test build: 27/27 incl. the native launcher checks |
-| Earlier rounds | all still pass (see the regression line below) |
+| Earlier rounds | all still pass (regression below) |
+
+**Final regression (2026-11-30, `build/r5/regression.log`):** test_units 12/12, round4 98/98, round5 87/87, chats 41/41, detached 34/34, aec 37/37, phone ALL PASS, library 12/12, wizard 13/13, workspace_change ALL PASS, release_paths 13/13, device_follow, listener, offline (2 turns), UI smoke OK + wizard PASS, phone UI 46/46 + 4/4; live: engine, popup, mode, app_info, app_control, replay, voice_input, orchestrator (all scenarios), restart, warm-up, schedules, shared TTS, chats 7/7, nested 8/8, model 6/6, grep 4/4. Two tests needed updating for round 5, not the app: `mode_test` read the typing flag as the last element of the client key (5.9 had appended the tool set after it; the flag is last again), and `orchestrator_test` looked for "spawn_agent" in the tool line's text (now "Start helper 'calc'"; it checks the raw `tool` name). The dev app still starts from source (`VOICE_AGENT_LAUNCH_CHECK=1 .venv/bin/python app/main.py` → "LAUNCH CHECK OK CVA Dev").
 
 All silent: muted TTS, no mic, throwaway data dirs, hidden windows; live tests use claude-haiku-5-5 (one short Sonnet reply in the model test). `/Applications/CVA.app`, `dist/CVA.app`, `dist/Voice Agent Dev.app`, both running apps and their data dirs were not touched; test bundles were built into `build/`.
 

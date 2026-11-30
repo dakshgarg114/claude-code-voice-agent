@@ -1031,7 +1031,8 @@ class Engine:
     def _client_key(self):
         s = self.settings
         return (self.chat["id"], self.chat["cwd"], bool(s["mute"]), tuple(s["allow"]),
-                bool(s.get("full_access")), self.typing(), tuple(sorted(s.get("disabled_tools") or [])))   # 5.6: the model is switched live (set_model)
+                bool(s.get("full_access")), tuple(sorted(s.get("disabled_tools") or [])),
+                self.typing())   # (typing stays last: tests read client_key[-1])   # 5.6: the model is switched live (set_model)
 
     def typing(self) -> bool:
         """R8: typing mode: no mic, no speech, written replies."""

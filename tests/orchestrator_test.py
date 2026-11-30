@@ -229,7 +229,7 @@ def test_limit():
     print("\n=== limit ===")
     eng, events = engine_test.run([ASK], settings={"max_agents": 0}, answer=lambda p: True)
     prompts = [e for e in events if e["type"] == "prompt"]
-    tools = [e["message"]["text"] for e in events
+    tools = [(e["message"].get("tool") or e["message"]["text"]) for e in events   # 5.7: raw name in "tool"
              if e["type"] == "message" and e["message"].get("kind") == "tool"]
     return {
         "spawn_agent was called": any("spawn_agent" in t for t in tools),
