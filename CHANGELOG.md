@@ -2,6 +2,25 @@
 
 CVA is built in rounds; each round's plan and detailed notes are in [docs/dev-history](docs/dev-history).
 
+## 1.4.0 (round 7)
+
+- **In-app updates.** CVA checks this repo's GitHub releases at launch and once a day (Settings > General >
+  Check for updates automatically, or the Check for updates button). A bar shows when a new version is out:
+  What's new, Update, Later, and Skip this version. Update downloads the release, checks its SHA-256, its
+  bundle id and its code signature, then quits, swaps the app (the old one is backed up, the last 3 kept) and
+  opens again. Chats, settings and running helpers are kept. Also by voice: "check for updates", "update
+  CVA" (asks first). **Coming from 1.3.0:** install 1.4.0 by hand once; later versions update from inside the app.
+- **The chat no longer jumps to the bottom while you read.** New messages, your live transcription and
+  Claude's replies only scroll the view when you're already at the bottom. Otherwise your place is kept and
+  a "↓ New messages" button (with a count) takes you down. This works the same in helper views, background
+  chats (their saved position now really is kept) and on the phone.
+- **Fixed the voice dying mid-session** ("SDK MCP server 'kokoro-tts' stopped: Attempted to exit a cancel
+  scope…"). The voice connection was opened inside a tool call and broke that call's cancel scope. If the
+  voice server or its process fails anyway, it is restarted, the speech is retried once, and a short note
+  says so.
+- `scripts/release.sh --dmg` also writes the release assets `CVA.app.zip` and `SHA256SUMS.txt`. App backups
+  made when installing are pruned correctly (the newest backup was the one deleted).
+
 ## 1.3.0 (round 6)
 
 - **Barge-in on the Mac's speakers no longer triggers on CVA's own voice.** The TTS server now tells the app

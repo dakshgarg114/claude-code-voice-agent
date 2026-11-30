@@ -199,6 +199,35 @@ def dmg_checks():
           not pyc and sig.returncode == 0, f"{pyc} {sig.stderr[-200:]}")
 
 
+def asset_checks():
+    """7.3/7.4: the release assets the in-app updater downloads: CVA.app.zip and SHA256SUMS.txt (and CVA.dmg),
+    checked the way app/updater.py checks them."""
+    sys.path.insert(0, str(ROOT / "app"))
+    import updater
+    d = _dist()
+    zp, sp = d / "CVA.app.zip", d / "SHA256SUMS.txt"
+    check("assets: CVA.app.zip and SHA256SUMS.txt exist", zp.is_file() and sp.is_file())
+    if not (zp.is_file() and sp.is_file()):
+        return
+    sums = updater.parse_sums(sp.read_text())
+    names = ["CVA.app.zip"] + (["CVA.dmg"] if DMG.is_file() else [])
+    bad = [n for n in names if sums.get(n) != updater.sha256_file(d / n)]
+    check("assets: SHA256SUMS.txt matches every asset (updater format)", not bad and set(sums) == set(names), bad or sorted(sums))
+    tmp = Path(tempfile.mkdtemp(prefix="cva-assets-"))
+    temps.append(tmp)
+    subprocess.run(["ditto", "-x", "-k", str(zp), str(tmp)], check=True)
+    version = plistlib.loads((APP / "Contents" / "Info.plist").read_bytes()).get("CFBundleShortVersionString")
+    try:
+        updater.Updater.verify_app(tmp / "CVA.app", version)
+        err = None
+    except updater.UpdateError as e:
+        err = str(e)
+    check(f"assets: the zipped app passes the updater's checks (local.cva, {version}, signature)", err is None, err)
+    res = APP / "Contents" / "Resources"
+    check("assets: the bundle has the 7.x code (updater, mcp_guard, follow.js, update.js)",
+          all((res / p).is_file() for p in ("app/updater.py", "app/mcp_guard.py", "app/ui/follow.js", "app/ui/update.js")))
+
+
 def main() -> int:
     if not APP.exists():
         print(f"Missing {APP}: run ./build_release.sh first")
@@ -226,6 +255,8 @@ def main() -> int:
               not pyc and sig.returncode == 0, str(pyc))
         if DO_DMG:
             dmg_checks()
+        if (_dist() / "CVA.app.zip").exists() or "--assets" in sys.argv:
+            asset_checks()
     finally:
         for t in temps:
             shutil.rmtree(t, ignore_errors=True)
