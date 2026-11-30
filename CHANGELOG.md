@@ -2,6 +2,14 @@
 
 CVA is built in rounds; each round's plan and detailed notes are in [docs/dev-history](docs/dev-history).
 
+## Unreleased (round 7b, no new app version)
+
+- **One-line Terminal installer** (`install.sh`): `curl -fsSL https://raw.githubusercontent.com/dakshgarg114/claude-code-voice-agent/main/install.sh | bash`.
+  It checks the Mac, downloads the latest release's `CVA.app.zip`, verifies the SHA-256, bundle id and code
+  signature, quits and backs up a running CVA, installs without the Gatekeeper "Not Opened" step and opens it.
+  Also `--version`, `--dir`, `--no-open`, `--force`, `--uninstall` and `--uninstall --purge`.
+- **A new README** for first-time visitors, plus `docs/settings.md` and `docs/barge-in.md`.
+
 ## 1.4.0 (round 7)
 
 - **In-app updates.** CVA checks this repo's GitHub releases at launch and once a day (Settings > General >
