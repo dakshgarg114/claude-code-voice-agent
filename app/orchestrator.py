@@ -47,6 +47,10 @@ ROOT_NAME = "orchestrator"
 USER = "user"            # R4: the user, writing to an agent directly from its agent view
 USER_TAG = "[Message from the user directly, not from the orchestrator]"
 ACTIVE = ("waiting_approval", "running", "idle")
+FINISHED = ("done", "error", "stopped")      # 8.3: these can be archived
+MAX_RETRIES = 3                              # 8.3: a runner whose CLI dies mid-turn is resumed this often
+RETRY_PROMPT = ("[Your Claude Code process stopped unexpectedly and the app restarted it (retry {n} of {max}). "
+                "Continue where you left off; when you're done, end with your result as usual.]")
 MAX_LOG = 400
 RESULT_CHARS = 4000
 RUNNER = Path(__file__).resolve().parent / "agent_runner.py"
@@ -152,7 +156,7 @@ def load_agent_type(cwd, name: str) -> dict | None:
 class Agent:
     META = ("id", "name", "parent", "depth", "task", "why", "agent_type", "notify", "status", "activity",
             "result", "last_text", "created", "ended", "session_id", "reported", "turn_from", "cost",
-            "run_id", "handled", "archived", "paused", "chat_id", "model")
+            "run_id", "handled", "archived", "paused", "chat_id", "model", "archived_at", "retries")
 
     def __init__(self, aid, name, parent, depth, task, why, agent_type=None, notify=False):
         self.id, self.name, self.parent, self.depth = aid, name, parent, depth
@@ -178,7 +182,9 @@ class Agent:
         self.link = None                 # task reading the runner's socket
         self.writer = None
         self.token = None
-        self.archived = False
+        self.archived = False            # dropped from the tree (its chat was deleted / replaced)
+        self.archived_at = None          # 8.3: the user archived it (Agents > Archived; still openable)
+        self.retries = 0                 # 8.3: crash retries in a row (reset by a finished turn)
         self.paused = None               # 4.4: {"reset": epoch, "text"} while paused by a usage limit
         self.prompt_id = None            # an open "continue?" popup
         self.chat_id = None              # 5.4: the chat whose orchestrator (root) owns this tree
@@ -260,7 +266,8 @@ class Agent:
                 "activity": self.activity, "task": self.task, "why": self.why,
                 "result": self.result, "messages": self.main_messages(20), "created": self.created,
                 "ended": self.ended, "cost": round(self.cost, 4), "paused": self.paused,
-                "chat_id": self.chat_id, "model": self.model, "internal": self.internal()}
+                "chat_id": self.chat_id, "model": self.model, "internal": self.internal(),
+                "archived_at": self.archived_at, "retries": self.retries}
 
     def detail(self, name_of) -> dict:
         """R4: everything the agent view shows (the full transcript)."""
@@ -337,6 +344,65 @@ class AgentHub:
         except Exception as e:
             err = str(e)
         return {"ok": not err, **({"error": err} if err else {})}
+
+    # ------------------------------------------------------------ 8.3: archive
+
+    def _subtree(self, a: Agent) -> list:
+        out = [a]
+        for c in self._children(a.id):
+            out += self._subtree(c)
+        return out
+
+    def archive(self, agent_id: str, on: bool = True) -> dict:
+        """Archive (or unarchive) a finished helper and its helpers. Archived ones stay openable."""
+        a = self.agents.get(str(agent_id))
+        if not a:
+            return {"ok": False, "error": "No such agent."}
+        group = self._subtree(a) if on else [a] + [x for x in self._subtree(a)[1:] if x.archived_at]
+        if on and any(x.status not in FINISHED for x in group):
+            return {"ok": False, "error": "Only finished, failed or stopped agents (and their helpers) can be archived."}
+        if not on:                                   # unarchiving a child brings its archived parents back too
+            p = self.agents.get(a.parent)
+            while p is not None:
+                group.append(p)
+                p = self.agents.get(p.parent)
+        t = time.time()
+        for x in group:
+            x.archived_at = t if on else None
+        self._emit()
+        return {"ok": True, "count": len(group)}
+
+    def archive_finished(self, chat_id: str | None = None) -> dict:
+        """'Archive all finished': every top-level finished tree (of this chat) with nothing still working."""
+        n = 0
+        for a in list(self.agents.values()):
+            if a.archived_at or (chat_id and a.chat_id not in (None, chat_id)) or a.parent in self.agents:
+                continue
+            group = self._subtree(a)
+            if all(x.status in FINISHED for x in group):
+                t = time.time()
+                for x in group:
+                    if not x.archived_at:
+                        x.archived_at, n = t, n + 1
+        self._emit()
+        return {"ok": True, "count": n}
+
+    def delete(self, agent_id: str) -> dict:
+        """Delete an archived agent and its helpers for good (the UI asks first)."""
+        import shutil
+        a = self.agents.get(str(agent_id))
+        if not a:
+            return {"ok": False, "error": "No such agent."}
+        group = self._subtree(a)
+        if not a.archived_at or any(x.status not in FINISHED for x in group):
+            return {"ok": False, "error": "Archive it first (only finished agents can be deleted)."}
+        for x in group:
+            self.agents.pop(x.id, None)
+            self._saved.pop(x.id, None)
+            self._tools_cache.pop(x.id, None)
+            shutil.rmtree(self._adir(x), ignore_errors=True)
+        self._emit()
+        return {"ok": True, "count": len(group)}
 
     def stop_from_ui(self, agent_id: str) -> bool:
         if agent_id not in self.agents:
@@ -941,7 +1007,7 @@ class AgentHub:
                 except Exception:
                     traceback.print_exc()
         elif kind == "failed":
-            await self._fail(a, f"session stopped: {ev.get('error', '')}")
+            await self._crashed(a, f"session stopped: {ev.get('error', '')}")
 
     async def _answer_request(self, a: Agent, ev: dict):
         try:
@@ -1035,6 +1101,8 @@ class AgentHub:
         if ev.get("session_id"):
             a.session_id = ev["session_id"]
         a.cost += float(ev.get("cost") or 0)
+        if not ev.get("is_error"):
+            a.retries = 0                  # 8.3: a turn finished: the crash counter starts again
         if a.status not in ACTIVE:
             self._save(a)
             return
@@ -1072,12 +1140,21 @@ class AgentHub:
                 (getattr(self.engine, "usage_window", None) and self.engine.usage_window.state.get("reset"))
         limit["since"] = time.time()
         a.status, a.paused = "paused", limit
-        a.activity = f"paused: limit, resets {usage.fmt_time(limit.get('reset'))}"
+        a.activity = self.limit_activity(limit)
         a.log("note", f"Paused: usage limit. {limit.get('text', '')}".strip())
         self._emit()
         note = getattr(self.engine, "limit_note", None)
         if note:
             note(a.name, limit, speak=a.notify)
+
+    def limit_activity(self, limit: dict) -> str:
+        """8.3: "waiting for limit reset, resumes ~HH:MM" (auto resume on) or "..., then asks"."""
+        import usage
+        reset = (limit or {}).get("reset")
+        if (self.engine.settings or {}).get("auto_resume_after_limit"):
+            when = usage.fmt_time(float(reset) + usage.RESUME_DELAY) if reset else "later"
+            return f"waiting for limit reset, resumes ~{when}"
+        return f"waiting for limit reset ({usage.fmt_time(reset)}), then asks you"
 
     async def resume_paused(self, a: Agent):
         """4.4: the usage limit has reset: carry on where it stopped."""
@@ -1099,12 +1176,42 @@ class AgentHub:
         lt = st.get("last_turn")
         if lt and lt.get("n", 0) > a.handled:
             await self._on_result(a, {**lt, "session_id": st.get("session_id"), "cost": 0})
-        if a.run_id == run_id:
+        current = a.run_id == run_id
+        if current:
             a.run_id, a.proc, a.writer = None, None, None
-        if a.status == "running" and st.get("phase") not in ("exited", "stopped"):
+        if current and a.status == "running" and st.get("phase") not in ("exited", "stopped"):
             why = st.get("error") or "its process stopped unexpectedly"
-            await self._fail(a, f"session stopped: {why}")
+            await self._crashed(a, f"session stopped: {why}", st.get("session_id"))
         self._save(a)
+
+    async def _crashed(self, a: Agent, why: str, session_id: str | None = None):
+        """8.3: the CLI process died mid-turn: resume the same session (up to MAX_RETRIES in a row), like
+        the old builder supervisor; after that it's a failure."""
+        if a.status not in ("running", "idle") or a.retries >= MAX_RETRIES:
+            await self._fail(a, why + (f" (after {a.retries} retries)" if a.retries else ""))
+            return
+        if not session_id and a.run_id:
+            session_id = (self._runner_state(a) or {}).get("session_id")
+        a.session_id = a.session_id or session_id
+        if a.run_id:                       # let the dead run go now, so its exit isn't counted twice
+            a.run_id, a.writer, a.proc = None, None, None
+        a.retries += 1
+        n = a.retries
+        a.status, a.activity = "running", f"Restarting after a crash ({n}/{MAX_RETRIES})…"
+        a.log("note", f"{why}. Restarting it (retry {n} of {MAX_RETRIES}).")
+        self._emit()
+
+        async def again():
+            await asyncio.sleep(min(30, 5 * n))
+            async with a.lock:
+                if a.status != "running" or a.retries != n:
+                    return
+                await self._close(a)
+                if a.session_id:
+                    await self._query(a, RETRY_PROMPT.format(n=n, max=MAX_RETRIES))
+                else:
+                    await self._query(a, f"Your task (from {self._name_of(a.parent)}):\n{a.task}")
+        asyncio.get_running_loop().create_task(again())
 
     async def _flush_inbox(self, a: Agent):
         """5.5: send the messages that arrived while the agent was mid-turn as its next turn."""

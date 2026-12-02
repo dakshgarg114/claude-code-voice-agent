@@ -7,6 +7,7 @@ What it does depends on words in each query:
   HUB:<tool>     call a hub tool (e.g. HUB:list_agents) through the runner and report the answer
   SUB            start an internal sub-agent (Task tool_use, inner messages, its result)
   BGSUB          start a background sub-agent that finishes later (task_started / task_notification)
+  CRASH          (8.3) the CLI "dies" mid-turn: receive_messages raises; CRASHALWAYS does it on resumes too
   anything else  answer "done: <text>"
 Resumed sessions (options.resume) answer "resumed <session>: <text>".
 """
@@ -104,9 +105,19 @@ class FakeClient:
             await put(UserMessage(content=[ToolResultBlock(tool_use_id=tid, content="There are 7 files.")]))
             await put(self._result("the sub-agent counted 7 files"))
             return
+        if "CRASHALWAYS" in text and not self.resumed:
+            self.session = "fake-crashalways-" + uuid.uuid4().hex[:6]
+        if ("CRASH" in text and not self.resumed) or "crashalways" in self.session:
+            await put(SystemMessage(subtype="init", data={"session_id": self.session}))
+            await asyncio.sleep(0.2)
+            await put(RuntimeError("Command failed with exit code 1 (fake CLI crash)"))
+            return
         prefix = f"resumed {self.session}: " if self.resumed else "done: "
         await put(self._result(prefix + text[:200]))
 
     async def receive_messages(self):
         while True:
-            yield await self.q.get()
+            m = await self.q.get()
+            if isinstance(m, Exception):
+                raise m
+            yield m

@@ -117,6 +117,28 @@ def group_connectors():
           in (ROOT / "app" / "engine.py").read_text())
 
 
+# ------------------------------------------------------------------ 8.3 archive (UI wiring; behaviour is in detached_test.py)
+
+def group_archive():
+    js = (ROOT / "app" / "ui" / "agents.js").read_text()
+    check("8.3 Agents tab: Archive, Unarchive, Delete (confirm), Archive all finished, Archived filter",
+          all(w in js for w in ("archive_agent", "delete_agent", "archive_finished_agents", "confirm(",
+                                "Archive all finished", "Archived (", "agentsShown")))
+    main_py = (ROOT / "app" / "main.py").read_text()
+    check("8.3 API", all(f"def {n}" in main_py for n in ("archive_agent", "archive_finished_agents", "delete_agent")))
+    import orchestrator
+    import usage
+    check("8.3 resume ~3 minutes after the reset, max 3 crash retries, no turn cap",
+          usage.RESUME_DELAY == 180 and orchestrator.MAX_RETRIES == 3
+          and "max_turns" not in (ROOT / "app" / "agent_runner.py").read_text())
+    hub = orchestrator.AgentHub(SimpleNamespace(settings={"auto_resume_after_limit": True}, agents_dir=DATA / "ag"))
+    on = hub.limit_activity({"reset": time.time() + 3600})
+    hub.engine.settings["auto_resume_after_limit"] = False
+    off = hub.limit_activity({"reset": time.time() + 3600})
+    check("8.3 status 'waiting for limit reset, resumes ~HH:MM' (or 'then asks you' with auto resume off)",
+          on.startswith("waiting for limit reset, resumes ~") and "then asks you" in off, (on, off))
+
+
 def group_live_connectors():
     """Not run by default: starts the bundled CLI twice (no prompt, no usage) and compares MCP status."""
     async def run(env):
@@ -134,7 +156,7 @@ def group_live_connectors():
     check("8.2 live: no claudeai-scope servers with CVA's env", not any(s == "claudeai" for _, s in off), off)
 
 
-GROUPS = {"context": group_context, "connectors": group_connectors}
+GROUPS = {"context": group_context, "connectors": group_connectors, "archive": group_archive}
 LIVE = {"live_connectors": group_live_connectors}
 
 

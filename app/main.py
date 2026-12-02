@@ -189,6 +189,15 @@ class Api:
     def stop_agent(self, agent_id):
         return self._engine.hub.stop_from_ui(str(agent_id))
 
+    def archive_agent(self, agent_id, on=True):    # 8.3: Agents > Archive / Unarchive
+        return self._engine.hub.archive(str(agent_id), bool(on))
+
+    def archive_finished_agents(self):            # 8.3: "Archive all finished" (this chat's helpers)
+        return self._engine.hub.archive_finished(self._engine.chat.get("id"))
+
+    def delete_agent(self, agent_id):              # 8.3: archived only; the UI asks first
+        return self._engine.hub.delete(str(agent_id))
+
     def get_agents(self):
         return self._engine.hub.tree()
 

@@ -27,6 +27,9 @@ def is_limit_text(text: str) -> bool:
     return bool(text) and bool(LIMIT_RE.search(text)) and "limit" in text.lower()
 
 
+RESUME_DELAY = 180   # 4.4/8.3: seconds after a usage-limit reset before resuming (or asking)
+
+
 def parse_reset(text: str, now: float | None = None) -> float | None:
     """Unix time of the reset named in a limit message, or None."""
     m = _RESET_RE.search(text or "")

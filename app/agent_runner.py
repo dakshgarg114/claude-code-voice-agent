@@ -298,6 +298,8 @@ class Runner:
     def on_system(self, msg):
         data = getattr(msg, "data", None) or {}
         st = msg.subtype
+        if st == "init" and data.get("session_id") and data["session_id"] != self.state.get("session_id"):
+            self.save(session_id=data["session_id"])    # 8.3: known before the first result (crash retry)
         if st == "task_started":
             tid = data.get("task_id")
             if tid:

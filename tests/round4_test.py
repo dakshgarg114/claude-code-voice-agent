@@ -304,8 +304,8 @@ def limits():
           and eng.orch_paused["query"] == "find the three biggest files")
     reset = eng.orch_paused["reset"]
     on_loop(eng, eng._usage_tick, reset + 10)
-    check("4.4 nothing happens before reset + a minute", not eng.prompts and eng.orch_paused)
-    on_loop(eng, eng._usage_tick, reset + 61)
+    check("4.4 nothing happens before reset + the delay", not eng.prompts and eng.orch_paused)
+    on_loop(eng, eng._usage_tick, reset + __import__("engine").USAGE_RESUME_DELAY + 1)   # 8.3: ~3 minutes after
     time.sleep(0.2)
     pr = [p["data"] for p in eng.prompts.values()]
     check("4.4 auto-resume off: 'Usage limit has reset. Resume Orchestrator?' with a Resume button",
@@ -322,7 +322,7 @@ def limits():
     sent2 = []
     eng2.send_text = lambda text, via="text", audio=None: sent2.append((text, via))
     eng2.last_query = ("x", "background")
-    on_loop(eng2, eng2._orchestrator_paused, {"text": lim, "reset": time.time() - 100})
+    on_loop(eng2, eng2._orchestrator_paused, {"text": lim, "reset": time.time() - 300})
     on_loop(eng2, eng2._usage_tick)
     check("4.4 auto-resume on: resumes by itself, no popup, a note says so", not eng2.prompts and sent2
           and sent2[0][1] == "background" and any("Resuming Orchestrator" in m["text"] for m in eng2.chat["messages"]))

@@ -46,6 +46,14 @@
 .ag-stop { border: 1px solid var(--border); background: transparent; color: var(--ag-red); border-radius: 6px;
   font-size: 11px; padding: 2px 7px; cursor: pointer; flex: none; }
 .ag-stop:hover { background: var(--accent-soft); }
+.ag-act-btn { border: 1px solid var(--border); background: transparent; color: var(--text-3); border-radius: 6px; font-size: 11px; padding: 2px 7px; cursor: pointer; flex: none; }
+.ag-act-btn:hover { color: var(--text-2); border-color: var(--text-3); }
+.ag-act-btn.danger { color: var(--ag-red); }
+.ag-bar { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
+.ag-filter { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.ag-filter button { border: 0; background: transparent; color: var(--text-3); font-size: 12px; padding: 4px 9px; cursor: pointer; }
+.ag-filter button.on { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+.ag-card.archived { opacity: .85; }
 `;
   const style = document.createElement("style");
   style.textContent = css;
@@ -56,6 +64,11 @@
                   done: "done", error: "failed", stopped: "stopped", interrupted: "interrupted",
                   paused: "paused: limit" };
   const LIVE = ["waiting_approval", "running", "idle", "paused", "interrupted"];
+  const FINISHED = ["done", "error", "stopped"];
+  // 8.3: "active" shows helpers not archived; "archived" the ones the user archived (still openable)
+  window.AG_FILTER = window.AG_FILTER || "active";
+  window.agentsShown = (tree) => (tree || []).filter((a) => window.AG_FILTER === "archived" ? !!a.archived_at : !a.archived_at);
+  const agApi = () => window.pywebview && window.pywebview.api;
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   window.AGENT_LABEL = LABEL;
@@ -96,12 +109,31 @@
           <div class="ag-act">${esc(a.activity || "")}</div>
         </div>
         ${live ? `<button class="ag-stop" title="Stop this agent and its helpers">Stop</button>` : ""}
+        ${!live && FINISHED.includes(a.status) && !a.archived_at ? `<button class="ag-act-btn" data-arch="1" title="Move to Archived (with its helpers)">Archive</button>` : ""}
+        ${a.archived_at ? `<button class="ag-act-btn" data-arch="0" title="Back to the active list">Unarchive</button><button class="ag-act-btn danger" data-del title="Delete for good">Delete</button>` : ""}
       </div>`;
+    if (a.archived_at) li.querySelector(".ag-card").classList.add("archived");
     const c = li.querySelector(".ag-card");
     c.onclick = (e) => {
       if (e.target.closest(".ag-stop")) {
         e.target.disabled = true;
         window.pywebview && window.pywebview.api.stop_agent(a.id);
+        return;
+      }
+      const arch = e.target.closest("[data-arch]");
+      if (arch) {
+        arch.disabled = true;
+        Promise.resolve(agApi() && agApi().archive_agent(a.id, arch.dataset.arch === "1")).then((r) => {
+          if (r && !r.ok && window.toast) window.toast({ title: "Archive", text: r.error, failed: true });
+        });
+        return;
+      }
+      if (e.target.closest("[data-del]")) {
+        const n = countAll(kids, a.id);
+        if (!confirm(`Delete ${a.name}${n ? ` and its ${n} helper${n > 1 ? "s" : ""}` : ""} for good? Its transcript and result are removed.`)) return;
+        Promise.resolve(agApi() && agApi().delete_agent(a.id)).then((r) => {
+          if (r && !r.ok && window.toast) window.toast({ title: "Delete", text: r.error, failed: true });
+        });
         return;
       }
       if (e.target.closest(".ag-caret")) {
@@ -122,19 +154,34 @@
   window.renderAgents = function (container, tree) {
     if (!container) return;
     window.__agContainer = container;
-    tree = tree || [];
+    const all = tree || [];
+    const nArch = all.filter((a) => a.archived_at).length;
+    if (!nArch && window.AG_FILTER === "archived") window.AG_FILTER = "active";
+    tree = window.agentsShown(all);
     const wrap = document.createElement("div");
     wrap.className = "ag-wrap";
+    const nFinished = all.filter((a) => !a.archived_at && FINISHED.includes(a.status)).length;
+    const bar = `<div class="ag-bar">${nArch ? `<span class="ag-filter"><button data-filter="active" class="${window.AG_FILTER === "active" ? "on" : ""}">Active</button><button data-filter="archived" class="${window.AG_FILTER === "archived" ? "on" : ""}">Archived (${nArch})</button></span>` : ""}
+      <span style="flex:1"></span>${window.AG_FILTER === "active" && nFinished ? `<button class="ag-fullbtn" data-archall title="Archive every finished, failed or stopped helper tree">Archive all finished</button>` : ""}
+      ${tree.length ? `<button class="ag-fullbtn" data-full>⤢ Full tree</button>` : ""}</div>`;
+    const hook = () => {
+      wrap.querySelectorAll("[data-filter]").forEach((b) => b.onclick = () => { window.AG_FILTER = b.dataset.filter; window.renderAgents(container, window.AGENTS || []); });
+      const aa = wrap.querySelector("[data-archall]");
+      if (aa) aa.onclick = () => { aa.disabled = true; agApi() && agApi().archive_finished_agents(); };
+      const full = wrap.querySelector("[data-full]");
+      if (full) full.onclick = () => window.openFullTree && window.openFullTree();
+    };
     if (!tree.length) {
-      wrap.innerHTML = `<div class="ag-empty">No helper agents. Ask Claude to hand a long task to a helper.</div>`;
+      wrap.innerHTML = bar + `<div class="ag-empty">${window.AG_FILTER === "archived" ? "No archived helpers." : nArch ? "No active helpers. Archived ones are under Archived." : "No helper agents. Ask Claude to hand a long task to a helper."}</div>`;
+      hook();
       container.replaceChildren(wrap);
       return;
     }
-    wrap.innerHTML = `<div style="display:flex;justify-content:flex-end;margin-bottom:6px"><button class="ag-fullbtn" data-full>⤢ Full tree</button></div><div class="ag-legend">
+    wrap.innerHTML = bar + `<div class="ag-legend">
         <span><i class="ag-dot running"></i>working</span><span><i class="ag-dot done"></i>done / idle</span>
         <span><i class="ag-dot error"></i>failed</span><span><i class="ag-dot waiting_approval"></i>needs approval</span>
         <span><i class="ag-dot paused"></i>paused: limit</span></div>`;
-    wrap.querySelector("[data-full]").onclick = () => window.openFullTree && window.openFullTree();
+    hook();
     const kids = childrenMap(tree);
     const root = document.createElement("ul");
     root.className = "ag-tree";
@@ -403,7 +450,7 @@
 
   window.renderFullTree = function () {
     if (!el) return;
-    const tree = window.AGENTS || [];
+    const tree = window.agentsShown ? window.agentsShown(window.AGENTS || []) : (window.AGENTS || []);
     const ids = new Set(tree.map((a) => a.id));
     const kids = {};
     for (const a of tree) {

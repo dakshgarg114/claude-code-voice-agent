@@ -2408,7 +2408,7 @@ class Engine:
 
 MCP_FIRST_DELAY = 1.0        # 5.9: seconds after a session starts before asking for MCP status
 MCP_PENDING_RETRY = (2, 4, 8, 15)   # 6.7: ask again while any server is still "pending"
-USAGE_RESUME_DELAY = 60      # 4.4: seconds after the reset time before resuming (or asking)
+USAGE_RESUME_DELAY = usage.RESUME_DELAY   # 4.4/8.3: seconds after the reset before resuming (or asking)
 WARMUP_DELAY = 30            # 4.5: seconds after a reset before the warm-up "hi"
 WARMUP_RETRY = 600           # 4.5: at most one warm-up try per 10 minutes
 WARMUP_MODEL = "claude-haiku-5-5"   # the cheapest model

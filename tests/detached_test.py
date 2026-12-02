@@ -299,7 +299,7 @@ def limit():
           and a.paused.get("reset"), a.paused)
     check("4.3 rate-limit events reach the engine", any(i.get("status") == "rejected" for _, i in eng.rate_limits))
     check("4.4 a chat note is posted for the paused helper (not spoken: notify is off)",
-          eng.notes and eng.notes[0][0] == a.name and eng.notes[0][2] is False and "paused: limit" in a.activity)
+          eng.notes and eng.notes[0][0] == a.name and eng.notes[0][2] is False and "waiting for limit reset" in a.activity, a.activity)
     eng.call(eng.hub.resume_paused(a))
     ok = wait(lambda: a.status == "done", 10)
     check("4.4 resume_paused carries on in the same session", ok and "usage limit has reset" in (a.result or ""), a.result)
@@ -332,6 +332,52 @@ def archive():
     check("4.3 archived helpers aren't restored; ids stay unique", not eng2.hub.agents and eng2.hub.counter >= 1)
     b, _ = spawn(eng2, "hello")
     check("4.3 next id after a restart", b.id != a.id, b.id)
+    eng2.stop()
+
+
+@group
+def crash():
+    """8.3: the CLI dies mid-turn: the helper is resumed with --resume (same session), max 3 times."""
+    import orchestrator as orch
+    eng = FakeEngine(new_dir("crash"))
+    a, _ = spawn(eng, "CRASH once")
+    ok = wait(lambda: a.status == "done", 40)
+    check("8.3 a crashed helper is resumed in the same session and finishes", ok and a.retries == 0
+          and (a.result or "").startswith("resumed fake-") and "retry 1 of 3" in (a.result or ""), (a.status, a.result))
+    check("8.3 the crash and the restart are in its transcript",
+          any("Restarting it (retry 1 of 3)" in (m.get("text") or "") for m in a.messages))
+    b, _ = spawn(eng, "CRASHALWAYS", name="crashy")
+    ok = wait(lambda: b.status == "error", 90)
+    check("8.3 after 3 retries it fails (no endless loop)", ok and b.retries == orch.MAX_RETRIES
+          and "after 3 retries" in (b.activity or "") + (b.result or ""), (b.status, b.retries, b.activity))
+    eng.stop()
+
+
+@group
+def user_archive():
+    """8.3: Archive / Unarchive / Archive all finished / Delete, persisted across a restart."""
+    d = new_dir("user_archive")
+    eng = FakeEngine(d)
+    a, _ = spawn(eng, "hello", name="one")
+    b, _ = spawn(eng, "SLEEP:30 busy", name="two")
+    wait(lambda: a.status == "done", 10)
+    check("8.3 a working helper can't be archived", not eng.hub.archive(b.id)["ok"])
+    check("8.3 Archive a finished helper", eng.hub.archive(a.id)["ok"] and a.archived_at
+          and eng.hub.tree()[0].get("archived_at"))
+    eng.hub.archive(a.id, False)
+    check("8.3 Unarchive", a.archived_at is None)
+    r = eng.hub.archive_finished("c1")
+    check("8.3 Archive all finished skips working ones", r["count"] == 1 and a.archived_at and not b.archived_at, r)
+    eng.call(eng.hub._stop(b.id, "the user"))
+    eng.stop()
+    eng2 = FakeEngine(d)
+    eng2.call(eng2.hub.restore())
+    a2 = eng2.hub.agents.get(a.id)
+    check("8.3 archived state survives a restart (still openable)", a2 and a2.archived_at
+          and eng2.hub.detail(a.id) and eng2.hub.detail(a.id)["result"])
+    check("8.3 Delete needs it archived first", not eng2.hub.delete(b.id)["ok"])
+    check("8.3 Delete removes it and its folder", eng2.hub.delete(a.id)["ok"] and a.id not in eng2.hub.agents
+          and not (d / a.id).exists())
     eng2.stop()
 
 
