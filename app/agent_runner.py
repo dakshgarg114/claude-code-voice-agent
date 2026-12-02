@@ -40,6 +40,7 @@ from pathlib import Path
 IDLE_EXIT = float(os.environ.get("CVA_RUNNER_IDLE_EXIT", "120"))
 WAIT_APP = float(os.environ.get("CVA_RUNNER_WAIT_APP", "20"))
 SUB_TOOLS = ("Task", "Agent")
+MAX_BUFFER = 32 * 1024 * 1024        # 8.6 (same as voice_agent.MAX_BUFFER; this file runs on its own)
 TERMINAL = ("completed", "failed", "killed", "stopped", "error", "cancelled")
 
 LIMIT_RE = re.compile(r"(hit your|reached your|usage limit|\blimit reached)", re.I)
@@ -197,6 +198,7 @@ class Runner:
             can_use_tool=self.can_use_tool,
             env={"ENABLE_TOOL_SEARCH": "false", "ENABLE_CLAUDEAI_MCP_SERVERS": "false"},   # 8.2: no claude.ai connectors
             resume=self.state.get("session_id"),
+            max_buffer_size=MAX_BUFFER,      # 8.6: images and big tool results (the SDK default is 1 MB)
             permission_mode="bypassPermissions" if sp.get("full_access") else None,
         )
 

@@ -66,6 +66,7 @@ SAFE_TOOLS = {
 # ENABLE_TOOL_SEARCH: load the speak tool up front (saves a round trip per session).
 # 8.2: ENABLE_CLAUDEAI_MCP_SERVERS=false: no claude.ai connectors (Gmail, Claude Docs...) in CVA sessions;
 # the user's own servers (`claude mcp add`, user/project/local scope) still load.
+MAX_BUFFER = 32 * 1024 * 1024   # 8.6: the SDK's JSON line buffer (default 1 MB; a PNG read exceeded it)
 CLAUDE_ENV = {"ENABLE_TOOL_SEARCH": "false", "ENABLE_CLAUDEAI_MCP_SERVERS": "false"}
 
 VOICE_PROMPT = """\
@@ -709,6 +710,7 @@ def build_options(args, state_file: str, stop_file: str | None = None, resume: s
         allowed_tools=sorted(allowed),
         can_use_tool=can_use_tool,
         env=dict(CLAUDE_ENV),
+        max_buffer_size=MAX_BUFFER,   # 8.6: big tool results (images) overflowed the SDK's 1 MB default
         resume=resume,  # load the speak tool up front: saves a round trip per session
         permission_mode="bypassPermissions" if getattr(args, "full_access", False) else None,
     )

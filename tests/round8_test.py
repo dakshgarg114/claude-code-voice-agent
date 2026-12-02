@@ -252,6 +252,50 @@ def group_reserve():
           and "usage_reserve" in ui)
 
 
+# ------------------------------------------------------------------ 8.6 big messages
+
+def group_buffer():
+    import engine
+    import voice_agent as va
+    import agent_runner
+    args = SimpleNamespace(cwd="/tmp", model=None, allow=[], tts_dir=str(va.DEFAULT_TTS_DIR), mute_tts=True)
+    check("8.6 chats: max_buffer_size 32 MB", va.build_options(args, "/tmp/s.json").max_buffer_size == 32 * 2**20)
+    r = agent_runner.Runner.__new__(agent_runner.Runner)
+    r.spec, r.state = {"token": "t", "cwd": "/tmp", "id": "a1"}, {"session_id": None}
+    check("8.6 helpers: max_buffer_size 32 MB", r.options().max_buffer_size == 32 * 2**20)
+    eng, _ = loop_engine()
+    err = "Failed to decode JSON: JSON message exceeded maximum buffer size of 1048576 bytes"
+
+    class Dying:
+        async def receive_messages(self):
+            raise RuntimeError(err)
+            yield None
+
+        async def disconnect(self):
+            pass
+
+    def die():
+        c = Dying()
+        eng.active.client, eng.active.busy, eng.active.last_query = c, True, ("look at the screenshot", "user")
+        asyncio.run_coroutine_threadsafe(eng._in(eng.active, eng._read(c)), eng.loop).result(10)
+        time.sleep(0.2)
+        out = []
+        while not eng.active.turns.empty():
+            out.append(eng.active.turns.get_nowait())
+        return out
+    q = die()
+    notes = [m["text"] for m in eng.active.chat["messages"] if m.get("role") == "app"]
+    check("8.6 chat: a turn that dies on a big message is resumed (same chat, next turn uses --resume)",
+          q and "retry 1 of 3" in q[0][0] and "look at the screenshot" in q[0][0] and q[0][1] == "agent"
+          and eng.active.client is None and any("retry 1 of 3" in t for t in notes), q)
+    die(), die()
+    q = die()
+    errs = [m["text"] for m in eng.active.chat["messages"] if m.get("kind") == "error" and m.get("role") == "assistant"]
+    check("8.6 chat: after 3 retries it stops with the error", not q and errs and err in errs[-1], (q, errs[-1:]))
+    check("8.6 helpers: the same failure goes through the 8.3 crash retry (--resume)",
+          "await self._crashed(a, f\"session stopped:" in (ROOT / "app" / "orchestrator.py").read_text())
+
+
 def group_live_connectors():
     """Not run by default: starts the bundled CLI twice (no prompt, no usage) and compares MCP status."""
     async def run(env):
@@ -269,7 +313,7 @@ def group_live_connectors():
     check("8.2 live: no claudeai-scope servers with CVA's env", not any(s == "claudeai" for _, s in off), off)
 
 
-GROUPS = {"context": group_context, "connectors": group_connectors, "archive": group_archive, "reserve": group_reserve}
+GROUPS = {"context": group_context, "connectors": group_connectors, "archive": group_archive, "reserve": group_reserve, "buffer": group_buffer}
 LIVE = {"live_connectors": group_live_connectors}
 
 

@@ -98,6 +98,16 @@ DEFAULT_SETTINGS = {
     "usage_reserve": 80,         # 8.4: ask to pause agents at this % of the 5-hour limit (0 = off)
 }
 
+MAX_CHAT_RETRIES = 3     # 8.6
+
+
+async def _disconnect_quietly(client):
+    try:
+        await asyncio.wait_for(client.disconnect(), 5)
+    except BaseException:
+        pass
+
+
 def is_connector(server: dict) -> bool:
     """8.2: a claude.ai connector (scope "claudeai", or a "claude.ai ..." name)."""
     scope = str(server.get("scope") or "").lower().replace(".", "")
@@ -185,6 +195,7 @@ class ChatSession:
         self.last_active = time.time()
         self.waiting_slot = False    # 5.4: waiting for a free "running chats" slot
         self.held: list = []         # helper updates waiting for the current turn to end
+        self.crash_retries = 0       # 8.6: Claude Code stopped mid-turn: resumed this often in a row
 
     @property
     def id(self) -> str:
@@ -1720,11 +1731,25 @@ class Engine:
         except Exception as e:
             traceback.print_exc()
             if client is self.client:
-                self._add_message({"role": "assistant", "kind": "error", "text": f"Claude Code stopped: {e}"})
                 self.client = None
                 self.reader = None
-                if self.busy:
+                sess, was_busy = self._cur(), self.busy
+                if was_busy:
                     self._end_turn()
+                asyncio.get_running_loop().create_task(_disconnect_quietly(client))
+                # 8.6: a turn that died (e.g. a message over the SDK's buffer) is resumed in the same session
+                # (the next turn reconnects with --resume), up to MAX_CHAT_RETRIES times in a row
+                if was_busy and sess.crash_retries < MAX_CHAT_RETRIES:
+                    sess.crash_retries += 1
+                    n = sess.crash_retries
+                    self.note(f"Claude Code stopped ({str(e)[:160]}). Restarting it and carrying on "
+                              f"(retry {n} of {MAX_CHAT_RETRIES}).", kind="error")
+                    query, mode = self.last_query
+                    text = (f"[App note: your Claude Code process stopped unexpectedly and was restarted (retry {n} "
+                            f"of {MAX_CHAT_RETRIES}). Carry on where you left off] {query or ''}").strip()
+                    self.turns.put_nowait((text, "background" if mode == "background" else "agent", None))
+                else:
+                    self._add_message({"role": "assistant", "kind": "error", "text": f"Claude Code stopped: {e}"})
 
     def _handle(self, msg):
         from claude_agent_sdk import AssistantMessage, RateLimitEvent, ResultMessage, TextBlock, ToolUseBlock
@@ -1753,6 +1778,8 @@ class Engine:
                 self.emit({"type": "cli_info", **self.cli_info})
             return
         if isinstance(msg, ResultMessage):
+            if not msg.is_error:
+                self._cur().crash_retries = 0     # 8.6
             if msg.session_id:
                 if self.last_query[0].strip().lower().startswith("/clear") and \
                         self.chat.get("session_id") and msg.session_id != self.chat.get("session_id"):

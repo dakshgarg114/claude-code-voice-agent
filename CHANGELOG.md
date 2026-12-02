@@ -15,6 +15,8 @@ CVA is built in rounds; each round's plan and detailed notes are in [docs/dev-hi
 - **Durable helpers:** after a usage limit, helpers show "waiting for limit reset, resumes ~HH:MM" and carry on
   about 3 minutes after the reset (with "Resume automatically after a usage limit" on). A helper whose Claude
   Code process dies is resumed in the same session, up to 3 times.
+- **Big tool results** (for example reading an image) no longer stop a session ("JSON message exceeded maximum
+  buffer size"): the limit is 32 MB, and a chat or helper whose Claude Code process still stops is resumed.
 - **Usage reserve:** Settings > Advanced > "Ask when agents reach" (default 80% of the 5-hour limit). When
   helpers or background chats reach it, CVA asks once per window whether to pause them until the reset; they
   resume by themselves after it. Ignore the popup and they keep going.
