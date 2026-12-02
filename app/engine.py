@@ -95,6 +95,7 @@ DEFAULT_SETTINGS = {
     "update_skip": None,         # 7.3: "Skip this version": no banner for this version
     "context_prompt": "",        # 8.1: Settings > Context text for chats ("" = prompts.DEFAULT_CONTEXT)
     "helper_prompt": "",         # 8.1: the same for helper agents ("" = prompts.DEFAULT_HELPER)
+    "usage_reserve": 80,         # 8.4: ask to pause agents at this % of the 5-hour limit (0 = off)
 }
 
 def is_connector(server: dict) -> bool:
@@ -1841,6 +1842,68 @@ class Engine:
         """Rate-limit events from the orchestrator and from helpers (hub). Keeps the window current."""
         if self.usage_window.on_rate_limit(info or {}):
             self.emit({"type": "usage_window", "window": self.usage_window.public()})
+        try:
+            self._check_reserve(info or {})
+        except Exception:
+            traceback.print_exc()
+
+    # ------------------------------------------------------------ 8.4: usage reserve
+
+    def _background_working(self) -> bool:
+        """Helpers or background chats doing work right now (what the reserve popup is about)."""
+        if any(a.status == "running" and not a.archived_at for a in list(self.hub.agents.values())):
+            return True
+        return any(x.busy and (x is not self.active or x.turn_mode == "background") for x in list(self.sessions))
+
+    def _check_reserve(self, info: dict):
+        """A rate-limit event: past usage_reserve % of the 5-hour window while agents work -> ask once per
+        window whether to pause them until the reset."""
+        pct = int(self.settings.get("usage_reserve") or 0)
+        u = info.get("utilization")
+        if pct <= 0 or u is None or (info.get("rate_limit_type") or "five_hour") != "five_hour":
+            return
+        u = float(u) * (1 if float(u) > 1.5 else 100)       # a fraction (0-1); percent just in case
+        reset = info.get("resets_at") or self.usage_window.state.get("reset")
+        if u < pct or not reset or self.usage_window.state.get("reserve_asked") == reset:
+            return
+        if not self._background_working():
+            return                                           # not asked yet: asks if they start later
+        self.usage_window.state["reserve_asked"] = reset
+        self.usage_window.save()
+        self.loop.call_soon_threadsafe(
+            lambda: self.loop.create_task(self._ask_reserve(int(u), float(reset)), context=self.active.ctx))
+
+    async def _ask_reserve(self, pct: int, reset: float):
+        text = f"Agents have used {pct}% of your 5-hour limit. Pause them until the reset to keep the rest for you?"
+        self.note(text, speak=True, kind="limit")          # spoken in voice mode (note() checks mode/mute)
+        ok = await self._open_prompt({"kind": "confirm", "tool": "usage_reserve", "title": "Usage reserve",
+                                      "detail": f"{text}\n\nThe limit resets at {usage.fmt_time(reset)}; paused work "
+                                                f"carries on by itself after that.",
+                                      "yes": "Pause until reset", "no": "Keep going",
+                                      "timeout": max(60, min(3600, int(reset - time.time())))},
+                                     chat_id=self.active.id)    # on the chat on screen
+        if ok is True:
+            await self.pause_for_reserve(reset)
+
+    async def pause_for_reserve(self, reset: float) -> int:
+        """Hold every working helper and background chat until this window resets (then _usage_tick resumes
+        them automatically, whatever auto_resume_after_limit says)."""
+        info = {"reset": float(reset), "reserve": True, "since": time.time(),
+                "text": "Paused to keep the rest of the 5-hour usage for the user"}
+        n = 0
+        for a in list(self.hub.agents.values()):
+            if a.status == "running" and not a.archived_at:
+                await self.hub.pause_for_reserve(a, dict(info))
+                n += 1
+        for x in list(self.sessions):
+            if x.busy and (x is not self.active or x.turn_mode == "background"):
+                x.orch_paused = {**info, "query": x.last_query[0], "mode": "background"}
+                await self._in(x, self._interrupt())
+                n += 1
+        when = usage.fmt_time(float(reset) + USAGE_RESUME_DELAY)
+        self.note(f"Paused {n} agent{'s' if n != 1 else ''} until the usage limit resets; they carry on by "
+                  f"themselves at about {when}.", kind="limit")
+        return n
 
     def note(self, text: str, speak: bool = False, kind: str = "note"):
         """A visible app note in the chat (never hidden by background turns); spoken in voice mode only
@@ -1897,6 +1960,9 @@ class Engine:
         out = []
         if self.orch_paused:
             out.append(("orchestrator", "Orchestrator", self.orch_paused))
+        for x in list(self.sessions):           # 8.4: background chats paused too (e.g. by the reserve)
+            if x.orch_paused and x is not self._cur():
+                out.append(("chat", x.id, x.orch_paused))
         for a in list(self.hub.agents.values()):
             if a.status == "paused" and a.paused:
                 out.append(("agent", a.id, a.paused))
@@ -1980,8 +2046,9 @@ class Engine:
             if now < reset + USAGE_RESUME_DELAY or info.get("asked"):
                 continue
             info["asked"] = True
-            name = "Orchestrator" if kind == "orchestrator" else self.hub.agents[key].name
-            if self.settings.get("auto_resume_after_limit"):
+            name = ("Orchestrator" if kind == "orchestrator" else self.hub.agents[key].name if kind == "agent"
+                    else f"chat '{(self.session_of(key).chat.get('title') or 'Untitled')}'")
+            if self.settings.get("auto_resume_after_limit") or info.get("reserve"):   # 8.4: reserve pauses always resume
                 self.note(f"Usage limit has reset. Resuming {name}.", kind="limit")
                 await self._resume_paused(kind, key)
                 continue
@@ -2047,13 +2114,22 @@ class Engine:
             await self._resume_paused(kind, key)
 
     async def _resume_paused(self, kind: str, key: str):
+        if kind == "chat":                       # 8.4: a background chat: same as below, in its own session
+            sess = self.session_of(key)
+            if sess is not None:
+                await self._in(sess, self._resume_paused("orchestrator", key))
+            return
         if kind == "orchestrator":
             p, self.orch_paused = self.orch_paused, None
             self.emit({"type": "orch_paused", "paused": None})
             if not p:
                 return
-            text = (f"[App note: the usage limit has reset. Your last reply was cut off by the limit; carry on "
-                    f"with this now] {p.get('query') or ''}")
+            if p.get("reserve"):
+                text = (f"[App note: you were paused to keep the rest of the user's 5-hour usage for them; the limit "
+                        f"has reset now. Carry on with this] {p.get('query') or ''}")
+            else:
+                text = (f"[App note: the usage limit has reset. Your last reply was cut off by the limit; carry on "
+                        f"with this now] {p.get('query') or ''}")
             self.send_background(text, notify=p.get("mode") in ("user", "notify"))
         else:
             a = self.hub.agents.get(key)

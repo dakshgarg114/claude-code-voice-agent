@@ -95,6 +95,8 @@ def build_app_server(engine):
         "max_agents": ("max_agents", lambda v: min(max(int(float(v)), 0), 20)),
         "max_running_chats": ("max_running_chats", lambda v: min(max(int(float(v)), 1), 10)),
         "unload_voice_models_after_minutes": ("unload_models_min", lambda v: min(max(int(float(v)), 0), 240)),
+        "usage_reserve_percent": ("usage_reserve", lambda v: 0 if str(v).lower() in ("off", "false", "no") else
+                                  min(max(int(float(str(v).rstrip("%"))), 0), 99)),   # 8.4: 0 = off
     }
     ALIASES = {"phone_access": "phone_enabled", "phone": "phone_enabled", "allow_lan": "phone_lan",
                "lan": "phone_lan", "tailscale": "phone_lan", "mute": "speak_replies",

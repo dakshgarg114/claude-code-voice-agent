@@ -139,6 +139,119 @@ def group_archive():
           on.startswith("waiting for limit reset, resumes ~") and "then asks you" in off, (on, off))
 
 
+# ------------------------------------------------------------------ 8.4 usage reserve
+
+def loop_engine(settings=None):
+    """A real Engine with its loop in a thread, but no models, mic or Claude session (as in round4_test)."""
+    import threading
+    from engine import Engine
+    events = []
+    eng = Engine(events.append)
+    eng.settings.update({"mute": True, **(settings or {})})
+    eng.turns = None
+
+    def runner():
+        asyncio.set_event_loop(eng.loop)
+        eng.turns = asyncio.Queue()
+        eng.client_lock = asyncio.Lock()
+        eng.turn_idle = asyncio.Event()
+        eng.turn_idle.set()
+        eng.loop.run_forever()
+    threading.Thread(target=runner, daemon=True).start()
+    while eng.turns is None:
+        time.sleep(0.01)
+    eng.loop_thread = None
+    return eng, events
+
+
+def on_loop(eng, fn, *a):
+    async def go():
+        r = fn(*a)
+        if asyncio.iscoroutine(r):
+            r = await r
+        return r
+    return asyncio.run_coroutine_threadsafe(go(), eng.loop).result(10)
+
+
+def group_reserve():
+    import engine
+    import orchestrator
+    check("8.4 setting usage_reserve, default 80", engine.DEFAULT_SETTINGS.get("usage_reserve") == 80)
+    eng, events = loop_engine({"auto_resume_after_limit": False})
+    sent, resumed = [], []
+
+    async def fake_send(a, msg):
+        sent.append((a.id, msg))
+        return True
+
+    async def fake_resume(a):
+        resumed.append(a.id)
+        a.status, a.paused = "running", None
+    eng.hub._send = fake_send
+    eng.hub.resume_paused = fake_resume
+    eng.hub._save = lambda *a, **k: None
+    a = orchestrator.Agent("a1", "builder", "root", 1, "build", "test")
+    a.status = "running"
+    eng.hub.agents[a.id] = a
+    bg = engine.ChatSession({"id": "bgchat", "title": "Other chat", "messages": [], "cwd": "/tmp"})
+    bg.busy, bg.last_query = True, ("keep working on X", "user")
+    eng.sessions.append(bg)
+    reset = time.time() + 3600
+    prompts = lambda: [p["data"] for p in eng.active.prompts.values() if p["data"].get("tool") == "usage_reserve"]
+
+    def rl(u, r=reset):
+        on_loop(eng, eng.on_rate_limit, {"status": "allowed", "resets_at": r, "rate_limit_type": "five_hour",
+                                         "utilization": u}, "a1")
+        time.sleep(0.3)
+    rl(0.5)
+    check("8.4 below the reserve: no popup", not prompts())
+    a.status, bg.busy = "done", False
+    rl(0.85)
+    check("8.4 over it but nothing working: no popup (and it can still ask later)", not prompts()
+          and eng.usage_window.state.get("reserve_asked") != reset)
+    a.status, bg.busy = "running", True
+    rl(0.85)
+    pr = prompts()
+    check("8.4 over it while agents work: the popup", len(pr) == 1 and pr[0]["yes"] == "Pause until reset"
+          and pr[0]["no"] == "Keep going" and "Agents have used 85% of your 5-hour limit" in pr[0]["detail"], pr)
+    notes = [m["text"] for m in eng.active.chat["messages"] if m.get("role") == "app"]
+    check("8.4 a chat note (spoken in voice mode) says the same", any("Pause them until the reset" in t for t in notes))
+    rl(0.9)
+    check("8.4 asks once per window", len(prompts()) == 1)
+    on_loop(eng, eng._resolve_prompt, pr[0]["id"], True)
+    time.sleep(0.5)
+    check("8.4 Pause until reset: helpers paused (reserve) and interrupted", a.status == "paused"
+          and a.paused.get("reserve") and ("a1", {"op": "interrupt"}) in sent and "resumes ~" in a.activity, a.activity)
+    check("8.4 background chats paused too", bg.orch_paused and bg.orch_paused.get("reserve")
+          and bg.orch_paused.get("query") == "keep working on X")
+    on_loop(eng, eng._usage_tick, reset + 60)
+    check("8.4 nothing resumes before the reset (+3 min)", a.status == "paused" and bg.orch_paused)
+    on_loop(eng, eng._usage_tick, reset + engine.USAGE_RESUME_DELAY + 1)
+    time.sleep(0.3)
+    check("8.4 after the reset they resume by themselves, even with auto resume off", resumed == ["a1"]
+          and bg.orch_paused is None and not [p for p in eng.active.prompts.values()
+                                              if p["data"].get("tool") == "resume_after_limit"])
+    queued = []
+    while not bg.turns.empty():
+        queued.append(bg.turns.get_nowait())
+    check("8.4 the background chat carries on with its query", queued and "keep working on X" in queued[0][0], queued)
+    # next window: the popup is ignored -> agents keep going
+    reset2 = reset + 5 * 3600
+    a.status, bg.busy = "running", True
+    rl(0.95, reset2)
+    pr = prompts()
+    check("8.4 a new window asks again", len(pr) == 1)
+    on_loop(eng, eng._resolve_prompt, pr[0]["id"], None)
+    time.sleep(0.3)
+    check("8.4 ignored: agents keep going (no silent pause)", a.status == "running" and not bg.orch_paused)
+    eng.settings["usage_reserve"] = 0
+    rl(0.99, reset2 + 5 * 3600)
+    check("8.4 off: never asks", not prompts())
+    ui = (ROOT / "app" / "ui" / "index.html").read_text()
+    check("8.4 Advanced tab setting with Off", 'id="set-reserve"' in ui and '<option value="0">Off</option>' in ui
+          and "usage_reserve" in ui)
+
+
 def group_live_connectors():
     """Not run by default: starts the bundled CLI twice (no prompt, no usage) and compares MCP status."""
     async def run(env):
@@ -156,7 +269,7 @@ def group_live_connectors():
     check("8.2 live: no claudeai-scope servers with CVA's env", not any(s == "claudeai" for _, s in off), off)
 
 
-GROUPS = {"context": group_context, "connectors": group_connectors, "archive": group_archive}
+GROUPS = {"context": group_context, "connectors": group_connectors, "archive": group_archive, "reserve": group_reserve}
 LIVE = {"live_connectors": group_live_connectors}
 
 

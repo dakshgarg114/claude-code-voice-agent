@@ -1156,14 +1156,31 @@ class AgentHub:
             return f"waiting for limit reset, resumes ~{when}"
         return f"waiting for limit reset ({usage.fmt_time(reset)}), then asks you"
 
+    async def pause_for_reserve(self, a: Agent, info: dict):
+        """8.4: hold a working helper until the 5-hour window resets (the user chose "Pause until reset")."""
+        import usage
+        if a.status != "running":
+            return
+        a.status, a.paused = "paused", info
+        a.activity = f"paused to save usage, resumes ~{usage.fmt_time(float(info['reset']) + usage.RESUME_DELAY)}"
+        a.log("note", "Paused to keep the rest of the 5-hour usage for the user; it carries on after the reset")
+        self._emit()
+        await self._send(a, {"op": "interrupt"})     # its interrupted turn's result is ignored (status paused)
+
     async def resume_paused(self, a: Agent):
         """4.4: the usage limit has reset: carry on where it stopped."""
         async with a.lock:
             if a.status != "paused":
                 return
+            reserve = bool((a.paused or {}).get("reserve"))
             a.status, a.paused, a.activity, a.ended = "running", None, "Resuming after the usage limit…", None
             a.log("note", "Resumed after the usage limit reset")
             self._emit()
+            if reserve:                               # 8.4
+                await self._query(a, "[You were paused to keep the rest of the user's 5-hour usage for them; the "
+                                     "limit has reset now. Continue where you left off; when you're done, end with "
+                                     "your result as usual.]")
+                return
             await self._query(a, "[The usage limit has reset. Continue where you left off; when you're done, "
                                  "end with your result as usual.]")
 

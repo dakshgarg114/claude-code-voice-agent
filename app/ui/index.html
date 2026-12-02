@@ -741,6 +741,13 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
       <label class="switch"><input type="checkbox" id="set-noise"><span class="track"></span></label>
     </div>
     <div class="field" data-tab="advanced">
+      <div class="label"><b>Ask when agents reach</b><small>When helpers or background chats are working and the 5-hour limit reaches this much, CVA asks once per window whether to pause them until the reset, to keep the rest for you. If you don't answer, they keep going.</small></div>
+      <select id="set-reserve" class="btn">
+        <option value="0">Off</option><option value="50">50%</option><option value="60">60%</option><option value="70">70%</option>
+        <option value="80">80%</option><option value="90">90%</option><option value="95">95%</option>
+      </select>
+    </div>
+    <div class="field" data-tab="advanced">
       <div class="label"><b>Unload voice models after</b><small>Free the speech recognition and voice models' memory (about 2 GB) when they haven't been used for a while. They load again in a second or two when you next talk or Claude next speaks; nothing you say is lost.</small></div>
       <select id="set-unload" class="btn">
         <option value="0">Never</option><option value="1">1 minute</option><option value="2">2 minutes</option>
@@ -1824,6 +1831,9 @@ function fillSettings() {
   const um = String(s.unload_models_min ?? 5);            // 5.2
   if (![...$("set-unload").options].some((o) => o.value === um)) $("set-unload").add(new Option(`${um} minutes`, um));
   $("set-unload").value = um;
+  const rv = String(s.usage_reserve == null ? 80 : s.usage_reserve);   // 8.4
+  if (![...$("set-reserve").options].some((o) => o.value === rv)) $("set-reserve").add(new Option(`${rv}%`, rv));
+  $("set-reserve").value = rv;
   $("set-keep").value = s.record_voice === false ? "-1" : String(s.keep_recordings_days || 0);
   document.querySelectorAll(".tool-toggle").forEach((b) => b.disabled = !!s.full_access);
   $("set-silence").value = s.silence;
@@ -2087,6 +2097,7 @@ $("set-maxagents").onchange = (e) => save({ max_agents: Number(e.target.value) }
 $("set-maxdepth").onchange = (e) => save({ max_agent_depth: Number(e.target.value) });
 $("set-to-tools").onclick = () => showSettingsTab("tools");
 $("set-unload").onchange = (e) => save({ unload_models_min: Number(e.target.value) });   // 5.2
+$("set-reserve").onchange = (e) => save({ usage_reserve: Number(e.target.value) });   // 8.4
 $("set-keep").onchange = (e) => {
   const v = Number(e.target.value);
   save(v < 0 ? { record_voice: false } : { record_voice: true, keep_recordings_days: v });
