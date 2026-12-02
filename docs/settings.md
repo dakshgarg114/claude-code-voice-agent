@@ -41,12 +41,22 @@ the Mac). You can change most of them by voice too: "turn on barge-in", "set pau
 
 ## Tools
 Every built-in tool and MCP server Claude can use, with its live status, an on/off switch, and **asks first** or
-**allowed**.
+**allowed**. claude.ai connectors (Gmail, Claude Docs...) are off in CVA; your own `claude mcp add` servers load.
+
+## Context
+The text CVA adds to Claude Code's system prompt: one box for chats, one for helper agents, each with an
+approximate token count, **Save** and **Reset to default** (empty = the default). It's sent with every turn, so
+shorter saves tokens. CVA adds a few lines after it (mode, workspace, app paths, screen control). Changes apply
+to new chats and new helpers.
 
 ## Advanced
 - **Warm up usage window:** a tiny hidden "hi" (cheapest model) at launch and just after each reset, so the
   5-hour window starts early.
-- **Auto-resume after usage limit:** carry on by itself just after the reset (off: the chat asks "Resume?").
+- **Auto-resume after usage limit:** carry on by itself about 3 minutes after the reset (off: the chat asks
+  "Resume?").
+- **Ask when agents reach:** when helpers or background chats are working and the 5-hour limit reaches this
+  much (default 80%; Off), CVA asks once per window whether to pause them until the reset. Paused work
+  resumes by itself after the reset; if you don't answer, they keep going.
 - **Unload voice models after:** free the speech models' memory (about 2 GB) after N idle minutes (default 5;
   0 = never). They load again in a second or two when you talk.
 - **Running chats at once:** how many chats keep a live Claude Code session (default 3); idle ones give theirs

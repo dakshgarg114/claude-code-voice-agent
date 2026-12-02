@@ -366,7 +366,7 @@ R5_SETTINGS_JS = r"""
   openSettings("general");
   const vis = () => [...document.querySelectorAll("#settings .dlg-body [data-tab]")].filter((f) => !f.classList.contains("off-tab") && f.offsetParent !== null);
   const has = (id) => vis().some((f) => f.querySelector("#" + id));
-  out.tabs = [...document.querySelectorAll("#stabs [data-stab]")].map((b) => b.textContent).join("|") === "General|Audio|Recording|Permissions & Security|Tools|Advanced";
+  out.tabs = [...document.querySelectorAll("#stabs [data-stab]")].map((b) => b.textContent).join("|") === "General|Audio|Recording|Permissions & Security|Tools|Context|Advanced";   // 8.1: Context
   out.general = has("set-speak") && has("set-mode") && has("set-folder") && !has("set-barge");
   showSettingsTab("audio");
   out.audio = has("set-barge") && has("set-aec") && has("set-silence") && has("set-smart") && has("set-live") && has("set-noise") && has("set-devices") && !has("set-speak");
@@ -399,7 +399,7 @@ R5_TOOLS_JS2 = r"""
   out.bash_asks = !!bash && !!bash.querySelector("[data-perm]");
   window.__engine({type: "tools", tools: {...TOOLS, mcp: [
     {name: "kokoro-tts", label: "Voice (kokoro-tts)", status: "connected", builtin: true, enabled: true, tools: ["speak", "stop"], tool_labels: ["Speak", "Stop speaking"]},
-    {name: "claude.ai Gmail", label: "claude.ai Gmail", status: "needs-auth", scope: "claudeai", enabled: true, tools: []},
+    {name: "mail", label: "mail", status: "needs-auth", scope: "user", enabled: true, tools: []},
     {name: "github", label: "github", status: "failed", scope: "user", enabled: false, error: "spawn ENOENT", tools: ["create_issue"], tool_labels: ["Github › create issue"]}]}});
   const servers = [...document.querySelectorAll("#tools-panel .tp-server")];
   out.mcp_listed = servers.length === 3 && servers[0].textContent.includes("connected") && servers[1].textContent.includes("needs-auth")
@@ -523,6 +523,50 @@ def round6_checks(win, engine):
         return {"js_error": str(e)[:300]}
 
 
+def round8_checks(win, engine):
+    """8.1 Context tab and 8.3 Archive / Archived filter in the real UI."""
+    import orchestrator
+    out = {}
+    try:
+        win.evaluate_js('openSettings("context")')
+        time.sleep(1.0)
+        out["ctx_default_shown"] = win.evaluate_js('document.getElementById("ctx-main").value.startsWith("# CVA") && document.getElementById("ctx-helper").value.includes("helper agent") && /About \\d+ tokens · default/.test(document.getElementById("ctx-main-n").textContent)')
+        win.evaluate_js('document.getElementById("ctx-main").value = "Short custom text."; document.getElementById("ctx-main").dispatchEvent(new Event("input")); document.querySelector("[data-ctx-save=main]").click()')
+        time.sleep(1.0)
+        out["ctx_saved"] = engine.settings.get("context_prompt") == "Short custom text."
+        win.evaluate_js('document.querySelector("[data-ctx-reset=main]").click()')
+        time.sleep(1.0)
+        out["ctx_reset"] = engine.settings.get("context_prompt") == "" and win.evaluate_js('document.getElementById("ctx-main").value.startsWith("# CVA")')
+        win.evaluate_js('showSettingsTab("general"); document.getElementById("settings").close()')
+        hub = engine.hub
+        done = orchestrator.Agent("q1", "finished-one", "root", 1, "t", "w")
+        done.status = "done"
+        hub.agents[done.id] = done
+        win.evaluate_js(f"window.__engine({json.dumps({'type': 'agents', 'tree': hub.tree()})})")
+        win.evaluate_js('openPanel("agents")')
+        time.sleep(0.5)
+        out["archive_buttons"] = win.evaluate_js('!!document.querySelector("#agents-panel li[data-id=q1] [data-arch=\'1\']") && !!document.querySelector("#agents-panel [data-archall]")')
+        win.evaluate_js('document.querySelector("#agents-panel li[data-id=q1] [data-arch=\'1\']").click()')
+        time.sleep(1.0)
+        push = lambda: win.evaluate_js(f"window.__engine({json.dumps({'type': 'agents', 'tree': hub.tree()})})")
+        push()                 # (this test engine's emit doesn't reach the window: push the tree like the app does)
+        time.sleep(0.3)
+        out["archived"] = bool(done.archived_at) and win.evaluate_js('!document.querySelector("#agents-panel li[data-id=q1]") && document.querySelector("#agents-panel [data-filter=archived]").textContent.includes("(1)")')
+        win.evaluate_js('document.querySelector("#agents-panel [data-filter=archived]").click()')
+        time.sleep(0.3)
+        out["archived_list"] = win.evaluate_js('!!document.querySelector("#agents-panel li[data-id=q1] [data-arch=\'0\']") && !!document.querySelector("#agents-panel li[data-id=q1] [data-del]")')
+        win.evaluate_js('document.querySelector("#agents-panel li[data-id=q1] [data-arch=\'0\']").click()')
+        time.sleep(1.0)
+        push()
+        time.sleep(0.3)
+        out["unarchived"] = done.archived_at is None and win.evaluate_js('!!document.querySelector("#agents-panel li[data-id=q1]")')
+        hub.agents.pop("q1", None)
+        win.evaluate_js(f"window.__engine({json.dumps({'type': 'agents', 'tree': hub.tree()})})")
+    except Exception as e:
+        out["js_error"] = str(e)[:300]
+    return out
+
+
 def round5_checks(win, engine):
     try:                       # a JS error must fail the test, not hang it
         out = json.loads(win.evaluate_js(R5_CHATS_JS))
@@ -602,11 +646,14 @@ def main():
         r7.update(scroll_checks.agent_view_checks(win, engine))
         r7.update(update_ui_checks(win, engine))
         print("ROUND 7:", json.dumps(r7), flush=True)
+        r8 = round8_checks(win, engine)
+        print("ROUND 8:", json.dumps(r8), flush=True)
         result["fail"] = [k for k, v in lib.items() if v is not True]
         result["fail"] += [f"round4.{k}" for k, v in r4.items() if v is not True]
         result["fail"] += [f"round5.{k}" for k, v in r5.items() if v is not True]
         result["fail"] += [f"round6.{k}" for k, v in r6.items() if v is not True]
         result["fail"] += [f"round7.{k}" for k, v in r7.items() if v is not True]
+        result["fail"] += [f"round8.{k}" for k, v in r8.items() if v is not True]
         result["fail"] += [f"ws_change.{k}" for k, v in wsc.items() if v is not True]
         try:   # R1, R3 and R4 checks count too
             ui = json.loads(result["r"])

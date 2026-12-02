@@ -2,6 +2,23 @@
 
 CVA is built in rounds; each round's plan and detailed notes are in [docs/dev-history](docs/dev-history).
 
+## 1.5.0 (round 8)
+
+- **Settings > Context:** the text CVA adds to Claude Code's system prompt is now editable (one box for chats,
+  one for helper agents), with an approximate token count, Save and Reset to default. The default is about a
+  quarter of the old size; tool guidance moved into the tools' own descriptions. Changes apply to new chats
+  and new helpers.
+- **No claude.ai connectors in CVA:** chats and helpers no longer load claude.ai connectors (Gmail, Claude
+  Docs...). Your own MCP servers (`claude mcp add`) still load.
+- **Archive helpers:** Archive on finished helpers, "Archive all finished", and an Archived list where they
+  can still be opened, unarchived or deleted.
+- **Durable helpers:** after a usage limit, helpers show "waiting for limit reset, resumes ~HH:MM" and carry on
+  about 3 minutes after the reset (with "Resume automatically after a usage limit" on). A helper whose Claude
+  Code process dies is resumed in the same session, up to 3 times.
+- **Usage reserve:** Settings > Advanced > "Ask when agents reach" (default 80% of the 5-hour limit). When
+  helpers or background chats reach it, CVA asks once per window whether to pause them until the reset; they
+  resume by themselves after it. Ignore the popup and they keep going.
+
 ## Unreleased (round 7b, no new app version)
 
 - **One-line Terminal installer** (`install.sh`): `curl -fsSL https://raw.githubusercontent.com/dakshgarg114/claude-code-voice-agent/main/install.sh | bash`.

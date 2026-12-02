@@ -298,7 +298,7 @@ def small_fixes():
             self.n += 1
             st = "pending" if self.n < 3 else "connected"
             return {"mcpServers": [
-                {"name": "claude.ai Gmail", "status": st, "scope": "claudeai", "tools": [] if st == "pending" else [{"name": "search"}]},
+                {"name": "mail", "status": st, "scope": "user", "tools": [] if st == "pending" else [{"name": "search"}]},
                 {"name": "github", "status": "failed", "scope": "user", "error": "spawn npx ENOENT", "tools": []}]}
     fc = FakeClient()
     eng.active.client = fc
@@ -306,7 +306,7 @@ def small_fixes():
     import asyncio as aio
     aio.run(eng.refresh_mcp(fc))
     tv = eng.tools_overview()
-    gm = next(x for x in tv["mcp"] if x["name"] == "claude.ai Gmail")
+    gm = next(x for x in tv["mcp"] if x["name"] == "mail")
     gh = next(x for x in tv["mcp"] if x["name"] == "github")
     check("6.7 a server that was still connecting is asked again until it settles", fc.n == 3 and gm["status"] == "connected"
           and gm["tools"] == ["search"], (fc.n, gm["status"]))

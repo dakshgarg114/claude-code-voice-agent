@@ -22,7 +22,7 @@
 # touched.
 set -euo pipefail
 
-DEFAULT_VERSION="1.4.0"
+DEFAULT_VERSION="1.5.0"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 NAME="CVA"
 BUNDLE_ID="local.cva"
