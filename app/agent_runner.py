@@ -195,7 +195,7 @@ class Runner:
             setting_sources=["user", "project", "local"],
             allowed_tools=[],
             can_use_tool=self.can_use_tool,
-            env={"ENABLE_TOOL_SEARCH": "false"},
+            env={"ENABLE_TOOL_SEARCH": "false", "ENABLE_CLAUDEAI_MCP_SERVERS": "false"},   # 8.2: no claude.ai connectors
             resume=self.state.get("session_id"),
             permission_mode="bypassPermissions" if sp.get("full_access") else None,
         )

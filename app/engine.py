@@ -97,6 +97,12 @@ DEFAULT_SETTINGS = {
     "helper_prompt": "",         # 8.1: the same for helper agents ("" = prompts.DEFAULT_HELPER)
 }
 
+def is_connector(server: dict) -> bool:
+    """8.2: a claude.ai connector (scope "claudeai", or a "claude.ai ..." name)."""
+    scope = str(server.get("scope") or "").lower().replace(".", "")
+    return scope == "claudeai" or str(server.get("name") or "").lower().startswith("claude.ai")
+
+
 DEV_UPDATE_NOTE = ("This is CVA Dev, which runs from the source folder: update it from source "
                    "(git pull, then ./setup.sh and ./build_app.sh). In-app updates are for the CVA release app.")
 
@@ -1320,6 +1326,8 @@ class Engine:
         servers = []
         for x in (st or {}).get("mcpServers") or []:
             name = x.get("name")
+            if is_connector(x):        # 8.2: claude.ai connectors are off in CVA (shouldn't load at all)
+                continue
             tools = [t.get("name") if isinstance(t, dict) else str(t) for t in x.get("tools") or []]
             servers.append({"name": name, "status": x.get("status"), "scope": x.get("scope"),
                             "kind": (x.get("config") or {}).get("type") or x.get("source"),
@@ -1345,6 +1353,7 @@ class Engine:
                         "tool_labels": [labels.describe(f"mcp__{x['name']}__{t}", {})["label"] if x["name"] != "app"
                                         else labels.describe(f"mcp__app__{t}", {})["label"] for t in x["tools"]]})
         return {"builtin": tools_catalog.overview(self.settings, va.SAFE_TOOLS), "mcp": mcp,
+                "connectors_note": "claude.ai connectors are off in CVA",
                 "full_access": bool(self.settings.get("full_access"))}
 
     def set_tool_enabled(self, name: str, on: bool) -> dict:
@@ -2020,7 +2029,7 @@ class Engine:
         opts = ClaudeAgentOptions(
             model=WARMUP_MODEL, tools=[], max_turns=1, setting_sources=[], mcp_servers={},
             strict_mcp_config=True, cwd=tempfile.gettempdir(), system_prompt="Reply with one word.",
-            env={"ENABLE_TOOL_SEARCH": "false"}, extra_args={"no-session-persistence": None})
+            env=dict(va.CLAUDE_ENV), extra_args={"no-session-persistence": None})
         info = {}
         async for msg in query(prompt="hi", options=opts):
             if isinstance(msg, RateLimitEvent):

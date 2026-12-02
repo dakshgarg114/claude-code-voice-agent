@@ -82,14 +82,67 @@ def group_context():
     check("8.1 context_info API (desktop + phone)", "def context_info" in main_py and '"context_info"' in web)
 
 
-GROUPS = {"context": group_context}
+# ------------------------------------------------------------------ 8.2 no claude.ai connectors
+
+def group_connectors():
+    import engine
+    import voice_agent as va
+
+    args = SimpleNamespace(cwd="/tmp", model=None, allow=[], tts_dir=str(va.DEFAULT_TTS_DIR), mute_tts=True)
+    opts = va.build_options(args, "/tmp/state.json")
+    check("8.2 chats: ENABLE_CLAUDEAI_MCP_SERVERS=false (tool search still off)",
+          opts.env.get("ENABLE_CLAUDEAI_MCP_SERVERS") == "false" and opts.env.get("ENABLE_TOOL_SEARCH") == "false", opts.env)
+    check("8.2 chats keep the user's own servers (not strict) and setting sources",
+          "strict_mcp_config = False" in (ROOT / "app" / "engine.py").read_text()
+          and opts.setting_sources == ["user", "project", "local"])
+    import agent_runner
+    d = Path(tempfile.mkdtemp(prefix="r8-runner-", dir=DATA))
+    (d / "spec.json").write_text(json.dumps({"token": "t", "cwd": "/tmp", "id": "a1"}))
+    r = agent_runner.Runner.__new__(agent_runner.Runner)
+    r.spec, r.state = json.loads((d / "spec.json").read_text()), {"session_id": None}
+    o = r.options()
+    check("8.2 helpers: ENABLE_CLAUDEAI_MCP_SERVERS=false", o.env.get("ENABLE_CLAUDEAI_MCP_SERVERS") == "false", o.env)
+    check("8.2 is_connector", engine.is_connector({"name": "claude.ai Gmail", "scope": "claudeai"})
+          and engine.is_connector({"name": "x", "scope": "claude.ai"}) and not engine.is_connector({"name": "kokoro-tts", "scope": "user"}))
+    events = []
+    fake = SimpleNamespace(emit=events.append, tools_overview=lambda: {}, mcp_status=[])
+    engine.Engine._store_mcp(fake, {"mcpServers": [
+        {"name": "mine", "scope": "user", "status": "connected", "tools": []},
+        {"name": "claude.ai Claude Docs", "scope": "claudeai", "status": "connected", "tools": []}]})
+    names = [x["name"] for x in fake.mcp_status]
+    check("8.2 Tools tab: connectors never listed, user's own servers are", "mine" in names and "app" in names
+          and not any(n.startswith("claude.ai") for n in names), names)
+    ui = (ROOT / "app" / "ui" / "index.html").read_text()
+    check("8.2 Tools tab note", "connectors_note" in ui and "claude.ai connectors are off in CVA"
+          in (ROOT / "app" / "engine.py").read_text())
+
+
+def group_live_connectors():
+    """Not run by default: starts the bundled CLI twice (no prompt, no usage) and compares MCP status."""
+    async def run(env):
+        from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
+        c = ClaudeSDKClient(options=ClaudeAgentOptions(cwd=tempfile.gettempdir(), setting_sources=["user", "project", "local"],
+                                                       strict_mcp_config=False, env=env,
+                                                       extra_args={"no-session-persistence": None}))
+        await c.connect()
+        await asyncio.sleep(4)
+        st = await c.get_mcp_status()
+        await c.disconnect()
+        return [(x.get("name"), x.get("scope")) for x in st.get("mcpServers") or []]
+    import voice_agent as va
+    off = asyncio.run(run(dict(va.CLAUDE_ENV)))
+    check("8.2 live: no claudeai-scope servers with CVA's env", not any(s == "claudeai" for _, s in off), off)
+
+
+GROUPS = {"context": group_context, "connectors": group_connectors}
+LIVE = {"live_connectors": group_live_connectors}
 
 
 def main():
     want = sys.argv[1:] or list(GROUPS)
     for g in want:
         try:
-            GROUPS[g]()
+            {**GROUPS, **LIVE}[g]()
         except Exception as e:
             traceback.print_exc()
             check(f"group {g} crashed", False, e)

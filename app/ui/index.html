@@ -2002,6 +2002,7 @@ function renderTools() {
   h += `<h4>Built-in tools</h4>` + TOOLS.builtin.map((t) => `<div class="tp-row" data-tool="${esc(t.name)}"><div class="tp-main"><b>${esc(t.label)}</b><code>${esc(t.name)}</code><small>${esc(t.description || "")}</small></div>` +
     (t.enabled ? permSel(t) : "") + sw("data-ton", t.name, t.enabled) + `</div>`).join("");
   h += `<h4>MCP servers <button class="btn" id="tp-refresh" style="float:right;font-size:11.5px;padding:2px 8px;text-transform:none">Refresh</button></h4>`;
+  if (TOOLS.connectors_note) h += `<div class="tp-note">${esc(TOOLS.connectors_note)}.</div>`;   // 8.2
   if (!TOOLS.mcp.length) h += `<div class="tp-note">No MCP servers yet (they show up once a Claude session has started).</div>`;
   h += TOOLS.mcp.map((m) => `<div class="tp-server" data-server="${esc(m.name)}"><div class="tp-row"><div class="tp-main"><b>${esc(m.label)}</b>` +
     `<small>${m.builtin ? "Part of the app" : esc(m.scope || "")}${m.error ? " · " + esc(m.error) : ""}</small></div>` +

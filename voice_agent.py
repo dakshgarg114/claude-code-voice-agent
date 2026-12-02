@@ -63,6 +63,11 @@ SAFE_TOOLS = {
     "Read", "Glob", "Grep", "WebSearch", "WebFetch", "TodoWrite",
 }
 
+# ENABLE_TOOL_SEARCH: load the speak tool up front (saves a round trip per session).
+# 8.2: ENABLE_CLAUDEAI_MCP_SERVERS=false: no claude.ai connectors (Gmail, Claude Docs...) in CVA sessions;
+# the user's own servers (`claude mcp add`, user/project/local scope) still load.
+CLAUDE_ENV = {"ENABLE_TOOL_SEARCH": "false", "ENABLE_CLAUDEAI_MCP_SERVERS": "false"}
+
 VOICE_PROMPT = """\
 # Voice mode
 You are being used as a hands-free voice assistant. The user talks; their words reach you through \
@@ -703,7 +708,7 @@ def build_options(args, state_file: str, stop_file: str | None = None, resume: s
         setting_sources=["user", "project", "local"],
         allowed_tools=sorted(allowed),
         can_use_tool=can_use_tool,
-        env={"ENABLE_TOOL_SEARCH": "false"},
+        env=dict(CLAUDE_ENV),
         resume=resume,  # load the speak tool up front: saves a round trip per session
         permission_mode="bypassPermissions" if getattr(args, "full_access", False) else None,
     )
