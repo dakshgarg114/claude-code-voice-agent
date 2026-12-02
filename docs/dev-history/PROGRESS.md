@@ -523,7 +523,7 @@ CVA now installs with one line in Terminal, which checks the download, skips the
 
 # Round 8 (2026-12-02, BUILD_PLAN_8.md)
 
-Status line (kept current): All five round 8 items are done and the tests pass. CVA 1.5.0 is built in `build/release-1.5.0/` (CVA.app build 98, CVA.dmg, CVA.app.zip, SHA256SUMS.txt) and is not pushed, tagged, released or installed: the orchestrator asks the user first.
+Status line (kept current): All five round 8 items are done and the tests pass. CVA 1.5.0 is built in `build/release-1.5.0/` (CVA.app build 100 with 8.6, CVA.dmg, CVA.app.zip, SHA256SUMS.txt; release_check --offline 63/63) and is not pushed, tagged, released or installed: the orchestrator asks the user first.
 
 | Item | Status | Notes |
 |---|---|---|
