@@ -751,29 +751,12 @@ class AgentHub:
         eng = self.engine
         max_depth = int(eng.settings.get("max_agent_depth", 3) or 0)
         kind = load_agent_type(eng.chat["cwd"], a.agent_type) if a.agent_type else None
-        prompt = (
-            f"\n\n# You are a helper agent\n"
-            f"You are helper agent '{a.name}' (id {a.id}), depth {a.depth} in a tree of agents run by a "
-            f"voice assistant app. Your parent is '{self._name_of(a.parent)}'. You cannot talk to the "
-            f"user directly and you have no voice: work autonomously on your task. When you are done, "
-            f"end with a concise final message that is your result (the key facts, file paths, what you "
-            f"changed); the app delivers it to your parent automatically.\n"
-            f"Hub tools: mcp__hub__spawn_agent(name, task, why) starts a helper of your own (the user "
-            f"must approve; only for clearly separable sub-work; the tree is at most {max_depth} deep); "
-            f"its result arrives as a message '[agent <name> finished] ...'. "
-            f"mcp__hub__message_agent(to, text) with to='parent' or a child's or sibling's id/name. "
-            f"mcp__hub__list_agents, mcp__hub__get_agent_result(id), mcp__hub__stop_agent(id).\n"
-            f"Messages from other agents arrive as user messages starting with '[message from ...]'. "
-            f"Answer a question from another agent with message_agent.\n"
-            f"Confirm nothing with the user; if something destructive or ambiguous comes up, stop and "
-            f"say so in your result instead.")
-        if kind and kind["prompt"]:
-            prompt += f"\n\n# Your role: {kind['name']}\n{kind['prompt']}"
-        try:
-            from app_info import helper_block
-            prompt += "\n\n" + helper_block(eng)
-        except Exception:
-            pass
+        # 8.1: the user's helper text (Settings > Context) or the short default; hub tools describe themselves
+        who = (f"You are helper '{a.name}' (id {a.id}), depth {a.depth} of at most {max_depth}; your parent is "
+               f"'{self._name_of(a.parent)}'.")
+        role = f"# Your role: {kind['name']}\n{kind['prompt']}" if kind and kind["prompt"] else None
+        import prompts
+        prompt = "\n\n" + prompts.helper_append(eng, who, role)
         return prompt
 
     def _norm_model(self, model):

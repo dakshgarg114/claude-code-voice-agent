@@ -32,7 +32,9 @@ def build_app_server(engine):
     @add
     @tool("add_vocabulary", "Add a speech-recognition correction: whenever the transcript contains "
           "`wrong` (whole words, any case) it is replaced with `right`. Use when the user corrects a "
-          "mis-heard word, or a mis-hearing is obvious from context.", {"wrong": str, "right": str})
+          "mis-heard word, or a mis-hearing is obvious from context (a name or product heard as similar-sounding "
+          "words), so it's fixed from then on. Only clear mis-hearings, not words that could be meant literally.",
+          {"wrong": str, "right": str})
     async def add_vocabulary(args):
         try:
             engine.vocab.add(args["wrong"], args["right"])
@@ -652,7 +654,10 @@ def screen_tools(engine):
 
     @tool("screenshot", "See the Mac's screen. display: 0 = main (default), 1.. = others; or window_id (from "
           "list_windows) or app (an app name) for one window. Returns an image; click/move/scroll then take "
-          "coordinates in this image's pixels.", {"type": "object", "properties": {
+          "coordinates in this image's pixels. Take a fresh one before clicking and another to check the result. "
+          "'Check my screen': take one and say in a sentence or two what matters (a dialog, an error). If a "
+          "helper seems stuck on a dialog (permission, trust, confirm), say what it is and approve it only if "
+          "it's clearly the helper's own task; otherwise ask the user.", {"type": "object", "properties": {
               "display": {"type": "integer"}, "window_id": {"type": "integer"}, "app": {"type": "string"}}})
     async def screenshot(args):
         try:

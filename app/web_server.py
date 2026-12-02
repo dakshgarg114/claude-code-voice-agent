@@ -50,7 +50,7 @@ TTS_SR = 24000
 # Api methods the phone may call. Never Mac dialogs (choose_folder, open_vocabulary).
 ALLOWED = {
     "get_state", "send_text", "set_listening", "stop", "new_chat", "open_chat", "delete_chat",
-    "stop_chat", "chats_overview", "set_chat_model", "cli_info", "tools_overview", "audio_devices",
+    "stop_chat", "chats_overview", "set_chat_model", "cli_info", "tools_overview", "context_info", "audio_devices",
     "update_settings", "answer_prompt", "replay", "get_recording", "get_vocabulary", "stop_agent",
     "set_mode", "get_agents", "get_agent", "message_agent", "set_direct_agent", "phone_info", "set_ui_playing",
     "rename_chat", "ws_list", "ws_read", "lib_list", "lib_read",

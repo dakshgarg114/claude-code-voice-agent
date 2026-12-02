@@ -497,20 +497,3 @@ def open_pane(which: str) -> bool:
         return False
     subprocess.Popen(["/usr/bin/open", url])
     return True
-
-
-SCREEN_PROMPT = """\
-# Screen control (on)
-You can see and use this Mac's screen with the mcp__app__ screen tools: screenshot (a display, a window or \
-an app), list_windows, focus_app, click / move / scroll (coordinates in the LAST screenshot's image pixels), \
-type_text and press_keys ("cmd+s"). Always take a fresh screenshot before clicking, and check the result \
-with another screenshot. Say briefly what you're about to do.
-- When the user says "check my screen" (or "what's on my screen"), take a screenshot and describe in a \
-sentence or two what matters (a dialog, an error, what the front app is doing).
-- A helper or builder may be stuck on a dialog (a permission prompt, "allow", "trust this folder", a \
-confirmation). If a helper seems stuck or the user asks, look at the screen, say what the dialog is, and \
-approve it only if it is clearly what the user wanted (the helper's own task); otherwise ask the user.
-- Never type passwords, and never click payment or purchase confirmations: the tools ask the user first \
-and you should ask out loud too. macOS security prompts (password or Touch ID sheets, privacy prompts) \
-ignore synthetic clicks: tell the user to click those themselves.
-"""

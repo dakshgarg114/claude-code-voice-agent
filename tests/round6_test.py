@@ -508,8 +508,8 @@ def screen_control():
     lab = [labels.describe(f"mcp__app__{n}", a)["label"] for n, a in (("click", {"x": 10, "y": 20, "double": True}), ("type_text", {"text": "abc"}),
                                                                       ("press_keys", {"keys": "cmd+s"}), ("screenshot", {"app": "Safari"}))]
     check("6.8 readable tool cards", lab == ["Click twice at 10, 20", "Type 3 characters", "Press keys cmd+s", "Look at the screen (Safari)"], lab)
-    check("6.8 orchestrator instruction: 'check my screen' and stuck-on-a-dialog helpers", "check my screen" in screen.SCREEN_PROMPT
-          and "stuck" in screen.SCREEN_PROMPT and "screen_control" in (ROOT / "app" / "engine.py").read_text())
+    check("6.8 orchestrator instruction: 'check my screen' and stuck-on-a-dialog helpers", "check my screen" in (ROOT / "app" / "app_tools.py").read_text().lower()
+          and "stuck" in (ROOT / "app" / "app_tools.py").read_text() and "screen_control" in (ROOT / "app" / "prompts.py").read_text())
     # voice: turning it on needs the popup
     v = SettingsEngine(confirm=False)
     tv = app_tools_for(v)

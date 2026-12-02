@@ -225,6 +225,12 @@ class Api:
     def cli_info(self):                    # 5.6: slash commands + models for the composer
         return self._engine.cli_info
 
+    def context_info(self):                # 8.1: Settings > Context
+        import prompts
+        st = self._engine.settings
+        return {"context": st.get("context_prompt") or "", "helper": st.get("helper_prompt") or "",
+                "default_context": prompts.DEFAULT_CONTEXT, "default_helper": prompts.DEFAULT_HELPER}
+
     def tools_overview(self):              # 5.9: Settings > Tools
         return self._engine.tools_overview()
 

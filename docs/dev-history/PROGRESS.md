@@ -520,3 +520,11 @@ Status line (kept current): All 7b items are done and pushed: `install.sh` (42/4
 
 ### 7b spoken summary
 CVA now installs with one line in Terminal, which checks the download, skips the Gatekeeper warning and can also uninstall. The README is rewritten for new visitors, and the 1.4.0 release notes now start with the install line.
+
+# Round 8 (2026-12-02, BUILD_PLAN_8.md)
+
+Status line (kept current): 8.1 done; 8.2–8.5 next.
+
+| Item | Status | Notes |
+|---|---|---|
+| 8.1 Settings > Context | done | New `app/prompts.py`: `DEFAULT_CONTEXT` (~1,000 chars: runs in CVA, voice and typing reply rules, never quit the app) and `DEFAULT_HELPER` (~530 chars). `main_append()` = the user's text (setting `context_prompt`, "" = default) + templated lines (current mode, workspace, one line of app facts: version, build, source, data dir, log; "screen control is off" when off). The whole default append is ~1,340 chars vs ~5,200 in round 7 (~6,400 with screen control on). Helpers: `helper_append()` = `helper_prompt` (or default) + who/depth/parent + agent-type role + facts. Removed from the prompt: the voice block, typing block, vocabulary paragraph, About block and screen block; their tool guidance moved into the `add_vocabulary` and `screenshot` descriptions (click already had it). Settings > **Context** tab: two text boxes (Chats, Helper agents), approximate tokens (chars/4), Save, Reset to default, "applies to new chats and new helpers"; API `context_info` (also allowed for the phone, read-only there). A running chat keeps its prompt (the client key doesn't include it). `tests/round8_test.py context`: 14/14. |

@@ -30,6 +30,7 @@ import recordings
 import turn_end
 import vocab
 import app_info
+import prompts
 from app_tools import build_app_server
 from orchestrator import AgentHub
 from workspace import DEFAULT_WORKSPACE, LEGACY_WORKSPACE
@@ -92,6 +93,8 @@ DEFAULT_SETTINGS = {
     "migrations": [],            # 6.5/6.6: one-time settings migrations already applied
     "update_auto": True,         # 7.3: check GitHub for a new release at launch and once a day
     "update_skip": None,         # 7.3: "Skip this version": no banner for this version
+    "context_prompt": "",        # 8.1: Settings > Context text for chats ("" = prompts.DEFAULT_CONTEXT)
+    "helper_prompt": "",         # 8.1: the same for helper agents ("" = prompts.DEFAULT_HELPER)
 }
 
 DEV_UPDATE_NOTE = ("This is CVA Dev, which runs from the source folder: update it from source "
@@ -120,15 +123,6 @@ def apply_migrations(saved: dict | None) -> dict:
     if changes or done != list(saved.get("migrations") or []):
         changes["migrations"] = done
     return changes
-
-TYPING_PROMPT = """\
-# Typing mode
-The user is typing to you in a chat window and reading your replies on screen. Speech is off: don't
-use the mcp__kokoro-tts__ tools. Answer with normal written replies; markdown (headings, lists, code
-blocks, links) is fine and is rendered. Be as complete as the question needs.
-In the app, the user can also control the app itself through your mcp__app__ tools (chats, settings,
-panels, helper agents, voice/typing mode). Use them when asked.
-"""
 
 MODE_NOTES = {
     "typing": "[App note: the user switched to typing mode. From now on don't speak (the speak tool is "
@@ -1259,19 +1253,11 @@ class Engine:
         opts.tools = tools_catalog.enabled(self.settings.get("disabled_tools"))
         APP_TOOLS.clear()
         APP_TOOLS.update(app_tool_names)
-        opts.system_prompt = {**opts.system_prompt,
-                              "append": opts.system_prompt["append"] + "\n" + vocab.vocab_prompt(VOCAB_FILE)
-                              + "\n" + app_info.about_block(self)}   # R2: the app it runs in
-        if self.settings.get("screen_control"):   # 6.8: the screen tools and how to use them safely
-            import screen
-            opts.system_prompt["append"] += "\n" + screen.SCREEN_PROMPT
-        else:
-            opts.system_prompt["append"] += ("\nScreen control is off: if the user asks you to look at or use the "
-                                              "screen (\"check my screen\"), say it's off and that it can be turned on in "
-                                              "Settings > Permissions & Security > Screen control, or by voice "
-                                              "(change_setting screen_control, which asks them to confirm).")
-        if self.typing():   # R8: the voice-mode rules don't apply
-            opts.system_prompt["append"] = opts.system_prompt["append"].replace(va.VOICE_PROMPT, TYPING_PROMPT)
+        # 8.1: the user's Settings > Context text (or the short default) plus a few templated lines;
+        # tools, the vocabulary and screen control describe themselves in their tool descriptions
+        opts.system_prompt = {"type": "preset", "preset": "claude_code",
+                              "append": prompts.main_append(self, self.typing(),
+                                                            bool(self.settings.get("screen_control")))}
         opts.can_use_tool = self._can_use_tool
         opts.allowed_tools = []   # every decision goes through _can_use_tool (popups, full access)
         client = ClaudeSDKClient(options=opts)
