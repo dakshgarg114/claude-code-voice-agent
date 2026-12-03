@@ -811,6 +811,10 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
       </div>
     </div>
     <div class="field" data-tab="audio">
+      <div class="label"><b>Remove filler words</b><small>Take out “um”, “uh”, “er”, “ah” and “hmm” before your words are sent (“So, um, what was I saying?” → “So, what was I saying?”). Smart end of turn still hears them.</small></div>
+      <label class="switch"><input type="checkbox" id="set-fillers"><span class="track"></span></label>
+    </div>
+    <div class="field" data-tab="audio">
       <div class="label"><b>Fix near-misses</b><small>Correct words that sound close to a custom word (“clawed code” → Claude Code, “C V A” → CVA). Ordinary words on their own are never changed.</small></div>
       <label class="switch"><input type="checkbox" id="set-fuzzy"><span class="track"></span></label>
     </div>
@@ -1945,6 +1949,7 @@ function fillSettings() {
   $("set-aec").value = s.aec_mode || "auto";   // 4.9
   $("set-noise").checked = s.noise_reduction !== false;   // 5.3
   $("set-fuzzy").checked = s.vocab_fuzzy !== false;        // 5.10
+  $("set-fillers").checked = s.remove_fillers !== false;   // 10.5
   $("set-maxchats").value = String(s.max_running_chats || 3);   // 5.4
   $("set-mode").value = s.mode === "typing" ? "typing" : "voice";   // 5.8
   const ma = String(s.max_agents ?? 6); if (![...$("set-maxagents").options].some((o) => o.value === ma)) $("set-maxagents").add(new Option(ma, ma));
@@ -2235,6 +2240,7 @@ $("set-barge").onchange = (e) => save({ barge_in: e.target.checked });
 $("set-aec").onchange = (e) => save({ aec_mode: e.target.value });   // 4.9
 $("set-noise").onchange = (e) => save({ noise_reduction: e.target.checked });   // 5.3
 $("set-fuzzy").onchange = (e) => save({ vocab_fuzzy: e.target.checked });        // 5.10
+$("set-fillers").onchange = (e) => save({ remove_fillers: e.target.checked });   // 10.5
 $("set-maxchats").onchange = (e) => save({ max_running_chats: Number(e.target.value) });   // 5.4
 $("set-mode").onchange = (e) => { api.set_mode(e.target.value); };   // 5.8
 $("set-maxagents").onchange = (e) => save({ max_agents: Number(e.target.value) });

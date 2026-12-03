@@ -23,6 +23,7 @@ import voice_agent as va
 import aec
 import echo_guard
 import fuzzy
+import fillers
 import intents
 import labels
 import tools_catalog
@@ -91,6 +92,7 @@ DEFAULT_SETTINGS = {
     "disabled_tools": [],        # 5.9: built-in tools turned off in Settings > Tools
     "disabled_mcp": [],          # 5.9: MCP servers turned off in Settings > Tools
     "max_running_chats": 3,      # 5.4: chats that keep a live Claude Code process at once
+    "remove_fillers": True,      # 10.5: strip "um", "uh", "er", "ah", "hmm" from final transcripts (app/fillers.py)
     "vocab_fuzzy": True,         # 5.10: also correct near-misses of known terms (Handy-style fuzzy matching)
     "noise_reduction": True,     # 5.3: RNNoise on the mic before VAD/STT (app/denoise.py)
     "stt_model": "mlx-community/parakeet-tdt-0.6b-v2",   # 10.3: the speech recognition model (Settings > Models)
@@ -1113,7 +1115,10 @@ class Engine:
                 st = self.stt
                 if st is not None and st.loaded and not self.transcribing:
                     st.unload()
-                res = stt_models.run_test(repos, ss, make, progress)
+                def post(t):
+                    t = self.vocab.apply(t)
+                    return fillers.strip_fillers(t) if self.settings.get("remove_fillers", True) else t
+                res = stt_models.run_test(repos, ss, make, progress, post=post)
                 self._stt_test = {"running": False, "status": "Done.", "result": res}
             except Exception as e:
                 traceback.print_exc()
@@ -1407,6 +1412,8 @@ class Engine:
         try:
             self.stt_ready(wait=True)      # 5.2: the first utterance after an unload waits for the reload
             text = self.vocab.apply(self.stt.transcribe(audio, release=True))   # item 17: fix known mis-hearings
+            if self.settings.get("remove_fillers", True):
+                text = fillers.strip_fillers(text)      # 10.5 (smart end of turn saw the raw text)
         finally:
             self.transcribing = False
         hook = self.utterance_hook

@@ -353,7 +353,64 @@ def group_words():
           and "vocabulary" not in prompts.DEFAULT_CONTEXT.lower() and "vocabulary" not in prompts.DEFAULT_HELPER.lower())
 
 
-GROUPS = {"words": group_words, "about": group_about, "agents": group_agents, "models": group_models, "models_engine": group_models_engine}
+# ------------------------------------------------------------------ 10.5 filler words
+
+def group_fillers():
+    from fillers import strip_fillers as f
+    cases = {
+        "So, um, what was I saying?": "So, what was I saying?",
+        "Um, can you help?": "Can you help?",
+        "um can you help": "can you help",
+        "I think so, um.": "I think so.",
+        "Hmm.": "",
+        "Uh, um, yes please": "Yes please",
+        "Ummm what time is it": "What time is it",
+        "It's um good": "It's good",
+        "Is it human? Uh, maybe.": "Is it human? Maybe.",
+        "Er what?": "What?",
+        "Ah, I see.": "I see.",
+        # left alone: words that only contain the letters, and text without fillers
+        "The umbrella and the hummingbird are here.": "The umbrella and the hummingbird are here.",
+        "Ahmed sent the err log": "Ahmed sent the err log",
+        "It's 5 mm wide, erm, I think": "It's 5 mm wide, I think",
+        "Hello there": "Hello there",
+        "": "",
+    }
+    for heard, want in cases.items():
+        check(f"10.5 {heard!r} -> {want!r}", f(heard) == want, f(heard))
+    import engine as E
+    check("10.5 on by default", E.DEFAULT_SETTINGS.get("remove_fillers") is True)
+    src = (ROOT / "app" / "engine.py").read_text()
+    a = src.index("    def _on_utterance(")
+    b = src.index("\n    def ", a + 10)
+    final = src[a:b]
+    check("10.5 only final transcripts are cleaned; smart end of turn keeps the raw text",
+          "fillers.strip_fillers(text)" in final and src.count("fillers.strip_fillers(") == 2   # + Test models' post
+          and "strip_fillers" not in src[src.index("def _needed_silence"):src.index("def _needed_silence") + 1500])
+    ui = (ROOT / "app" / "ui" / "index.html").read_text()
+    check("10.5 Settings > Audio toggle", 'id="set-fillers"' in ui and "remove_fillers" in ui)
+    import turn_end
+    check("10.5 smart end of turn still treats a trailing 'um' as unfinished", turn_end.seems_unfinished("So what I want is um")
+          and not turn_end.seems_unfinished(f("So what I want is um.") + " done."))
+
+
+def group_fillers_audio():
+    """Parakeet on the bundled test clip (needs the model in the local HF cache; skipped otherwise)."""
+    import setup_wizard
+    import stt_models as M
+    if not setup_wizard.is_cached(M.DEFAULT_REPO):
+        check("10.5 test audio (skipped: Parakeet isn't downloaded)", True)
+        return
+    import voice_agent as va
+    from fillers import strip_fillers
+    stt = va.Transcriber()
+    raw = stt.transcribe(M.load_audio(ROOT / "app" / "test_audio" / "turn_um.flac"), release=True)
+    stt.unload()
+    check("10.5 test audio: 'So, um, what was I saying?' -> 'So, what was I saying?'",
+          strip_fillers(raw) == "So, what was I saying?", f"{raw!r} -> {strip_fillers(raw)!r}")
+
+
+GROUPS = {"fillers": group_fillers, "fillers_audio": group_fillers_audio, "words": group_words, "about": group_about, "agents": group_agents, "models": group_models, "models_engine": group_models_engine}
 
 
 def main():

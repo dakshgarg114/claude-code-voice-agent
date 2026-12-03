@@ -23,6 +23,9 @@ the Mac). You can change most of them by voice too: "turn on barge-in", "set pau
 - **Barge-in** and **Echo cancellation** (Auto / Voice processing / Echo gate): see [barge-in.md](barge-in.md).
 - **Noise reduction:** remove background noise (fans, typing, street) before speech detection and
   transcription. Needs macOS 15+.
+- **Remove filler words** (on by default): "um", "uh", "er", "ah" and "hmm" are taken out of what you said
+  before it's sent ("So, um, what was I saying?" → "So, what was I saying?"). Smart end of turn still hears
+  them (a trailing "um" still means you're not done).
 - **Custom words:** names and terms the speech recognizer should get right: a text box and **Add**, the words
   as chips with ✕. **Fix near-misses** corrects words that sound close to them ("clawed code" → Claude Code);
   Whisper models also get them as a prompt. See [vocabulary.md](vocabulary.md).

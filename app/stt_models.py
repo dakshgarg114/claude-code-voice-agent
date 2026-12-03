@@ -516,10 +516,11 @@ def wer(ref: str, hyp: str) -> float:
     return d[len(h)] / len(r)
 
 
-def run_test(repos: list[str], sample_set: dict, make, progress=lambda msg: None) -> dict:
+def run_test(repos: list[str], sample_set: dict, make, progress=lambda msg: None, post=None) -> dict:
     """Load each model in turn (one in RAM at a time), transcribe every sample, unload. make(repo) returns
     a loaded voice_agent.Transcriber. Returns per-model speed (x real time) and agreement with the
-    references (1 - WER) when there are references, plus every output for side-by-side viewing."""
+    references (1 - WER) when there are references, plus every output for side-by-side viewing.
+    post(text) is the app's own clean-up (custom words, filler removal), so outputs compare like what's sent."""
     items = sample_set["items"]
     audio_s = sum(it["audio"].size for it in items) / SR
     models = []
@@ -532,7 +533,8 @@ def run_test(repos: list[str], sample_set: dict, make, progress=lambda msg: None
             row["load_s"] = round(time.perf_counter() - t0, 2)
             t1 = time.perf_counter()
             for it in items:
-                row["outputs"].append(stt.transcribe(it["audio"], release=True))
+                out = stt.transcribe(it["audio"], release=True)
+                row["outputs"].append(post(out) if post else out)
             secs = time.perf_counter() - t1
             row["seconds"] = round(secs, 2)
             row["speed"] = round(audio_s / secs, 1) if secs > 0 else None
