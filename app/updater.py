@@ -20,6 +20,7 @@ Tests point it at a local fake release server with CVA_UPDATE_API (tests/update_
 """
 
 import hashlib
+import http.client
 import json
 import os
 import plistlib
@@ -32,6 +33,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import safeio
+
 REPO = "dakshgarg114/claude-code-voice-agent"
 API_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
@@ -41,6 +44,9 @@ BUNDLE_ID = "local.cva"
 CHECK_EVERY = 24 * 3600
 USER_AGENT = "CVA-updater"               # generic: no user or machine details
 KEEP_BACKUPS = 3
+RETRIES = 2                              # 9.1: a dropped download is tried again twice (resumed when possible)
+RETRY_WAIT = float(os.environ.get("CVA_UPDATE_RETRY_WAIT") or 2.0)
+NET_ERRORS = (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException, ValueError)
 
 
 class UpdateError(Exception):
@@ -131,6 +137,19 @@ class Updater:
         self.timeout = timeout
         self.state = self._load()
 
+    # ---- 9.1: every step is logged ("update: ..." in CVA.log); logging never raises
+    @staticmethod
+    def log(msg: str):
+        safeio.log(f"update: {msg}")
+
+    def _progress(self, progress, *args):
+        if not progress:
+            return
+        try:
+            progress(*args)
+        except Exception as e:      # the UI going away must not stop (or fail) the update
+            self.log(f"progress callback failed ({type(e).__name__}: {e}); carrying on")
+
     # ---- state (ETag cache, last check)
     def _load(self) -> dict:
         try:
@@ -177,7 +196,11 @@ class Updater:
             reason = getattr(e, "reason", None) or e
             self.state["error"] = f"Couldn't reach GitHub ({reason})."
         self._save()
-        return self.status()
+        st = self.status()
+        self.log(f"check: current {self.current}, latest {st['latest']}, available {st['available']}"
+                 + (" (not modified)" if self.state.get("not_modified") else "")
+                 + (f", error: {st['error']}" if st["error"] else ""))
+        return st
 
     def status(self, skip: str | None = None) -> dict:
         rel = self.state.get("release") if self.state.get("api") in (None, self.api_url) else None
@@ -203,16 +226,25 @@ class Updater:
         return next((a for a in rel.get("assets", []) if a["name"] == name), None)
 
     def download(self, progress=None) -> Path:
-        """Download the app archive and check it against SHA256SUMS.txt. Returns the archive path."""
+        """Download the app archive and check it against SHA256SUMS.txt. Returns the archive path.
+        9.1: a connection that drops (reset, broken pipe, early end) is retried RETRIES times, resuming
+        with a Range request when the server allows it."""
         st = self.status()
         if not st["latest"] or not st["installable"]:
             raise UpdateError("This release has no app download (CVA.app.zip or CVA.dmg) with SHA256SUMS.txt.")
         sums_asset = self._asset(SUMS)
-        try:
-            with self._request(sums_asset["url"], timeout=30) as r:
-                sums = parse_sums(r.read(1 << 20).decode("utf-8", "replace"))
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise UpdateError(f"Couldn't download {SUMS} ({getattr(e, 'reason', e)}).") from e
+        self.log(f"download: {SUMS} from {sums_asset['url']}")
+        sums = None
+        for attempt in range(RETRIES + 1):
+            try:
+                with self._request(sums_asset["url"], timeout=30) as r:
+                    sums = parse_sums(r.read(1 << 20).decode("utf-8", "replace"))
+                break
+            except NET_ERRORS as e:
+                self.log(f"download: {SUMS} attempt {attempt + 1} failed: {type(e).__name__}: {getattr(e, 'reason', e)}")
+                if attempt == RETRIES:
+                    raise UpdateError(f"Couldn't download {SUMS} ({getattr(e, 'reason', e)}).") from e
+                time.sleep(RETRY_WAIT * (attempt + 1))
         asset = next(self._asset(n) for n in ASSETS if self._asset(n))
         if asset["name"] not in sums:
             raise UpdateError(f"{SUMS} has no checksum for {asset['name']}; not installing it.")
@@ -220,29 +252,53 @@ class Updater:
         folder.mkdir(parents=True, exist_ok=True)
         dest = folder / asset["name"]
         part = dest.with_name(dest.name + ".part")
-        try:
-            with self._request(asset["url"], timeout=60) as r, open(part, "wb") as f:
-                total = int(r.headers.get("Content-Length") or asset.get("size") or 0)
-                done, last = 0, 0.0
-                h = hashlib.sha256()
-                while True:
-                    chunk = r.read(1 << 20)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    h.update(chunk)
-                    done += len(chunk)
-                    if progress and (time.monotonic() - last > 0.25 or done == total):
-                        last = time.monotonic()
-                        progress("downloading", done / total if total else 0.0, done, total)
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
-            part.unlink(missing_ok=True)
-            raise UpdateError(f"The download failed ({getattr(e, 'reason', e)}).") from e
-        if total and done != total:
-            part.unlink(missing_ok=True)
-            raise UpdateError(f"The download stopped early ({done} of {total} bytes).")
-        if progress:
-            progress("verifying", 1.0, done, total)
+        part.unlink(missing_ok=True)
+        h = hashlib.sha256()
+        done, total = 0, int(asset.get("size") or 0)
+        self.log(f"download: {asset['name']} ({total} bytes) from {asset['url']}")
+        for attempt in range(RETRIES + 1):
+            headers = {"Range": f"bytes={done}-"} if done else {}
+            try:
+                with self._request(asset["url"], headers=headers, timeout=60) as r:
+                    status = getattr(r, "status", 200)
+                    if done and status != 206:          # no resume support: start again
+                        self.log("download: the server doesn't resume; starting again")
+                        done, h = 0, hashlib.sha256()
+                        part.unlink(missing_ok=True)
+                    length = int(r.headers.get("Content-Length") or 0)
+                    if not done:
+                        total = length or total
+                    last = 0.0
+                    with open(part, "ab") as f:
+                        while True:
+                            chunk = r.read(1 << 20)
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                            h.update(chunk)
+                            done += len(chunk)
+                            if progress and (time.monotonic() - last > 0.25 or done == total):
+                                last = time.monotonic()
+                                self._progress(progress, "downloading", done / total if total else 0.0, done, total)
+                if total and done < total:
+                    raise http.client.IncompleteRead(b"", total - done)
+                break
+            except NET_ERRORS as e:
+                self.log(f"download: attempt {attempt + 1} failed at {done} of {total} bytes: "
+                         f"{type(e).__name__}: {getattr(e, 'reason', e)}")
+                if isinstance(e, urllib.error.HTTPError) and e.code == 416:   # bad range: start again
+                    done, h = 0, hashlib.sha256()
+                    part.unlink(missing_ok=True)
+                if attempt == RETRIES:
+                    part.unlink(missing_ok=True)
+                    if total and 0 < done < total:
+                        raise UpdateError(f"The download stopped early ({done} of {total} bytes) after "
+                                          f"{RETRIES + 1} tries ({type(e).__name__}: {getattr(e, 'reason', e)}).") from e
+                    raise UpdateError(f"The download failed after {RETRIES + 1} tries "
+                                      f"({type(e).__name__}: {getattr(e, 'reason', e)}).") from e
+                time.sleep(RETRY_WAIT * (attempt + 1))
+        self.log(f"verify: SHA-256 of {asset['name']} ({done} bytes)")
+        self._progress(progress, "verifying", 1.0, done, total)
         if h.hexdigest() != sums[asset["name"]]:
             part.unlink(missing_ok=True)
             raise UpdateError(f"{asset['name']} doesn't match its SHA-256 in {SUMS}; the download was "
@@ -256,9 +312,9 @@ class Updater:
         staging = self.cache_dir / f"staging-{version}"
         shutil.rmtree(staging, ignore_errors=True)
         staging.mkdir(parents=True)
-        if progress:
-            progress("unpacking", 1.0, 0, 0)
+        self._progress(progress, "unpacking", 1.0, 0, 0)
         archive = Path(archive)
+        self.log(f"unpack: {archive.name} into {staging}")
         if archive.suffix == ".zip":
             _run(["ditto", "-x", "-k", str(archive), str(staging)], "Couldn't unpack the zip")
         else:
@@ -271,7 +327,11 @@ class Updater:
                     raise UpdateError("The disk image has no app in it.")
                 _run(["ditto", str(apps[0]), str(staging / apps[0].name)], "Couldn't copy the app out of the disk image")
             finally:
-                subprocess.run(["hdiutil", "detach", "-quiet", str(mnt)], capture_output=True, timeout=60)
+                try:
+                    subprocess.run(["hdiutil", "detach", "-quiet", str(mnt)], stdin=subprocess.DEVNULL,
+                                   capture_output=True, timeout=60)
+                except (OSError, subprocess.SubprocessError):
+                    pass
                 shutil.rmtree(mnt, ignore_errors=True)
         apps = sorted(staging.glob("*.app"))
         if len(apps) != 1:
@@ -279,10 +339,9 @@ class Updater:
         self.verify_app(apps[0], version, progress)
         return apps[0]
 
-    @staticmethod
-    def verify_app(app: Path, version: str | None, progress=None):
-        if progress:
-            progress("checking", 1.0, 0, 0)
+    def verify_app(self, app: Path, version: str | None, progress=None):
+        self._progress(progress, "checking", 1.0, 0, 0)
+        self.log(f"check app: {Path(app).name} (bundle id, version {version}, code signature)")
         try:
             info = plistlib.loads((Path(app) / "Contents" / "Info.plist").read_bytes())
         except (OSError, ValueError) as e:
@@ -306,6 +365,7 @@ class Updater:
         script.write_text(INSTALL_SCRIPT)
         script.chmod(0o755)
         log.parent.mkdir(parents=True, exist_ok=True)
+        self.log(f"swap: starting the helper (waits for pid {pid}, then replaces {target}; its log: {log})")
         return subprocess.Popen(["/bin/bash", str(script), str(pid), str(staged_app), str(target), str(backups),
                                  "1" if open_after else "0", str(log), str(KEEP_BACKUPS)],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -322,7 +382,7 @@ class Updater:
 
 def _run(cmd, what):
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
     except (OSError, subprocess.SubprocessError) as e:
         raise UpdateError(f"{what} ({e}).") from e
     if p.returncode != 0:

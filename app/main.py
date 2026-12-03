@@ -379,6 +379,11 @@ def _set_app_identity():
 
 
 def main():
+    import safeio   # 9.1: a closed stdout/stderr pipe must never break the app (or an update)
+    moved = safeio.install(paths.LOG_FILE)
+    if moved:
+        print(f"stdio: fds {moved} were a pipe/socket or closed; now writing to {paths.LOG_FILE}",
+              file=sys.stderr, flush=True)
     print(f"{paths.APP_NAME} {paths.APP_VERSION} starting: code {paths.ROOT}, python {sys.executable}, "
           f"data {paths.DATA_DIR}", file=sys.stderr, flush=True)
     if os.environ.get("VOICE_AGENT_LAUNCH_CHECK") == "1":

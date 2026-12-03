@@ -562,3 +562,11 @@ Install `build/release-1.5.0/CVA.dmg` (or the zip) when you're ready; the orches
 
 ## Round 8 spoken summary
 Round eight is done: an editable, much shorter system prompt in a new Context tab, no claude.ai connectors in CVA, archiving for helpers plus auto-resume and crash retries, and a usage-reserve popup. Version 1.5.0 is built and tested but not installed or published.
+
+# Round 9 (2026-12-03, BUILD_PLAN_9.md)
+
+Status line (kept current): 9.1 done; working on 9.2.
+
+| Item | Status | Notes |
+|---|---|---|
+| 9.1 Updater Broken pipe | done | Likely cause: an exception escaping the worker from a write to a closed stdout/stderr (the old `print("update: installing ...", file=sys.stderr)` came after the helper had started, so its BrokenPipeError showed as the error and no "update:" line was written) or from the progress callback inside the download's `except OSError`. New `app/safeio.py`: at launch `main()` points fds 1/2 at CVA.log when they're a pipe/socket/closed (a regular file, the launcher's log, is left alone) and wraps sys.stdout/stderr so writes never raise; `safeio.log()` never raises. Updater: every step is logged as `update: check/start/download/verify/unpack/check app/swap/installing` (Updater.log); progress callbacks can't fail the update; downloads retry twice (2 s, 4 s), resuming with `Range` on a 206 or starting again; subprocesses get stdin=/dev/null. Engine: any failure logs `update: failed while <step>: ...` plus the traceback and the bar says "The update didn't work while <step>: <full error>" (wraps). MCP: `_apply_mcp` skips claude.ai connectors (old `disabled_mcp` entries) and logs failures in one line. Tests: `update_test.py` +5 (drop+resume, drop+restart, progress BrokenPipe, closed stdout end to end, every step logged): 37/37; new `round9_test.py` mcp 2/2, safeio 4/4. |

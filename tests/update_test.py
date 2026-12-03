@@ -82,6 +82,9 @@ class Fake:
         self.requests = 0
         self.not_modified = 0
         self.mode = "ok"         # ok / 500 / 403 / slow
+        self.drop = None         # 9.1: "range" / "norange": the first download of each file breaks halfway
+        self.dropped = set()
+        self.ranges = 0
         fake = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -116,9 +119,25 @@ class Fake:
                     self.end_headers()
                     return
                 data = f.read_bytes()
+                rng = self.headers.get("Range")
+                if rng and fake.drop != "norange" and rng.startswith("bytes="):
+                    fake.ranges += 1
+                    start = int(rng[6:].split("-")[0])
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes {start}-{len(data) - 1}/{len(data)}")
+                    self.send_header("Content-Length", str(len(data) - start))
+                    self.end_headers()
+                    self.wfile.write(data[start:])
+                    return
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
+                if fake.drop and self.path not in fake.dropped and len(data) > 1024:
+                    fake.dropped.add(self.path)          # half the file, then the connection drops
+                    self.wfile.write(data[: len(data) // 2])
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
                 for i in range(0, len(data), 1 << 16):
                     self.wfile.write(data[i:i + (1 << 16)])
 
@@ -259,6 +278,46 @@ def t_download(fake, good, dmg_only, badsum, wrongid, broken):
     fake.publish("v1.4.0", good)
 
 
+def t_retry(fake, good):
+    """9.1: a download that drops halfway is retried (resumed with Range when the server allows it);
+    a progress callback that raises (BrokenPipeError) doesn't fail the update."""
+    os.environ["CVA_UPDATE_RETRY_WAIT"] = "0.1"
+    updater.RETRY_WAIT = 0.1
+    want = hashlib.sha256(good["CVA.app.zip"].read_bytes()).hexdigest()
+    for mode, label in (("range", "resumed with a Range request"), ("norange", "started again (no resume support)")):
+        fake.publish("v1.4.0", good, set_name=f"drop-{mode}")
+        fake.drop, fake.dropped, fake.ranges = mode, set(), 0
+        u = new_updater(fake)
+        u.check()
+        logs = []
+        u.log = lambda m: logs.append(m)
+        try:
+            archive, err = u.download(), None
+        except updater.UpdateError as e:
+            archive, err = None, str(e)
+        ok = archive is not None and updater.sha256_file(archive) == want
+        check(f"retry: a download that drops halfway is {label} and verifies",
+              ok and any("attempt 1 failed" in m for m in logs) and (fake.ranges >= 1) == (mode == "range"),
+              (err, logs[-3:], fake.ranges))
+    fake.drop = None
+
+    def boom(*a):
+        raise BrokenPipeError(32, "Broken pipe")
+    fake.publish("v1.4.0", good, set_name="pipe")
+    u = new_updater(fake)
+    u.check()
+    logs = []
+    u.log = lambda m: logs.append(m)
+    try:
+        app, err = u.stage(u.download(boom), boom), None
+    except Exception as e:
+        app, err = None, f"{type(e).__name__}: {e}"
+    check("retry: a progress callback raising BrokenPipeError doesn't stop download/unpack/check",
+          app is not None and plist_version(app) == "1.4.0" and any("progress callback failed" in m for m in logs),
+          (err, logs[-2:]))
+    fake.publish("v1.4.0", good)
+
+
 def wait_for(cond, timeout):
     t0 = time.time()
     while time.time() - t0 < timeout:
@@ -354,6 +413,63 @@ os._exit(0)
 """
 
 
+PIPE_CHILD = r"""
+import os, sys, time, json
+sys.path.insert(0, os.path.join(sys.argv[1], "app")); sys.path.insert(0, sys.argv[1])
+out = sys.argv[3]
+import safeio
+time.sleep(0.5)                      # the parent has closed the read ends of our stdout/stderr by now
+moved = safeio.install(sys.argv[2])
+import engine as E
+events = []
+eng = E.Engine(lambda ev: events.append(ev))
+st = eng.update_check()
+def quit_hook():
+    open(out, "w").write(json.dumps({"moved": moved, "phases": [e["update"]["job"]["phase"] for e in events if e.get("type") == "update"]}))
+    os._exit(0)
+eng.quit_hook = quit_hook
+eng.update_start()
+time.sleep(60)
+open(out, "w").write(json.dumps({"moved": moved, "error": [e["update"]["job"] for e in events if e.get("type") == "update"][-1:]}))
+os._exit(1)
+"""
+
+
+def t_closed_stdout(fake, good):
+    """9.1: CVA started from a pipe that has since closed (Terminal, a script): stdout/stderr go to the
+    log, prints can't raise BrokenPipeError, and the update runs to the quit with every step logged."""
+    fake.publish("v1.4.0", good, set_name="closed")
+    inst = Path(tempfile.mkdtemp(prefix="cva-install-p-"))
+    target = make_app(inst, "1.3.0")
+    data = Path(tempfile.mkdtemp(prefix="cva-upd-data-"))
+    applog, out = inst / "CVA.log", inst / "result.json"
+    env = {**os.environ, "VOICE_AGENT_DATA_DIR": str(data), "VOICE_AGENT_TEST_MUTE": "1", "VOICE_AGENT_RELEASE": "0",
+           "CVA_UPDATE_API": fake.api, "CVA_UPDATE_TARGET": str(target), "CVA_UPDATE_NO_OPEN": "1",
+           "CVA_UPDATE_BACKUPS": str(inst / "backups"), "CVA_UPDATE_LOG": str(inst / "updater.log")}
+    script = Path(tempfile.mkdtemp()) / "pipe_child.py"
+    script.write_text(PIPE_CHILD)
+    p = subprocess.Popen([sys.executable, str(script), str(ROOT), str(applog), str(out)], env=env,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    p.stdout.close()
+    p.stderr.close()               # nobody reads the child's output any more: writes would hit EPIPE
+    try:
+        p.wait(timeout=180)
+    except subprocess.TimeoutExpired:
+        p.kill()
+    info = json.loads(out.read_text()) if out.exists() else {}
+    text = applog.read_text() if applog.exists() else ""
+    check("closed stdout: stdio moved to the log and the update reached the quit (no Broken pipe)",
+          p.returncode == 0 and info.get("moved") == [1, 2] and "installing" in info.get("phases", []), (p.returncode, info))
+    steps = ("update: check:", "update: start:", "update: download:", "update: verify:", "update: unpack:",
+             "update: check app:", "update: swap:", "update: installing 1.4.0, quitting")
+    check("closed stdout: every update step is in the log", all(s_ in text for s_ in steps),
+          [s_ for s_ in steps if s_ not in text])
+    log = inst / "updater.log"
+    wait_for(lambda: log.exists() and "update: done" in log.read_text(), 30)
+    check("closed stdout: the helper then swapped the app", plist_version(target) == "1.4.0")
+    fake.publish("v1.4.0", good)
+
+
 def t_engine(fake, good):
     fake.publish("v1.4.0", good)
     inst = Path(tempfile.mkdtemp(prefix="cva-install-e-"))
@@ -416,6 +532,8 @@ def main():
     t_check(fake, good)
     t_download(fake, good, dmg_only, bad, wrongid, broken)
     t_install(fake, good)
+    t_retry(fake, good)
+    t_closed_stdout(fake, good)
     t_engine(fake, good)
     bad_ = [r for r in RESULTS if not r[1]]
     print(f"\n{len(RESULTS) - len(bad_)}/{len(RESULTS)} passed ({time.time() - t0:.0f} s)", flush=True)

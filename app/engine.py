@@ -1011,28 +1011,37 @@ class Engine:
         return {"ok": True}
 
     def _update_worker(self):
+        """9.1: every step is logged; a failure shows the step and the full error in the bar and writes a
+        traceback to CVA.log. Logging never raises (a closed stderr once failed an update with Errno 32)."""
+        log = self.updater.log
+
         def progress(phase, frac, done, total):
-            self.update_job.update(phase=phase, progress=round(float(frac), 3), done=done, total=total)
+            if phase != self.update_job.get("phase"):
+                log(f"step: {phase}")
+            self.update_job.update(phase=phase, step=phase, progress=round(float(frac), 3), done=done, total=total)
             self._emit_update()
+        version = self.update_job.get("version")
+        log(f"start: {self.updater.current} -> {version}")
+        self.update_job["step"] = "downloading"
         try:
             archive = self.updater.download(progress)
             app = self.updater.stage(archive, progress)
-            self.update_job.update(phase="installing", progress=1.0)
+            self.update_job.update(phase="installing", step="installing", progress=1.0)
             self._emit_update()
             self.updater.install(app, self._update_target(), os.getpid(),
                                  open_after=os.environ.get("CVA_UPDATE_NO_OPEN") != "1",
                                  backups=os.environ.get("CVA_UPDATE_BACKUPS"), log=os.environ.get("CVA_UPDATE_LOG"))
-            print(f"update: installing {self.update_job['version']}, quitting", file=sys.stderr, flush=True)
-            if self.quit_hook:
-                time.sleep(0.5)      # let the UI show "Restarting…"
-                self.quit_hook()
-        except updater.UpdateError as e:
-            self.update_job.update(phase="error", error=str(e))
-            self._emit_update()
+            log(f"installing {version}, quitting")
         except Exception as e:
-            traceback.print_exc()
-            self.update_job.update(phase="error", error=f"The update failed: {e}")
+            step = self.update_job.get("step") or self.update_job.get("phase") or "?"
+            log(f"failed while {step}: {type(e).__name__}: {e}\n{traceback.format_exc()}".rstrip())
+            msg = str(e) if isinstance(e, updater.UpdateError) else f"{type(e).__name__}: {e}"
+            self.update_job.update(phase="error", step=step, error=msg)
             self._emit_update()
+            return
+        if self.quit_hook:
+            time.sleep(0.5)      # let the UI show "Restarting…"
+            self.quit_hook()
 
     async def _update_watch(self):
         """At launch (after a short delay) and then once a day, when "Check for updates automatically" is on.
@@ -1298,12 +1307,19 @@ class Engine:
     # ------------------------------------------------------------ 5.9: Settings > Tools
 
     async def _apply_mcp(self, client):
-        """Turn off the MCP servers the user disabled, then read every server's status and tools."""
+        """Turn off the MCP servers the user disabled, then read every server's status and tools.
+        9.1: claude.ai connectors are never loaded in CVA (8.2), so they are skipped (an old "disabled"
+        entry for one used to log "Server not found" on every new session), and failures are one line."""
+        failed = []
         for name in self.settings.get("disabled_mcp") or []:
+            if is_connector({"name": name}):
+                continue
             try:
                 await asyncio.wait_for(client.toggle_mcp_server(name, False), 10)
             except Exception as e:
-                print(f"mcp: could not turn off {name}: {e}", flush=True)
+                failed.append(f"{name} ({e})")
+        if failed:
+            print(f"mcp: could not turn off {len(failed)} server(s): {'; '.join(failed)[:300]}", flush=True)
         await self.refresh_mcp(client)
 
     async def refresh_mcp(self, client=None, poll: bool = True):

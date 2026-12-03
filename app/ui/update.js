@@ -37,7 +37,11 @@
       el("update-prog-fill").style.width = `${Math.round((job.progress || 0) * 100)}%`;
     } else if (job.phase === "error") {
       show = true;
-      text.textContent = `The update didn't work: ${job.error}`;
+      // 9.1: the step it failed at and the full error (the details are also in CVA.log, "update:" lines)
+      const STEP = { downloading: "downloading", verifying: "checking the download", unpacking: "unpacking",
+                     checking: "checking the app", installing: "starting the install" };
+      const at = STEP[job.step] ? ` while ${STEP[job.step]}` : "";
+      text.textContent = `The update didn't work${at}: ${job.error}`;
     } else if (U.available && !U.skipped && !(later && laterFor === U.latest)) {
       show = true;
       text.textContent = `CVA ${U.latest} is available.` + (U.size ? ` (${mb(U.size)})` : "");
