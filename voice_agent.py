@@ -127,6 +127,23 @@ def clear_mlx_cache():
         pass
 
 
+def _librosa_fallback():
+    """9.2: parakeet-mlx imports librosa only for its mel filterbank. The release app doesn't ship librosa
+    (it needs numba + llvmlite, ~150 MB): app/shims/librosa provides that one function in numpy. Added at
+    the END of sys.path, so a real librosa (CVA Dev's venv) still wins."""
+    import importlib.util
+
+    shims = str(HERE / "app" / "shims")
+    if shims in sys.path:
+        return
+    try:
+        missing = importlib.util.find_spec("librosa") is None
+    except (ImportError, ValueError):
+        missing = True
+    if missing:
+        sys.path.append(shims)
+
+
 class Transcriber:
     def __init__(self):
         limit_mlx_cache()
@@ -141,6 +158,7 @@ class Transcriber:
 
     def load(self):
         """(Re)load Parakeet and warm it up. 5.2: called again after an idle unload."""
+        _librosa_fallback()
         from parakeet_mlx import from_pretrained
 
         with self.lock:
@@ -151,6 +169,7 @@ class Transcriber:
     def transcribe(self, audio: np.ndarray, release: bool = False) -> str:
         """release=True (final transcripts): empty MLX's buffer cache afterwards."""
         import mlx.core as mx
+        _librosa_fallback()
         from parakeet_mlx.audio import get_logmel
 
         # older parakeet-mlx wrapped get_logmel in an unbounded lru_cache that would keep every
@@ -233,11 +252,8 @@ class Listener:
         echo_ref (6.3): app/echo_guard.EchoReference of what is being played (the barge-in gate
         predicts Claude's echo from it); confirm_barge(audio, t0, t1, delay) -> bool: quick transcript
         check of a barge-in candidate heard between t0 and t1 (False = it was Claude's own voice)."""
-        import torch
-        from silero_vad import load_silero_vad
-
-        torch.set_num_threads(1)
-        self.torch = torch
+        # 9.2: Silero VAD in numpy (app/vad_np.py, same weights and outputs as the torch model): no torch
+        load_silero_vad = _app_module("vad_np").load_silero_vad
         self._load_silero = load_silero_vad
         self.vad = load_silero_vad()
         self.last_frame = time.monotonic()   # 5.2: when the VAD last processed audio
@@ -577,7 +593,7 @@ class Listener:
             return
 
         self.last_frame = time.monotonic()
-        prob = self._ensure_vad()(self.torch.from_numpy(frame), SR).item()
+        prob = float(self._ensure_vad()(frame, SR))
         if not st.in_speech:
             st.pre_roll.append(keep_frame)
             if echo:

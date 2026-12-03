@@ -80,17 +80,21 @@ def _lowpass(numtaps: int = 63) -> np.ndarray:
     return (h / h.sum()).astype(np.float64)
 
 
+def fir_filter(h: np.ndarray, x: np.ndarray, hist: np.ndarray):
+    """9.2: streaming FIR filter (scipy.signal.lfilter(h, 1.0, x, zi) without scipy). `hist` holds the
+    previous len(h)-1 input samples (zeros at the start); returns (y, new hist)."""
+    xx = np.concatenate([hist, x])
+    return np.convolve(xx, h, mode="valid"), xx[len(xx) - len(hist):]
+
+
 class Denoiser:
     """Streaming 16 kHz denoiser. Not thread-safe: one instance per audio stream."""
 
     def __init__(self):
-        from scipy.signal import lfilter
-
         lib = load_library()
         if lib is None:
             raise RuntimeError(f"noise reduction unavailable: {_lib_error}")
         self._lib = lib
-        self._lfilter = lfilter
         self._state = lib.rnnoise_create(None)
         self._h = _lowpass()
         self.reset()
@@ -109,7 +113,7 @@ class Denoiser:
             return np.zeros(0, dtype=np.float32)
         up = np.zeros(len(x) * UP)
         up[::UP] = x * UP
-        y, self._zi_up = self._lfilter(self._h, 1.0, up, zi=self._zi_up)
+        y, self._zi_up = fir_filter(self._h, up, self._zi_up)
         buf = np.concatenate([self._buf, y.astype(np.float32)])
         n = len(buf) // RN_FRAME * RN_FRAME
         frames, self._buf = buf[:n], buf[n:]
@@ -122,7 +126,7 @@ class Denoiser:
             np.multiply(frames[i:i + RN_FRAME], 32768.0, out=frame)    # RNNoise works in 16-bit range
             self.speech_prob = float(self._lib.rnnoise_process_frame(self._state, ptr, ptr))
             out[i:i + RN_FRAME] = frame / 32768.0
-        z, self._zi_down = self._lfilter(self._h, 1.0, out.astype(np.float64), zi=self._zi_down)
+        z, self._zi_down = fir_filter(self._h, out.astype(np.float64), self._zi_down)
         res = z[self._phase::UP]
         self._phase = (self._phase - len(z)) % UP
         return np.clip(res, -1.0, 1.0).astype(np.float32)

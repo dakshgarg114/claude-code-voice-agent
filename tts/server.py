@@ -446,6 +446,12 @@ class Speaker:
             mx.set_cache_limit(MLX_CACHE_LIMIT_MB * 2**20)
         except Exception:
             pass
+        try:   # 9.2: espeak (misaki's fallback for unknown words) needs a short data path
+            import misaki.espeak  # noqa: F401  (sets the bundled path first)
+            import espeak_path
+            espeak_path.ensure_short()
+        except Exception:
+            log.exception("espeak data path")
         t = time.perf_counter()
         self.model = load_model(MODEL_ID)
         # warm up the pipeline and default voice so the first real request is fast

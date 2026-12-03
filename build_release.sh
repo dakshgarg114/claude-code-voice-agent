@@ -94,8 +94,10 @@ step "Installing requirements.txt into the bundled Python (pip's cache makes thi
 export PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONNOUSERSITE=1
 unset PYTHONPATH PYTHONHOME VIRTUAL_ENV
 "$PY" -m pip --version >/dev/null 2>&1 || "$PY" -m ensurepip -q
-"$PY" -m pip install -q --no-warn-script-location -r "$HERE/requirements.txt"
-"$PY" -m pip install -q --no-warn-script-location --no-deps -r "$HERE/requirements-nodeps.txt"   # 5.3 RNNoise
+# 9.2: --no-deps: requirements.txt is the complete pinned list, so declared-but-unused dependencies
+# (torch, transformers, scipy, librosa/numba/llvmlite, ...) stay out of the bundle
+"$PY" -m pip install -q --no-warn-script-location --no-deps -r "$HERE/requirements.txt"
+"$PY" -m pip install -q --no-warn-script-location --no-deps -r "$HERE/requirements-nodeps.txt"   # RNNoise, Silero weights
 "$PY" -m pip install -q --no-warn-script-location --no-deps "$SPACY_MODEL_URL"
 CLI="$PY_DIR/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude"
 [ -x "$CLI" ] || { echo "claude-agent-sdk didn't bring its Claude Code CLI ($CLI)"; exit 1; }
@@ -134,6 +136,17 @@ find "$RES" -type d -name __pycache__ -prune -exec rm -rf {} +
 find "$RES" \( -name '*.pyc' -o -name '*.pyo' -o -name '.DS_Store' \) -delete
 rm -rf "$SP/torch/include" "$SP/torch/share" "$SP"/*/include/pybind11 2>/dev/null || true
 find "$SP" -name '*.a' -delete
+# 9.2: type stubs, C headers and CMake files are never used at runtime
+find "$SP" -name '*.pyi' -delete
+rm -rf "$SP/mlx/include" "$SP/mlx/share" "$SP/mlx/lib/cmake" "$SP"/numpy/_core/include "$SP"/numpy/_core/lib/pkgconfig 2>/dev/null || true
+# Silero VAD: app/vad_np.py reads only silero_vad_16k.safetensors (no JIT/ONNX models)
+rm -f "$SP"/silero_vad/data/*.jit "$SP"/silero_vad/data/*.onnx
+# espeak-ng (misaki's fallback for unknown English words): English only (en_dict + the shared phoneme data)
+find "$SP/espeakng_loader/espeak-ng-data" -maxdepth 1 -name '*_dict' ! -name 'en_dict' -delete
+# babel (csvw imports it; no locale is ever formatted): keep the root and English locale data
+find "$SP/babel/locale-data" -name '*.dat' ! -name 'root.dat' ! -name 'en.dat' ! -name 'en_*.dat' -delete
+# RNNoise: only its library is loaded (app/denoise.py, ctypes)
+rm -f "$SP"/pyrnnoise/cli.py
 
 # a pip-recorded absolute path must not leak into the bundle (the build folder is inside the repo)
 LEAKS="$(grep -rIl "$HERE" "$APP_STAGE" 2>/dev/null || true)"
@@ -209,9 +222,12 @@ import importlib
 mods = ["paths", "engine", "app_info", "setup_wizard", "orchestrator", "app_tools", "library", "web_server",
         "agent_runner", "labels", "usage", "schedules", "aec", "denoise", "echo_guard",
         "voice", "workspace", "voice_agent", "webview", "claude_agent_sdk", "mlx.core", "parakeet_mlx",
-        "mlx_audio.tts.models.kokoro", "misaki.en", "spacy", "en_core_web_sm", "silero_vad", "torch",
+        "mlx_audio.tts.models.kokoro", "misaki.en", "misaki.espeak", "spacy", "en_core_web_sm", "vad_np",
+        "csvw", "segments", "webview.platforms.cocoa", "uvicorn", "starlette",
         "sounddevice", "soundfile", "huggingface_hub", "mcp", "AppKit", "WebKit", "certifi"]
 bad = []
+import voice_agent
+voice_agent._librosa_fallback()      # 9.2: parakeet_mlx gets the numpy librosa shim (app/shims), as at runtime
 for m in mods:
     try:
         importlib.import_module(m)
@@ -223,6 +239,30 @@ assert paths.claude_cli(), "no bundled claude CLI"
 import denoise
 if not denoise.available():
     bad.append(f"denoise: RNNoise library unavailable: {denoise.error()}")
+# 9.2: no torch/scipy/librosa in the bundle; the numpy VAD, the librosa shim and espeak (English) work
+from pathlib import Path
+sps = [Path(p) for p in sys.path if p.endswith("site-packages")]
+for gone in ("torch", "scipy", "librosa", "numba", "llvmlite", "transformers", "sklearn"):
+    if any((sp / gone).exists() for sp in sps):
+        bad.append(f"{gone} is in the bundle (9.2 leaves it out)")
+try:
+    import numpy as np, vad_np, voice_agent
+    vad = vad_np.load_silero_vad()
+    vad(np.zeros(512, np.float32))
+    voice_agent._librosa_fallback()
+    from parakeet_mlx.audio import PreprocessArgs   # imports librosa (the shim) and builds a filter bank
+    import librosa
+    assert librosa.__version__.endswith("cva-shim"), librosa.__file__
+    from misaki import espeak
+    sys.path.insert(0, sys.argv[1] + "/tts")
+    import espeak_path
+    espeak_path.ensure_short()      # the build folder path is too long for espeak; the copy is in $HOME
+    ph = espeak.EspeakFallback(british=False)
+    import misaki.en as men
+    g = men.G2P(trf=False, british=False, fallback=ph)
+    assert g("Zxqwerty Kubernetes")[0].strip(), "espeak fallback gave nothing"
+except Exception as e:
+    bad.append(f"9.2 runtime check: {type(e).__name__}: {e}")
 print("\n".join(bad) if bad else f"all {len(mods)} imports OK, identity {paths.APP_NAME} {paths.APP_VERSION}")
 sys.exit(1 if bad else 0)
 ' "$RES")

@@ -91,7 +91,7 @@ curl -fsSL https://raw.githubusercontent.com/dakshgarg114/claude-code-voice-agen
   noise reduction needs it and turns itself off on older versions.
 - A **Claude plan with Claude Code** (Pro or Max), or an Anthropic API key. You sign in once in the setup
   wizard. CVA uses the Claude Code CLI that comes with the Claude Agent SDK.
-- **Disk:** about 5 GB: the app is 1.7 GB, and the speech models download once on first launch (about 2.9 GB:
+- **Disk:** about 4 GB: the app is about 0.85 GB, and the speech models download once on first launch (about 2.9 GB:
   Parakeet 2.5 GB and Kokoro 0.4 GB).
 - **Memory:** while you talk, CVA uses about 2.2 GB (1.5 GB for speech recognition and the app, 0.7 GB for the
   voice), plus up to 0.2 GB per running chat. After 5 idle minutes it drops to about 0.3 GB. 16 GB of RAM is

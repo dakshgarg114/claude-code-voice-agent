@@ -82,8 +82,8 @@ REQ_HASH="$(cat requirements.txt requirements-nodeps.txt | shasum -a 256 | cut -
 if [ "$FORCE_PIP" = 1 ] || [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$REQ_HASH" ]; then
   step "Installing requirements (first run takes a few minutes)"
   "$PY" -m pip install --upgrade pip -q || true
-  "$PY" -m pip install -r requirements.txt
-  "$PY" -m pip install --no-deps -r requirements-nodeps.txt    # 5.3: RNNoise library only
+  "$PY" -m pip install --no-deps -r requirements.txt           # 9.2: the complete pinned list (no torch, ...)
+  "$PY" -m pip install --no-deps -r requirements-nodeps.txt    # RNNoise library, Silero VAD weights
   echo "$REQ_HASH" > "$STAMP"
 else
   step "Requirements already installed (requirements.txt unchanged)"

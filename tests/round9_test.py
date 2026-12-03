@@ -101,7 +101,100 @@ def group_safeio():
           < main_src.index('starting: code'))
 
 
-GROUPS = {"mcp": group_mcp, "safeio": group_safeio}
+# ------------------------------------------------------------------ 9.2 lighter app
+
+def _wav16(name="turn_um.wav"):
+    import numpy as np
+    import soundfile as sf
+    a, sr = sf.read(str(ROOT / "tests" / "audio" / name), dtype="float32")
+    assert sr == 16000
+    return a if a.ndim == 1 else a.mean(1).astype(np.float32)
+
+
+def group_slim():
+    import numpy as np
+    import vad_np
+
+    a = _wav16()
+    m = vad_np.load_silero_vad()
+    p = np.array([m(a[j:j + 512]) for j in range(0, len(a) - 511, 512)])
+    m.reset_states()
+    p2 = np.array([m(a[j:j + 512]) for j in range(0, len(a) - 511, 512)])
+    sil = vad_np.SileroVAD()
+    q = np.array([sil(np.zeros(512, np.float32)) for _ in range(30)])
+    check("9.2 numpy VAD: finds speech in a recording, none in silence, reset_states repeats it",
+          0.1 < (p > 0.5).mean() < 0.9 and (q < 0.1).all() and np.allclose(p, p2), (float((p > 0.5).mean()), float(q.max())))
+    try:
+        import torch
+        from silero_vad import load_silero_vad
+        import warnings
+        warnings.filterwarnings("ignore")
+        tm = load_silero_vad()
+        pt = np.array([tm(torch.from_numpy(a[j:j + 512].copy()), 16000).item() for j in range(0, len(a) - 511, 512)])
+        check("9.2 numpy VAD = the torch Silero model (max difference < 1e-5)", np.abs(pt - p).max() < 1e-5,
+              float(np.abs(pt - p).max()))
+    except ImportError:
+        print("SKIP  torch comparison (torch not installed)")
+    sys.path.insert(0, str(ROOT / "app" / "shims"))
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("shim_filters", ROOT / "app" / "shims" / "librosa" / "filters.py")
+    shim = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(shim)
+    fb = shim.mel(sr=16000, n_fft=512, n_mels=128, fmin=0, fmax=8000, norm="slaney")
+    check("9.2 librosa shim: mel filter bank shape and rows", fb.shape == (128, 257) and (fb.sum(1) > 0).all(), fb.shape)
+    sys.path.remove(str(ROOT / "app" / "shims"))
+    try:
+        import librosa
+        if not str(getattr(librosa, "__version__", "")).endswith("cva-shim"):
+            ref = librosa.filters.mel(sr=16000, n_fft=512, n_mels=128, fmin=0, fmax=8000, norm="slaney")
+            check("9.2 librosa shim = librosa.filters.mel", np.abs(ref - fb).max() < 1e-7, float(np.abs(ref - fb).max()))
+    except ImportError:
+        print("SKIP  librosa comparison (librosa not installed)")
+    import denoise
+    h = denoise._lowpass()
+    rng = np.random.default_rng(3)
+    xs = [rng.normal(size=n) for n in (100, 513, 7, 2000)]
+    hist = np.zeros(len(h) - 1)
+    ys = []
+    for x in xs:
+        y, hist = denoise.fir_filter(h, x, hist)
+        ys.append(y)
+    whole = np.convolve(np.concatenate(xs), h)[:sum(map(len, xs))]
+    check("9.2 streaming FIR filter (denoise, no scipy) = one-shot convolution", np.abs(np.concatenate(ys) - whole).max() < 1e-12)
+    req = (ROOT / "requirements.txt").read_text().lower()
+    pins = {ln.split("==")[0].replace("_", "-") for ln in req.splitlines() if "==" in ln and not ln.startswith("#")}
+    dropped = {"torch", "transformers", "scipy", "librosa", "numba", "llvmlite", "scikit-learn", "sympy", "silero-vad"}
+    check("9.2 requirements.txt has none of the dropped packages", not (pins & dropped), pins & dropped)
+    check("9.2 silero_vad (weights only) is installed with --no-deps", "silero_vad==" in (ROOT / "requirements-nodeps.txt").read_text())
+    br, su = (ROOT / "build_release.sh").read_text(), (ROOT / "setup.sh").read_text()
+    check("9.2 build_release.sh and setup.sh install requirements.txt with --no-deps",
+          '--no-deps -r "$HERE/requirements.txt"' in br and "--no-deps -r requirements.txt" in su)
+    va_src = (ROOT / "voice_agent.py").read_text()
+    check("9.2 voice_agent no longer imports torch or silero_vad", "import torch" not in va_src
+          and "from silero_vad" not in va_src)
+    # espeak's short data path
+    sys.path.insert(0, str(ROOT / "tts"))
+    import espeak_path
+    try:
+        import espeakng_loader  # noqa: F401
+        from phonemizer.backend.espeak.wrapper import EspeakWrapper
+        cache = DATA / "cache"
+        old = espeak_path.MAX_LEN
+        espeak_path.MAX_LEN = 10          # pretend the bundled path is too long
+        try:
+            got = espeak_path.ensure_short(cache)
+            mtime = (Path(got) / ".cva-source").stat().st_mtime
+            got2 = espeak_path.ensure_short(cache)
+        finally:
+            espeak_path.MAX_LEN = old
+        check("9.2 espeak data copied to a short cache path once and used by phonemizer",
+              got == str((cache / "espeak-ng-data").resolve()) and (Path(got) / "phontab").exists() and got2 == got
+              and (Path(got) / ".cva-source").stat().st_mtime == mtime and EspeakWrapper._ESPEAK_DATA_PATH == got, got)
+    except ImportError:
+        print("SKIP  espeak path (espeakng_loader not installed)")
+
+
+GROUPS = {"mcp": group_mcp, "safeio": group_safeio, "slim": group_slim}
 
 
 def main():

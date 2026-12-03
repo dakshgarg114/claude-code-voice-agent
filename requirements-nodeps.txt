@@ -4,3 +4,6 @@
 # audiolab, ...) are not needed, hence --no-deps. Wrapper licence: Apache-2.0. 0.4.3 is the newest
 # release whose library supports macOS 15 (0.4.6 needs macOS 26).
 pyrnnoise==0.4.3
+# 9.2 Silero VAD: only its weights file (silero_vad/data/silero_vad_16k.safetensors) is used; app/vad_np.py
+# runs the model in numpy. The package's own code (and its torch dependency) is never imported.
+silero_vad==6.3

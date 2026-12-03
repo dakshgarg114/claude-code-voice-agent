@@ -164,9 +164,8 @@ def run(sc, transcriber=None, denoise=False):
 
 def old_gate_false_triggers(lis_mic, t0, speech_end):
     """The round-4/5 level gate, re-simulated on the same mic signal (for the report)."""
-    from silero_vad import load_silero_vad
-    import torch
-    vad = load_silero_vad()
+    import vad_np                    # 9.2: the app's numpy Silero VAD (same outputs as the torch model)
+    vad = vad_np.load_silero_vad()
     import collections
     echo_levels = collections.deque(maxlen=int(va.ECHO_WINDOW_S / va.FRAME_S))
     warmup = int(va.ECHO_WARMUP_S / va.FRAME_S)
@@ -178,7 +177,7 @@ def old_gate_false_triggers(lis_mic, t0, speech_end):
         x = np.concatenate([den.process(x[j:j + 512]) for j in range(0, len(x), 512)])
     for j in range(0, len(x) - 512 + 1, 512):
         fr = x[j:j + 512].astype(np.float32)
-        prob = vad(torch.from_numpy(fr.copy()), SR).item()
+        prob = vad(fr.copy(), SR)
         r = rms(fr)
         ready = len(echo_levels) >= warmup
         if ready:
