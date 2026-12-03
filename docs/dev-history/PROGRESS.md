@@ -607,3 +607,11 @@ Install `build/release-1.6.0/CVA.dmg` (or the zip) when you're ready; the orches
 
 ## Round 9 spoken summary
 Round nine is done: the app is half the size, about 0.85 gigabytes, you can paste or drop images into the chat, there's a friendlier six-step setup and a new About tab, and in-app updates are sturdier and fully logged. Version 1.6.0 is built and tested but not installed or published.
+
+# Round 10 (2026-12-03, BUILD_PLAN_10.md)
+
+Status line (kept current): in progress.
+
+| Item | Status | Notes |
+|---|---|---|
+| 10.1 About + icon | done | The "?" was `<img src="../icon.png">`: WKWebView only reads files under app/ui, so the image never loaded (dev and release). `app_info.icon_data_url()` now hands the page the icon as a data: URL (app/icon.png, else the bundle's AppIcon.icns through `sips`), cached; `about_info()["icon"]`. New About me and Why CVA text (exactly as agreed), History removed (no company names, no version history); links, version/build/license and Run setup again kept. Tests: `round10_test.py about` 5/5; round9 about loosened to follow the new text; ui_smoke ROUND 9 About checks updated (new text, no History, icon loaded). |

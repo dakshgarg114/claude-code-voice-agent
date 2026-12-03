@@ -530,10 +530,10 @@ def round9_checks(win, engine):
         win.evaluate_js('openSettings("about")')
         time.sleep(1.0)
         out["about_tab"] = win.evaluate_js('document.querySelector("#stabs [data-stab=about]").classList.contains("on") && !document.getElementById("about-panel").classList.contains("off-tab")')
-        out["about_me"] = win.evaluate_js('document.getElementById("about-me").textContent.startsWith("I\'m Daksh Garg, an engineer at Silence Laboratories") && document.getElementById("about-me").textContent.endsWith("IIT (BHU) Varanasi.")')
+        out["about_me"] = win.evaluate_js('document.getElementById("about-me").textContent.startsWith("I\'m Daksh Garg, an indie developer") && document.getElementById("about-me").textContent.endsWith("developer experience.")')
         out["about_version"] = win.evaluate_js('/^Version \\S+ \\(build \\S+\\) · MIT license/.test(document.getElementById("about-ver").textContent)')
         out["about_links"] = win.evaluate_js('document.querySelectorAll("[data-about-link]").length === 2 && document.querySelector("[data-about-link=website]").textContent === "dakshgarg.dev"')
-        out["about_why_history"] = win.evaluate_js('document.getElementById("about-why").textContent.includes("local-first") && document.querySelectorAll("#about-history li").length >= 4 && document.querySelectorAll("#about-history li").length <= 6')
+        out["about_why_history"] = win.evaluate_js('document.getElementById("about-why").textContent.startsWith("To get developers back into flow") && !document.getElementById("about-history") && document.getElementById("about-icon").naturalWidth > 0')
         out["about_setup_btn"] = win.evaluate_js('!!document.getElementById("about-setup")')
         win.evaluate_js('showSettingsTab("general"); document.getElementById("settings").close()')
         # 9.5 images: a 3000x1000 canvas image is downscaled to 2000 px, shown, removable, then sent

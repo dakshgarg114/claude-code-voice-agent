@@ -65,6 +65,6 @@ to new chats and new helpers.
 
 ## About
 Who made CVA and why, links to [dakshgarg.dev](https://dakshgarg.dev) and the GitHub repo (they open in your
-browser), a short history, the version, build number and license, and **Run setup again**.
+browser), why CVA exists, the version, build number and license, and **Run setup again**.
 
 Settings are saved in `~/Library/Application Support/CVA/settings.json`.

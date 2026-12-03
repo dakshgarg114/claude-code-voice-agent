@@ -142,21 +142,12 @@ def helper_block(engine) -> str:
 
 # ------------------------------------------------------------------ 9.3: Settings > About
 
-ABOUT_ME = ("I'm Daksh Garg, an engineer at Silence Laboratories who ships threshold cryptography (MPC wallets) "
-            "into real products like CoinDCX, MetaMask and ZenGo. Lately I build with AI agents: MCP servers, "
-            "multi-agent systems on Claude, and tools like CVA. Codeforces Master, IIT (BHU) Varanasi.")
+ABOUT_ME = ("I'm Daksh Garg, an indie developer building native Mac tools, secure systems and AI agents, with a "
+            "focus on security, agent design and developer experience.")
 WEBSITE = "https://dakshgarg.dev"
-WHY = ("CVA exists so you can talk to Claude Code hands-free. It's local-first: speech recognition, voice "
-       "detection and the voice run on your Mac, and only text goes to Claude. You stay in control of every "
-       "permission: requests pop up and you answer them. It's open source under the MIT license.")
-HISTORY = [   # from CHANGELOG.md
-    "It started as a voice loop for Claude Code in the terminal, then became a desktop app (0.x).",
-    "1.0: a self-contained CVA.app with a first-run setup.",
-    "1.1–1.2: helper agents that keep working in the background, reminders, phone access, idle model unloading.",
-    "1.3–1.4: barge-in on the Mac's speakers, optional screen control, in-app updates, a one-line installer.",
-    "1.5–1.6: an editable system prompt, durable helpers, a much lighter app, images in chat.",
-    "It was built round by round, mostly by Claude Code itself.",
-]
+WHY = ("To get developers back into flow. You talk, listen and read at the same time: speak your intent, hear "
+       "the answer, read the details on screen. More of your senses work on the problem at once, and your hands "
+       "stay free.")
 LICENSE = "MIT"
 
 
@@ -181,4 +172,32 @@ def build_number() -> str:
 def about_info() -> dict:
     return {"name": APP_NAME, "full_name": paths.FULL_NAME, "version": APP_VERSION, "build": build_number(),
             "release": RELEASE, "license": LICENSE, "about_me": ABOUT_ME, "website": WEBSITE,
-            "repo": paths.GITHUB_REPO, "why": WHY, "history": HISTORY}
+            "repo": paths.GITHUB_REPO, "why": WHY, "icon": icon_data_url()}
+
+
+_ICON_URL = None
+
+
+def icon_data_url() -> str:
+    """10.1: the app icon as a data: URL. The page can't load ../icon.png (WKWebView only reads the ui folder),
+    so the About tab and the notch widget get it from here: app/icon.png, else the bundle's AppIcon.icns."""
+    global _ICON_URL
+    if _ICON_URL is not None:
+        return _ICON_URL
+    import base64
+    data = b""
+    try:
+        data = paths.ICON_PNG.read_bytes()
+    except OSError:
+        icns = (paths.BUNDLE_PATH / "Contents" / "Resources" / "AppIcon.icns") if paths.BUNDLE_PATH else None
+        if icns and icns.exists():
+            try:
+                import subprocess, tempfile
+                out = Path(tempfile.gettempdir()) / "cva-about-icon.png"
+                subprocess.run(["sips", "-s", "format", "png", "-Z", "256", str(icns), "--out", str(out)],
+                               capture_output=True, timeout=10, stdin=subprocess.DEVNULL)
+                data = out.read_bytes()
+            except (OSError, Exception):
+                data = b""
+    _ICON_URL = ("data:image/png;base64," + base64.b64encode(data).decode()) if data else ""
+    return _ICON_URL

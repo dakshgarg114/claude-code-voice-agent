@@ -32,6 +32,7 @@ LIGHT = [
     ["install_test.py"],
     ["round8_test.py"],                  # 8.x offline groups (live_connectors is opt-in)
     ["round9_test.py"],                  # 9.x offline groups
+    ["round10_test.py"],                 # 10.x offline groups
 ]
 
 LOCAL_ONLY = {   # test -> why CI skips it

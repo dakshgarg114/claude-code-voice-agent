@@ -890,14 +890,12 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
     </div>
     <div class="tools-panel" data-tab="tools" id="tools-panel"><div class="empty-list">Loading the tools…</div></div>
     <div class="about-panel" data-tab="about" id="about-panel">
-      <div class="about-head"><img src="../icon.png" alt="" class="about-icon"><div><b id="about-name">CVA</b><small id="about-ver"></small></div></div>
+      <div class="about-head"><img alt="" class="about-icon" id="about-icon"><div><b id="about-name">CVA</b><small id="about-ver"></small></div></div>
       <h4>About me</h4>
       <p id="about-me"></p>
       <div class="about-links"><a href="#" data-about-link="website">dakshgarg.dev</a><a href="#" data-about-link="repo">GitHub repo</a></div>
       <h4>Why CVA</h4>
       <p id="about-why"></p>
-      <h4>History</h4>
-      <ul id="about-history"></ul>
       <div class="about-bar"><button class="btn" id="about-setup">Run setup again</button></div>
     </div>
   </div>
@@ -2077,8 +2075,7 @@ async function fillAbout() {
   $("about-ver").textContent = `Version ${ABOUT.version} (build ${ABOUT.build}) · ${ABOUT.license} license` + (ABOUT.release ? "" : " · running from source");
   $("about-me").textContent = ABOUT.about_me;
   $("about-why").textContent = ABOUT.why;
-  const ul = $("about-history"); ul.textContent = "";
-  for (const line of ABOUT.history || []) { const li = document.createElement("li"); li.textContent = line; ul.appendChild(li); }
+  if (ABOUT.icon) $("about-icon").src = ABOUT.icon;
 }
 document.querySelectorAll("[data-about-link]").forEach((a) => a.onclick = (e) => {
   e.preventDefault();
