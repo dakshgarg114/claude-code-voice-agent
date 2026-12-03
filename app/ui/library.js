@@ -29,6 +29,10 @@
 .lib-form label { display: block; font-size: 11.5px; color: var(--text-3); margin: 6px 0 2px; }
 .lib-checks { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; color: var(--text-2); }
 .lib-checks label { display: inline-flex; gap: 4px; align-items: center; margin: 0; font-size: 12px; color: var(--text-2); }
+.lib-badge { font-size: 10.5px; color: var(--accent); background: var(--accent-soft); border-radius: 6px; padding: 1px 6px; margin-left: 6px; font-weight: 500; }
+.lib-item.missing { border-style: dashed; }
+.lib-item.helper .lib-name::before { content: "★ "; color: var(--accent); }
+.lib-sec { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-3); margin: 10px 2px 2px; font-weight: 600; }
 .lib-root { font-size: 11px; color: var(--text-3); word-break: break-all; margin-top: 10px; }
 `;
   const style = document.createElement("style");
@@ -39,7 +43,7 @@
   const DEFAULT_TOOLS = ["Read", "Grep", "Glob"];
   const L = window.LIB = {
     tab: "agents", data: { agents: [], skills: [], root: "" }, sel: null, content: "", dirty: false,
-    form: null, mode: null, msg: "", err: false, container: null,
+    form: null, mode: null, msg: "", err: false, container: null, helper: null,
   };
   const api = () => window.pywebview && window.pywebview.api;
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
@@ -47,16 +51,41 @@
   const kindOf = (tab) => (tab === "agents" ? "agent" : "skill");
   const say = (msg, err) => { L.msg = msg || ""; L.err = !!err; };
 
+  // 10.2: the helper agents' default prompt (settings.helper_prompt; "" = CVA's default) as a pinned entry
+  const HELPER = "__helper__";
+  async function loadHelper() {
+    if (!api().context_info) return;
+    const c = await api().context_info();
+    L.helper = c ? { text: c.helper || c.default_helper || "", custom: !!c.helper, def: c.default_helper || "" } : null;
+  }
+  function helperHtml() {
+    const h = L.helper;
+    if (!h) return "";
+    const open = L.sel === HELPER;
+    const body = open ? `<div class="lib-body">
+        <div class="lib-desc" style="-webkit-line-clamp:unset">Added to every new helper agent's system prompt. About ${Math.ceil(L.content.length / 4)} tokens.</div>
+        <textarea class="lib-area lib-editor" id="lib-editor" spellcheck="false" ${window.__PHONE ? "readonly" : ""}>${esc(L.content)}</textarea>
+        <div class="lib-row"><button class="btn primary" data-act="hsave" id="lib-save" ${L.dirty ? "" : "disabled"}>Save</button>
+          <button class="btn" data-act="hreset" ${h.custom ? "" : "disabled"}>Reset to default</button></div></div>` : "";
+    return `<div class="lib-item helper" data-id="${HELPER}"><div class="lib-head"><span class="lib-name">Helper agent</span>
+      <span class="lib-badge">${h.custom ? "edited" : "default"}</span>
+      <div class="lib-desc">The default prompt every helper agent starts with. Applies to new helpers.</div></div>${body}</div>`;
+  }
+
   async function load() {
+    await loadHelper();
     const r = await api().lib_list();
     if (r && r.ok) L.data = r; else say((r && r.error) || "Couldn't read the workspace.", true);
     const items = L.data[L.tab] || [];
-    if (L.sel && !items.some((it) => it.id === L.sel)) { L.sel = null; L.dirty = false; }
+    if (L.sel && L.sel !== HELPER && !items.some((it) => it.id === L.sel && !it.missing)) { L.sel = null; L.dirty = false; }
   }
 
   async function select(id) {
     if (L.sel === id) { if (L.dirty && !window.confirm("Discard unsaved changes?")) return; L.sel = null; L.dirty = false; draw(); return; }
     if (L.dirty && !window.confirm("Discard unsaved changes?")) return;
+    if (id === HELPER) { L.sel = id; L.dirty = false; L.mode = null; L.content = L.helper ? L.helper.text : ""; say(""); draw(); return; }
+    const it = (L.data[L.tab] || []).find((x) => x.id === id);
+    if (it && it.missing) { L.sel = id; L.dirty = false; L.mode = null; L.content = ""; say(""); draw(); return; }
     const r = await api().lib_read(kindOf(L.tab), id);
     L.sel = id; L.dirty = false; L.mode = null; L.content = r.ok ? r.content : "";
     say(r.ok ? "" : r.error, !r.ok);
@@ -91,7 +120,10 @@
     const open = L.sel === it.id;
     const agent = it.kind === "agent";
     let body = "";
-    if (open) {
+    if (open && it.missing) {
+      body = `<div class="lib-body"><div class="lib-row"><span style="font-size:12px;color:var(--text-2)">One of CVA's built-in agent types. It isn't in this workspace any more.</span></div>
+        <div class="lib-row"><button class="btn primary" data-act="restore">Add to workspace</button></div></div>`;
+    } else if (open) {
       const start = L.mode === "start" ? `<div class="lib-row"><input class="lib-input" id="lib-task" placeholder="What should the ${esc(it.name)} agent do?">
           <button class="btn primary" id="lib-task-go">Start</button><button class="btn" id="lib-task-cancel">Cancel</button></div>` : "";
       const del = L.mode === "delete" ? `<div class="lib-row"><span style="font-size:12px">Move “${esc(it.id)}” to the Trash?</span>
@@ -102,6 +134,7 @@
           <button class="btn" data-act="dup">Duplicate</button>
           <button class="btn" data-act="toggle">${it.enabled ? "Disable" : "Enable"}</button>
           <button class="btn danger" data-act="delete">Delete</button>
+          ${it.builtin && !it.is_default ? `<button class="btn" data-act="restore">Reset to default</button>` : ""}
         </div>
         ${start}${del}
         <textarea class="lib-area lib-editor" id="lib-editor" spellcheck="false">${esc(L.content)}</textarea>
@@ -109,8 +142,9 @@
           <span class="lib-tools">${esc(it.path)}</span></div>
       </div>`;
     }
-    return `<div class="lib-item${it.enabled ? "" : " off"}" data-id="${esc(it.id)}">
-      <div class="lib-head"><span class="lib-name">${esc(it.name)}</span>${it.enabled ? "" : '<span class="lib-off">disabled</span>'}
+    const badge = it.builtin ? `<span class="lib-badge">${it.missing ? "built in · removed" : it.is_default ? "built in" : "built in · edited"}</span>` : "";
+    return `<div class="lib-item${it.enabled ? "" : " off"}${it.missing ? " missing" : ""}" data-id="${esc(it.id)}">
+      <div class="lib-head"><span class="lib-name">${esc(it.name)}</span>${badge}${it.enabled || it.missing ? "" : '<span class="lib-off">disabled</span>'}
         <div class="lib-desc">${esc(it.description || "(no description)")}</div>
         ${agent ? `<div class="lib-tools">tools: ${esc((it.tools || []).join(", ") || "all")}</div>` : ""}
       </div>${body}</div>`;
@@ -128,7 +162,7 @@
         <button class="btn" id="lib-refresh">Refresh</button></div>
       <div class="lib-msg${L.err ? " err" : ""}" id="lib-msg">${esc(L.msg)}</div>
       ${L.form ? formHtml() : ""}
-      <div class="lib-list" id="lib-list">${items.length ? items.map(itemHtml).join("") :
+      <div class="lib-list" id="lib-list">${L.tab === "agents" ? helperHtml() + '<div class="lib-sec">Agent types</div>' : ""}${items.length ? items.map(itemHtml).join("") :
         `<div class="usmall">No ${L.tab} in this workspace yet.</div>`}</div>
       <div class="lib-root">${esc(L.data.root || "")}</div>`;
     wire(c, kind);
@@ -159,12 +193,32 @@
         await load(); L.sel = null; await select(r.id);
       };
     }
+    if (L.sel === HELPER) {
+      const ed = c.querySelector("#lib-editor");
+      if (!ed) return;
+      ed.oninput = () => { L.content = ed.value; L.dirty = true; c.querySelector("#lib-save").disabled = false; };
+      const setHelper = async (text, msg) => {
+        const t = text.trim();
+        await api().update_settings({ helper_prompt: L.helper && t === L.helper.def.trim() ? "" : t });
+        await loadHelper(); L.content = L.helper ? L.helper.text : ""; L.dirty = false; say(msg); draw();
+      };
+      c.querySelector('[data-act="hsave"]').onclick = () => setHelper(L.content, "Saved. Applies to new helpers.");
+      c.querySelector('[data-act="hreset"]').onclick = () => setHelper("", "Back to the default. Applies to new helpers.");
+      return;
+    }
     const it = (L.data[L.tab] || []).find((x) => x.id === L.sel);
     if (!it) return;
+    const restore = c.querySelector('[data-act="restore"]');
+    if (restore) restore.onclick = async () => {
+      if (!it.missing && !window.confirm(`Put “${it.name}” back to CVA's default text? Your changes to it are lost.`)) return;
+      const r = await act(api().lib_restore("agent", it.id), () => (it.missing ? `Added ${it.id} back.` : `${it.id} is back to the default.`));
+      if (r.ok) { L.dirty = false; const rr = await api().lib_read("agent", it.id); if (rr.ok) L.content = rr.content; draw(); }
+    };
+    if (it.missing) return;
     const ed = c.querySelector("#lib-editor");
     ed.oninput = () => { L.content = ed.value; L.dirty = true; c.querySelector("#lib-save").disabled = false; };
     const k = it.kind, id = it.id;
-    c.querySelectorAll("[data-act]").forEach((b) => b.onclick = async () => {
+    c.querySelectorAll("[data-act]").forEach((b) => b.dataset.act !== "restore" && (b.onclick = async () => {
       const a = b.dataset.act;
       if (a === "save") {
         await act(api().lib_save(k, id, L.content), () => "Saved.", async () => { L.dirty = false; });
@@ -178,7 +232,7 @@
         L.mode = L.mode === a ? null : a; draw();
         if (L.mode === "start") c.querySelector("#lib-task").focus();
       }
-    });
+    }));
     const go = c.querySelector("#lib-task-go");
     if (go) {
       const start = async () => {
@@ -207,7 +261,8 @@
     if (tab) L.tab = tab;
     if (!api()) return;
     await load();
-    if (L.sel && !L.dirty) {
+    if (L.sel === HELPER && !L.dirty) L.content = L.helper ? L.helper.text : "";
+    else if (L.sel && !L.dirty) {
       const r = await api().lib_read(kindOf(L.tab), L.sel);
       if (r.ok) L.content = r.content;
     }

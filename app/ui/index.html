@@ -880,13 +880,10 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
       <button class="btn" id="set-wizard-btn">Run setup again</button>
     </div>
     <div class="ctx-panel" data-tab="context" id="ctx-panel">
-      <div class="tp-note">The text CVA adds to Claude Code's system prompt. It's sent with every turn, so shorter saves tokens. Changes apply to new chats and new helpers. The app adds a few lines after it (mode, workspace, app paths, screen control).</div>
-      <h4>Chats</h4>
+      <div class="tp-note">The text CVA adds to the main agent's system prompt (Claude Code). It's sent with every turn, so shorter saves tokens. Changes apply to new chats. The app adds a few lines after it (mode, workspace, app paths, screen control). Helper agents' prompt and agent types are in the sidebar's Agents &amp; Skills.</div>
+      <h4>Main agent</h4>
       <textarea id="ctx-main" spellcheck="false"></textarea>
       <div class="ctx-bar"><small id="ctx-main-n"></small><button class="btn" data-ctx-reset="main">Reset to default</button><button class="btn primary" data-ctx-save="main">Save</button></div>
-      <h4>Helper agents</h4>
-      <textarea id="ctx-helper" spellcheck="false"></textarea>
-      <div class="ctx-bar"><small id="ctx-helper-n"></small><button class="btn" data-ctx-reset="helper">Reset to default</button><button class="btn primary" data-ctx-save="helper">Save</button></div>
     </div>
     <div class="tools-panel" data-tab="tools" id="tools-panel"><div class="empty-list">Loading the tools…</div></div>
     <div class="about-panel" data-tab="about" id="about-panel">
@@ -2093,17 +2090,17 @@ function ctxCount(which) {
 async function fillContext() {
   if (!api || !api.context_info) return;
   CTX = await api.context_info();
-  for (const w of ["main", "helper"]) { const k = CTX_KEYS[w]; $("ctx-" + w).value = CTX[k[1]] || CTX[k[2]]; $("ctx-" + w).disabled = !!window.__PHONE; ctxCount(w); }
+  for (const w of ["main"]) { const k = CTX_KEYS[w]; $("ctx-" + w).value = CTX[k[1]] || CTX[k[2]]; $("ctx-" + w).disabled = !!window.__PHONE; ctxCount(w); }
 }
-for (const w of ["main", "helper"]) {
+for (const w of ["main"]) {
   $("ctx-" + w).oninput = () => ctxCount(w);
   document.querySelector(`[data-ctx-save="${w}"]`).onclick = async () => {
     const k = CTX_KEYS[w], t = $("ctx-" + w).value.trim();
     await save({ [k[0]]: t === (CTX[k[2]] || "").trim() ? "" : t });
-    await fillContext(); toast({ title: "Context saved", text: "Applies to new chats and new helpers." });
+    await fillContext(); toast({ title: "Context saved", text: "Applies to new chats." });
   };
   document.querySelector(`[data-ctx-reset="${w}"]`).onclick = async () => {
-    await save({ [CTX_KEYS[w][0]]: "" }); await fillContext(); toast({ title: "Context reset", text: "Back to the default. Applies to new chats and new helpers." });
+    await save({ [CTX_KEYS[w][0]]: "" }); await fillContext(); toast({ title: "Context reset", text: "Back to the default. Applies to new chats." });
   };
 }
 document.querySelectorAll("#stabs [data-stab]").forEach((b) => b.onclick = () => showSettingsTab(b.dataset.stab));

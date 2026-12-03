@@ -102,7 +102,7 @@ class Api:
             return {"ok": False, "error": str(e)}
 
     def lib_list(self):
-        return self._lib("list_items")
+        return self._lib("list_items", None, True)   # 10.2: with the built-in agent types marked
 
     def lib_read(self, kind, item_id):
         return self._lib("read_item", kind, item_id)
@@ -123,6 +123,9 @@ class Api:
 
     def lib_delete(self, kind, item_id):
         return self._lib("delete", kind, item_id)
+
+    def lib_restore(self, kind, item_id):     # 10.2: a built-in agent type back to CVA's default
+        return self._lib("restore_builtin", kind, item_id)
 
     def lib_start_agent(self, agent_type, task):
         if not str(task or "").strip():

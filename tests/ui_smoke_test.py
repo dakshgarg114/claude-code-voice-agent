@@ -577,7 +577,7 @@ def round8_checks(win, engine):
     try:
         win.evaluate_js('openSettings("context")')
         time.sleep(1.0)
-        out["ctx_default_shown"] = win.evaluate_js('document.getElementById("ctx-main").value.startsWith("# CVA") && document.getElementById("ctx-helper").value.includes("helper agent") && /About \\d+ tokens · default/.test(document.getElementById("ctx-main-n").textContent)')
+        out["ctx_default_shown"] = win.evaluate_js('document.getElementById("ctx-main").value.startsWith("# CVA") && !document.getElementById("ctx-helper") && /About \\d+ tokens · default/.test(document.getElementById("ctx-main-n").textContent)')
         win.evaluate_js('document.getElementById("ctx-main").value = "Short custom text."; document.getElementById("ctx-main").dispatchEvent(new Event("input")); document.querySelector("[data-ctx-save=main]").click()')
         time.sleep(1.0)
         out["ctx_saved"] = engine.settings.get("context_prompt") == "Short custom text."
@@ -797,8 +797,21 @@ def library_checks(win):
     names = lambda: js('[...document.querySelectorAll("#library-panel .lib-item")].map(e => e.dataset.id).join(",")')
     out["tab_label"] = js('document.querySelector(\'.rtab[data-panel="agents_skills"]\').textContent') == "Agents & Skills"
     out["no_files_tab"] = js('!document.querySelector(\'.rtab[data-panel="files"]\') && !document.getElementById("panel-files")')
-    out["agents"] = names() == "coder,researcher,reviewer"
-    out["agent_tools"] = "tools: Read, Edit, Write, Bash, Grep, Glob" in js('document.querySelector("#library-panel .lib-item").textContent')
+    out["agents"] = names() == "__helper__,coder,researcher,reviewer"
+    out["agent_tools"] = "tools: Read, Edit, Write, Bash, Grep, Glob" in js('document.querySelector(\'#library-panel .lib-item[data-id="coder"]\').textContent')
+    # 10.2: the helper prompt is a pinned entry; built-in types are marked
+    out["builtin_badges"] = js('[...document.querySelectorAll("#library-panel .lib-badge")].map(e => e.textContent).join(",")') == "default,built in,built in,built in"
+    js('document.querySelector(\'.lib-item[data-id="__helper__"] .lib-head\').click()')
+    time.sleep(0.7)
+    out["helper_editor"] = "helper agent" in (js('(document.getElementById("lib-editor") || {}).value || ""') or "")
+    js('const e = document.getElementById("lib-editor"); e.value = "Short helper text."; e.dispatchEvent(new Event("input")); document.querySelector(\'[data-act="hsave"]\').click()')
+    time.sleep(1)
+    out["helper_saved"] = js('document.querySelector(\'.lib-item[data-id="__helper__"] .lib-badge\').textContent') == "edited"
+    js('document.querySelector(\'[data-act="hreset"]\').click()')
+    time.sleep(1)
+    out["helper_reset"] = js('document.querySelector(\'.lib-item[data-id="__helper__"] .lib-badge\').textContent') == "default"
+    js('document.querySelector(\'.lib-item[data-id="__helper__"] .lib-head\').click()')
+    time.sleep(0.3)
     js('document.querySelector(\'.lib-tab[data-tab="skills"]\').click()')
     time.sleep(0.3)
     out["skills"] = names() == "delegate-task,status-report"

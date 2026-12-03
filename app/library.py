@@ -182,7 +182,8 @@ def _item(root: Path, kind: str, item_id: str, enabled: bool, md: Path) -> dict:
     return it
 
 
-def list_items(root) -> dict:
+def list_items(root, template=None, builtin=False) -> dict:
+    """builtin=True (the sidebar panel, 10.2) also marks CVA's built-in agent types and lists removed ones."""
     root = Path(root).expanduser().resolve()
     out = {"root": str(root), "agents": [], "skills": []}
     a = _base(root, "agent")
@@ -205,7 +206,69 @@ def list_items(root) -> dict:
                     out["skills"].append(_item(root, "skill", d.name, False, d / ("SKILL.md" + OFF)))
     for k in ("agents", "skills"):
         out[k].sort(key=lambda it: (not it["enabled"], it["id"].lower()))
+    if builtin:
+        _mark_builtin(root, out, template)
     return out
+
+
+# ------------------------------------------------------------------ 10.2: CVA's built-in agent types
+
+def _template(template=None) -> Path:
+    if template is not None:
+        return Path(template)
+    from paths import TEMPLATE_DIR
+    return TEMPLATE_DIR
+
+
+def builtin_agents(template=None) -> dict:
+    """{id: template file} for the agent types CVA ships in workspace-template/.claude/agents."""
+    d = _template(template) / DIRS["agent"]
+    return {f.stem: f for f in sorted(d.glob("*.md")) if f.is_file() and _ID.match(f.stem)} if d.is_dir() else {}
+
+
+def _mark_builtin(root: Path, out: dict, template=None):
+    """Mark the workspace's copies of CVA's agent types (builtin, and whether they still match the default);
+    list a built-in type that's no longer in the workspace as `missing` so it can be added back."""
+    have = {it["id"]: it for it in out["agents"]}
+    for item_id, src in builtin_agents(template).items():
+        try:
+            default = src.read_text(errors="replace")
+        except OSError:
+            continue
+        it = have.get(item_id)
+        if it is not None:
+            try:
+                _e, _n, md = _locate(root, "agent", item_id)
+                it["is_default"] = md.read_text(errors="replace").strip() == default.strip()
+            except (OSError, FileNotFoundError, ValueError):
+                it["is_default"] = False
+            it["builtin"] = True
+            continue
+        meta, _b = parse_frontmatter(default)
+        out["agents"].append({"kind": "agent", "id": item_id, "name": str(meta.get("name") or item_id),
+                              "description": str(meta.get("description") or ""), "enabled": False,
+                              "tools": tools_list(meta.get("tools")), "path": "", "builtin": True,
+                              "missing": True, "is_default": True})
+    out["agents"].sort(key=lambda it: (it.get("missing", False), not it["enabled"], not it.get("builtin", False),
+                                       it["id"].lower()))
+
+
+def restore_builtin(root, kind: str, item_id: str, template=None) -> dict:
+    """Put a built-in agent type back to CVA's default text (adding it to the workspace if it was removed;
+    a disabled copy stays disabled)."""
+    kind = _kind(kind)
+    item_id = _check_id(item_id)
+    src = builtin_agents(template).get(item_id) if kind == "agent" else None
+    if src is None:
+        raise ValueError(f"{item_id!r} isn't one of CVA's built-in agent types.")
+    root = Path(root).expanduser().resolve()
+    text = src.read_text(errors="replace")
+    if _exists(root, kind, item_id):
+        _enabled, _node, md = _locate(root, kind, item_id)
+    else:
+        _node, md = _paths(root, kind, item_id, True)
+    _write(_inside(_base(root, kind), md), text)
+    return read_item(root, kind, item_id)
 
 
 def read_item(root, kind: str, item_id: str) -> dict:

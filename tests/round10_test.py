@@ -54,7 +54,45 @@ def group_about():
           and "about-history" not in ui and 'id="about-icon"' in ui and "ABOUT.icon" in ui)
 
 
-GROUPS = {"about": group_about}
+# ------------------------------------------------------------------ 10.2 Context tab / built-in agents
+
+def group_agents():
+    import shutil
+    import library
+    library.TRASH = lambda p: shutil.rmtree(p) if Path(p).is_dir() else Path(p).unlink()
+    ws = DATA / "ws-agents"
+    shutil.copytree(ROOT / "workspace-template", ws)
+    r = library.list_items(ws, builtin=True)
+    check("10.2 built-in agent types are marked and default", [(a["id"], a.get("builtin"), a.get("is_default"))
+          for a in r["agents"]] == [("coder", True, True), ("researcher", True, True), ("reviewer", True, True)], r["agents"])
+    check("10.2 plain list (Claude's tools) is unchanged", all("builtin" not in a for a in library.list_items(ws)["agents"]))
+    md = ws / ".claude/agents/coder.md"
+    md.write_text(md.read_text() + "\nExtra line.\n")
+    library.delete(ws, "agent", "reviewer")
+    library.create_agent(ws, "mine", "My own type.")
+    r = {a["id"]: a for a in library.list_items(ws, builtin=True)["agents"]}
+    check("10.2 edited built-in shows as edited", r["coder"]["builtin"] and not r["coder"]["is_default"])
+    check("10.2 removed built-in is listed as missing, last", r["reviewer"].get("missing") and
+          list(r)[-1] == "reviewer" and "reviewer" not in [a["id"] for a in library.list_items(ws)["agents"]])
+    check("10.2 a workspace type isn't built in", "builtin" not in r["mine"])
+    library.restore_builtin(ws, "agent", "coder")
+    library.restore_builtin(ws, "agent", "reviewer")
+    r = {a["id"]: a for a in library.list_items(ws, builtin=True)["agents"]}
+    check("10.2 restore resets text and adds a removed one back", r["coder"]["is_default"] and r["reviewer"]["is_default"]
+          and not r["reviewer"].get("missing") and r["reviewer"]["enabled"])
+    try:
+        library.restore_builtin(ws, "agent", "mine")
+        check("10.2 restore refuses a non-built-in type", False)
+    except ValueError:
+        check("10.2 restore refuses a non-built-in type", True)
+    ui = (ROOT / "app" / "ui" / "index.html").read_text()
+    lib = (ROOT / "app" / "ui" / "library.js").read_text()
+    check("10.2 Context tab has only the main agent box", 'id="ctx-main"' in ui and "ctx-helper" not in ui)
+    check("10.2 helper prompt + restore in the sidebar library", "__helper__" in lib and "helper_prompt" in lib
+          and "lib_restore" in lib and "def lib_restore" in (ROOT / "app" / "main.py").read_text())
+
+
+GROUPS = {"about": group_about, "agents": group_agents}
 
 
 def main():

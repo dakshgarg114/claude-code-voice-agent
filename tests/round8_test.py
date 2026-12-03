@@ -74,9 +74,9 @@ def group_context():
     check("8.1 vocabulary + screen guidance moved into tool descriptions",
           "not words that could be meant literally" in tools and "check my screen" in tools.lower())
     ui = (ROOT / "app" / "ui" / "index.html").read_text()
-    check("8.1 Context tab: two boxes, token count, save, reset, applies-to-new note",
-          'data-stab="context"' in ui and 'id="ctx-main"' in ui and 'id="ctx-helper"' in ui and "tokens" in ui
-          and "data-ctx-save" in ui and "data-ctx-reset" in ui and "new chats and new helpers" in ui)
+    check("8.1 Context tab: main box (10.2: the helper prompt moved to the sidebar), token count, save, reset",
+          'data-stab="context"' in ui and 'id="ctx-main"' in ui and "tokens" in ui
+          and "data-ctx-save" in ui and "data-ctx-reset" in ui and "new chats" in ui)
     main_py = (ROOT / "app" / "main.py").read_text()
     web = (ROOT / "app" / "web_server.py").read_text()
     check("8.1 context_info API (desktop + phone)", "def context_info" in main_py and '"context_info"' in web)

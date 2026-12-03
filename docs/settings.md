@@ -45,10 +45,11 @@ Every built-in tool and MCP server Claude can use, with its live status, an on/o
 **allowed**. claude.ai connectors (Gmail, Claude Docs...) are off in CVA; your own `claude mcp add` servers load.
 
 ## Context
-The text CVA adds to Claude Code's system prompt: one box for chats, one for helper agents, each with an
-approximate token count, **Save** and **Reset to default** (empty = the default). It's sent with every turn, so
-shorter saves tokens. CVA adds a few lines after it (mode, workspace, app paths, screen control). Changes apply
-to new chats and new helpers.
+The text CVA adds to the main agent's system prompt, with an approximate token count, **Save** and **Reset to
+default** (empty = the default). It's sent with every turn, so shorter saves tokens. CVA adds a few lines after
+it (mode, workspace, app paths, screen control). Changes apply to new chats. The helper agents' prompt is in the
+sidebar's **Agents & Skills** (pinned "Helper agent" entry), next to CVA's built-in agent types (coder,
+researcher, reviewer: marked "built in", with **Reset to default**, and **Add to workspace** if one was removed).
 
 ## Advanced
 - **Warm up usage window:** a tiny hidden "hi" (cheapest model) at launch and just after each reset, so the
