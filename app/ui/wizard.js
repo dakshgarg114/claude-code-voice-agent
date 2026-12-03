@@ -118,7 +118,7 @@
   // ------------------------------------------------------------ steps
   function body() {
     switch (step) {
-      case 0: return `<h2>Welcome to CVA</h2>
+      case 0: return `<h2>Welcome to CVA</h2><p class="wz-sub" style="margin-top:-6px">Claude Code Voice Agent</p>
         <p>Talk to Claude Code hands-free: it hears you, does the work on your Mac, and answers out loud.</p>
         <p>Setup takes about a minute: sign in, allow the microphone, download the speech models, test your
         voice and pick a folder. You can skip any step, and run it again later from Settings &gt; About.</p>`;

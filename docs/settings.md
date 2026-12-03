@@ -10,7 +10,8 @@ the Mac). You can change most of them by voice too: "turn on barge-in", "set pau
 - **Workspace folder:** the folder the orchestrator works in (default `~/Desktop/Orchestrator`).
 - **Updates:** this version, the latest release and the last check; **Check for updates**, **Update…**, and
   **Check for updates automatically** (at launch and once a day; on by default). See [update-button.md](update-button.md).
-- **Setup:** run the setup wizard again (workspace, speech models, microphone, voice test, defaults).
+- **Setup:** run the setup again (Claude sign-in, permissions, speech models, mic and voice test, mode and
+  workspace folder). Also in **About**.
 
 ## Audio
 - **Devices:** the mic and speaker in use. CVA follows the Mac's default input and output (change them in
@@ -61,5 +62,9 @@ to new chats and new helpers.
   0 = never). They load again in a second or two when you talk.
 - **Running chats at once:** how many chats keep a live Claude Code session (default 3); idle ones give theirs
   up first.
+
+## About
+Who made CVA and why, links to [dakshgarg.dev](https://dakshgarg.dev) and the GitHub repo (they open in your
+browser), a short history, the version, build number and license, and **Run setup again**.
 
 Settings are saved in `~/Library/Application Support/CVA/settings.json`.

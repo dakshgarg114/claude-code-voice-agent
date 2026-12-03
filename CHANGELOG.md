@@ -2,6 +2,28 @@
 
 CVA is built in rounds; each round's plan and detailed notes are in [docs/dev-history](docs/dev-history).
 
+## 1.6.0 (round 9)
+
+- **Much lighter app:** about 0.85 GB installed instead of 1.7 GB. torch, librosa/numba/llvmlite, scipy,
+  transformers and other unused packages are gone: voice detection (Silero) now runs in plain numpy with the
+  same results, and the bundle drops type stubs, headers and non-English data it never used.
+- **Images in chat:** paste (Cmd+V), drag and drop, or attach images with the paperclip button. They show as
+  thumbnails before you send and in the chat (click to enlarge), go to Claude with your message, are
+  downscaled to 2000 px to save tokens, and stay with the chat. Works from the phone too.
+- **A friendlier first run:** six short steps, each skippable: welcome, Claude sign-in (updates by itself once
+  you've signed in), permissions (microphone, Accessibility, Screen Recording, each with a Grant button and a
+  live status), speech models (sizes, progress, Retry), a mic level meter with your words as you speak plus
+  "Play test voice", and voice or typing mode with the workspace folder.
+- **Settings > About:** who made CVA and why, links, a short history, the version, build and license, and Run
+  setup again.
+- **In-app updates are sturdier:** fixed "[Errno 32] Broken pipe" (an update could fail when CVA had been
+  started from Terminal or a script that had since closed). Downloads retry and resume, every update step is
+  logged in CVA.log, and a failure shows the step and the full error.
+- Less log noise: no more "could not turn off claude.ai ..." lines for every new chat.
+- The voice no longer stops on unusual words when CVA is installed in a deeply nested folder (espeak's data
+  path was too long for it).
+- The README has an "Install in 1 minute" section, including the "Open Anyway" steps for the DMG.
+
 ## 1.5.0 (round 8)
 
 - **Settings > Context:** the text CVA adds to Claude Code's system prompt is now editable (one box for chats,
