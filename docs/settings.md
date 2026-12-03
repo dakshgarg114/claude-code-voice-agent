@@ -23,8 +23,9 @@ the Mac). You can change most of them by voice too: "turn on barge-in", "set pau
 - **Barge-in** and **Echo cancellation** (Auto / Voice processing / Echo gate): see [barge-in.md](barge-in.md).
 - **Noise reduction:** remove background noise (fans, typing, street) before speech detection and
   transcription. Needs macOS 15+.
-- **Vocabulary:** names and terms the speech recognizer should get right. **Fix near-misses** also corrects
-  words that sound close ("clawed code" → Claude Code). See [vocabulary.md](vocabulary.md).
+- **Custom words:** names and terms the speech recognizer should get right: a text box and **Add**, the words
+  as chips with ✕. **Fix near-misses** corrects words that sound close to them ("clawed code" → Claude Code);
+  Whisper models also get them as a prompt. See [vocabulary.md](vocabulary.md).
 
 ## Models
 Speech recognition models. **On this Mac:** the installed models with their disk size and the total used; the

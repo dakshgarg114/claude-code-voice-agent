@@ -301,7 +301,59 @@ def group_models_engine():
     check("10.3 delete refuses the active model", not e.delete_stt_model("mlx-community/whisper-tiny.en-mlx")["ok"])
 
 
-GROUPS = {"about": group_about, "agents": group_agents, "models": group_models, "models_engine": group_models_engine}
+# ------------------------------------------------------------------ 10.4 Custom Words
+
+def group_words():
+    import asyncio
+    import engine as E
+    import voice_agent as va
+    E.VOCAB_FILE.parent.mkdir(parents=True, exist_ok=True)
+    E.VOCAB_FILE.write_text(json.dumps({"cloud code": "Claude Code", "jira": "JIRA"}))
+    got = []
+
+    class FakeT:
+        def __init__(self, repo=None, load=True): self.repo, self.loaded = repo, True
+        def set_custom_words(self, w): got.append(list(w))
+        def load(self): pass
+        def unload(self): pass
+    va.Transcriber = FakeT
+    e = E.Engine(lambda ev: None)
+    old = E.VOCAB_FILE.with_name("vocabulary.old.json")
+    check("10.4 old vocabulary.json moved aside once, pairs not migrated", not E.VOCAB_FILE.exists() and old.exists()
+          and e.custom_words() == ["Claude Code", "Tailscale", "CVA"])
+    e.stt = e._make_stt("mlx-community/whisper-tiny.en-mlx")
+    check("10.4 the STT model gets the words", got and got[-1] == ["Claude Code", "Tailscale", "CVA"], got)
+    r = e.add_custom_word("Kubernetes")
+    check("10.4 add: saved, and Whisper's prompt follows", r["ok"] and r["added"] and got[-1][-1] == "Kubernetes"
+          and json.loads(E.CUSTOM_WORDS_FILE.read_text())["words"][-1] == "Kubernetes")
+    check("10.4 add refuses an empty word", not e.add_custom_word("  ")["ok"])
+    check("10.4 remove", e.remove_custom_word("tailscale")["removed"] and "Tailscale" not in got[-1])
+    check("10.4 fuzzy correction uses the words", e.vocab.apply("deploy it on kubernetis") == "deploy it on Kubernetes",
+          e.vocab.apply("deploy it on kubernetis"))
+    E.VOCAB_FILE.write_text("{}")
+    E.Engine(lambda ev: None)
+    check("10.4 vocabulary.old.json is never overwritten", E.VOCAB_FILE.exists()
+          and "cloud code" in old.read_text())
+    # Claude's tools
+    import app_tools
+    app_tools.build_app_server(e)
+    src = (ROOT / "app" / "app_tools.py").read_text()
+    check("10.4 app tools: add/remove/list_custom_words replace the vocabulary tools",
+          all(f'"{n}"' in src for n in ("add_custom_word", "remove_custom_word", "list_custom_words"))
+          and "add_vocabulary" not in src and "list_vocabulary" not in src)
+    import web_server
+    check("10.4 the phone can read and edit custom words", {"get_custom_words", "add_custom_word", "remove_custom_word"}
+          <= set(web_server.ALLOWED) and "get_vocabulary" not in web_server.ALLOWED)
+    ui = (ROOT / "app" / "ui" / "index.html").read_text()
+    check("10.4 Settings > Audio: text box, Add, chips with ✕; old Edit… button gone", 'id="cw-input"' in ui
+          and 'id="cw-add"' in ui and "cw-chip" in ui and "✕" in ui and "set-vocab-btn" not in ui)
+    tpl = (ROOT / "workspace-template" / "CLAUDE.md").read_text()
+    import prompts
+    check("10.4 default texts mention custom words, not vocabulary", "add_custom_word" in tpl and "vocabulary" not in tpl.lower()
+          and "vocabulary" not in prompts.DEFAULT_CONTEXT.lower() and "vocabulary" not in prompts.DEFAULT_HELPER.lower())
+
+
+GROUPS = {"words": group_words, "about": group_about, "agents": group_agents, "models": group_models, "models_engine": group_models_engine}
 
 
 def main():

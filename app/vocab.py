@@ -1,11 +1,11 @@
-"""Custom vocabulary: fix words the speech recogniser keeps mis-hearing (item 17).
+"""Custom Words: names and terms the speech recogniser should get right (10.4; item 17 had
+"mis-heard -> correct" pairs, dropped in 10.4).
 
-A user-editable JSON file maps mis-heard phrases to the right spelling, for example
-``{"cloud code": "Claude Code", "tail scale": "Tailscale"}``. Keys starting with "_" are
-treated as comments and ignored. The file is re-read automatically when its mtime
-changes, so edits by the user or by Claude take effect without a restart.
+custom_words.json in the data folder holds ``{"words": ["Claude Code", "Tailscale", ...]}``. The file is
+re-read when its mtime changes, so edits by the user or by Claude take effect without a restart.
+Whisper models also get the words as their initial prompt (app/stt_models.py).
 
-5.10: on top of the exact replacements, near-misses of known terms are corrected with fuzzy
+5.10: near-misses of the custom words are corrected with fuzzy
 matching, adapted from the open-source dictation app Handy (github.com/cjpais/Handy, MIT,
 src-tauri/src/audio_toolkit/text.rs `apply_custom_words`): every run of 1-3 words is reduced to a
 key (lowercase letters and digits, joined: "C V A" -> "cva", "clawed code" -> "clawedcode") and
@@ -13,8 +13,7 @@ scored against each known term's key by Levenshtein distance divided by the long
 both keys share a Soundex code (untruncated: see `soundex`) the score is multiplied by 0.3; the best score under the threshold
 (0.18, Handy's default) wins; candidates whose length differs by more than 25% (at least 2 letters)
 are skipped, matches never cross punctuation, and punctuation around the match is kept. The known
-terms are the right-hand sides of the vocabulary plus a few built-in ones (Claude Code, Tailscale,
-CVA). Safeguards added here against over-correcting ordinary speech: a single word that is in the
+terms are the custom words (a new file starts with Claude Code, Tailscale and CVA). Safeguards added here against over-correcting ordinary speech: a single word that is in the
 system dictionary (/usr/share/dict/words) is never changed, a run made only of dictionary words
 needs a far closer match (score below 0.10, i.e. it must sound alike and differ by at most
 three letters), and words of fewer than 3 letters on their own are left alone.
@@ -35,17 +34,9 @@ import tempfile
 import threading
 from pathlib import Path
 
-DEFAULT_VOCABULARY: dict[str, str] = {
-    "cloud code": "Claude Code",
-    "plot code": "Claude Code",
-    "clod code": "Claude Code",
-    "data scale": "Tailscale",
-    "DD scale": "Tailscale",
-    "TL scale": "Tailscale",
-    "tail scale": "Tailscale",
-}
-
-BUILTIN_TERMS = ["Claude Code", "Tailscale", "CVA"]
+BUILTIN_TERMS = ["Claude Code", "Tailscale", "CVA"]   # a new custom_words.json starts with these
+MAX_WORD_LEN = 60
+MAX_WORDS = 500
 FUZZY_THRESHOLD = 0.18          # Handy's default word_correction_threshold
 STRICT_THRESHOLD = 0.10         # for runs made only of ordinary dictionary words
 DICT_PATH = "/usr/share/dict/words"
@@ -260,62 +251,71 @@ def _key_pattern(key: str) -> str:
     return _SEP.join(words)
 
 
-def vocab_prompt(path) -> str:
-    """Paragraph to append to the system prompt."""
-    return (
-        "Speech-to-text note: the user's spoken transcripts are auto-corrected using a custom "
-        f"vocabulary file at {path} (JSON mapping of mis-heard phrase -> correct spelling, "
-        "matched case-insensitively on word boundaries). When the user corrects a word you "
-        "mis-heard, or a mis-hearing is obvious from context (for example a product or name "
-        "transcribed as similar-sounding words), call the tool mcp__app__add_vocabulary with "
-        "`wrong` (the phrase as it was transcribed) and `right` (the correct spelling) so it is "
-        "fixed automatically from then on. Only add phrases that are clearly mis-hearings, not "
-        "ordinary words that could be meant literally."
-    )
+class CustomWords:
+    """10.4: the Custom Words list. apply() corrects near-misses of the words (fuzzy, if on)."""
 
-
-class Vocabulary:
-    def __init__(self, path, defaults: dict[str, str] | None = None, fuzzy: bool = True):
+    def __init__(self, path, defaults=None, fuzzy: bool = True, on_change=None):
         self.path = Path(path)
-        self.fuzzy = fuzzy               # 5.10: correct near-misses of known terms too
-        self.defaults = dict(DEFAULT_VOCABULARY if defaults is None else defaults)
+        self.fuzzy = fuzzy
+        self.defaults = list(BUILTIN_TERMS if defaults is None else defaults)
+        self.on_change = on_change       # called (no args) when the list changes (Whisper's prompt follows it)
         self._lock = threading.RLock()
-        self._entries: dict[str, str] = {}
-        self._mtime: float | None = None
-        self._regex: re.Pattern | None = None
-        self._lookup: dict[str, str] = {}
+        self._words: list[str] = []
+        self._mtime = None
 
-    # ---- file handling -------------------------------------------------------------------
+    @staticmethod
+    def clean(word) -> str:
+        w = re.sub(r"\s+", " ", str(word or "")).strip().strip(",;")
+        if not w:
+            raise ValueError("Type a word or name first.")
+        if len(w) > MAX_WORD_LEN:
+            raise ValueError(f"That's too long for a custom word (max {MAX_WORD_LEN} characters).")
+        return w
 
-    def load(self) -> dict[str, str]:
-        """Load the file (creating it with defaults if missing). Re-reads only if mtime changed."""
+    def load(self) -> list[str]:
+        """Load the file (creating it with the defaults if missing). Re-reads only if mtime changed."""
+        changed = False
         with self._lock:
             if not self.path.exists():
                 self._write(self.defaults)
             try:
                 mtime = self.path.stat().st_mtime_ns
             except OSError:
-                return dict(self._entries)
+                return list(self._words)
             if mtime != self._mtime:
                 try:
                     data = json.loads(self.path.read_text(encoding="utf-8") or "{}")
                 except (OSError, ValueError):
-                    data = None  # half-written or invalid: keep the previous entries
-                if isinstance(data, dict):
-                    self._set_entries(
-                        {str(k): str(v) for k, v in data.items()
-                         if not str(k).startswith("_") and isinstance(v, str) and str(k).strip()}
-                    )
+                    data = None  # half-written or invalid: keep the previous words
+                words = data.get("words") if isinstance(data, dict) else data if isinstance(data, list) else None
+                if isinstance(words, list):
+                    out = []
+                    for w in words:
+                        if not isinstance(w, str):
+                            continue
+                        try:
+                            w = self.clean(w)
+                        except ValueError:
+                            continue
+                        if w.lower() not in (x.lower() for x in out):
+                            out.append(w)
+                    changed = out != self._words
+                    self._words = out[:MAX_WORDS]
                     self._mtime = mtime
-            return dict(self._entries)
+            words = list(self._words)
+        if changed and self.on_change:
+            try:
+                self.on_change()
+            except Exception:
+                pass
+        return words
 
-    def _write(self, entries: dict[str, str]) -> None:
+    def _write(self, words) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=".vocab-", suffix=".json", dir=str(self.path.parent))
+        fd, tmp = tempfile.mkstemp(prefix=".words-", suffix=".json", dir=str(self.path.parent))
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(dict(sorted(entries.items(), key=lambda kv: kv[0].lower())),
-                          f, indent=2, ensure_ascii=False)
+                json.dump({"words": list(words)}, f, indent=2, ensure_ascii=False)
                 f.write("\n")
             os.replace(tmp, self.path)
         except BaseException:
@@ -325,70 +325,53 @@ class Vocabulary:
                 pass
             raise
 
-    def _set_entries(self, entries: dict[str, str]) -> None:
-        self._entries = entries
-        self._lookup = {}
-        keys = []
-        for k, v in entries.items():
-            norm = " ".join(re.split(r"[\s\-_]+", k.strip().lower()))
-            if norm:
-                self._lookup[norm] = v
-                keys.append(norm)
-        keys.sort(key=len, reverse=True)  # longest first so "cloud code" wins over "cloud"
-        if keys:
-            alt = "|".join(_key_pattern(k) for k in keys)
-            self._regex = re.compile(rf"(?<!\w)(?:{alt})(?!\w)", re.IGNORECASE)
-        else:
-            self._regex = None
-
-    # ---- public API ----------------------------------------------------------------------
-
-    def apply(self, text: str) -> str:
-        """Return text with all vocabulary corrections applied (single pass, no cascading)."""
-        if not text:
-            return text
-        with self._lock:
-            self.load()
-            rx, lookup = self._regex, self._lookup
-        if rx is not None:
-            def repl(m: re.Match) -> str:
-                norm = " ".join(w for w in re.split(r"[\s\-_,.]+", m.group(0).lower()) if w)
-                return lookup.get(norm, m.group(0))
-
-            text = rx.sub(repl, text)
-        if self.fuzzy:
-            text = fuzzy_correct(text, self.terms())
-        return text
+    def words(self) -> list[str]:
+        return self.load()
 
     def terms(self) -> list[str]:
-        """The known terms fuzzy matching corrects towards (vocabulary targets + built-in ones)."""
-        with self._lock:
-            vals = list(self._entries.values())
-        return list(dict.fromkeys(vals + BUILTIN_TERMS))
-
-    def add(self, wrong: str, right: str) -> None:
-        wrong, right = (wrong or "").strip(), (right or "").strip()
-        if not wrong or not right:
-            raise ValueError("both 'wrong' and 'right' are required")
-        with self._lock:
-            entries = self.load()
-            for k in [k for k in entries if k.lower() == wrong.lower()]:
-                del entries[k]
-            entries[wrong] = right
-            self._write(entries)
-            self.load()
-
-    def remove(self, wrong: str) -> bool:
-        """Remove an entry (case-insensitive). Returns True if something was removed."""
-        with self._lock:
-            entries = self.load()
-            hits = [k for k in entries if k.lower() == (wrong or "").strip().lower()]
-            for k in hits:
-                del entries[k]
-            if hits:
-                self._write(entries)
-                self.load()
-            return bool(hits)
-
-    def entries(self) -> dict[str, str]:
         return self.load()
+
+    def add(self, word) -> bool:
+        """Add a word (case-insensitive duplicates are ignored). True if it was added."""
+        w = self.clean(word)
+        with self._lock:
+            words = self.load()
+            if w.lower() in (x.lower() for x in words):
+                return False
+            if len(words) >= MAX_WORDS:
+                raise ValueError(f"The list is full ({MAX_WORDS} words).")
+            self._write(words + [w])
+        self.load()
+        return True
+
+    def remove(self, word) -> bool:
+        key = str(word or "").strip().lower()
+        with self._lock:
+            words = self.load()
+            keep = [x for x in words if x.lower() != key]
+            if len(keep) == len(words):
+                return False
+            self._write(keep)
+        self.load()
+        return True
+
+    def apply(self, text: str) -> str:
+        """Correct near-misses of the custom words (when fuzzy matching is on)."""
+        if not text or not self.fuzzy:
+            return text
+        terms = self.load()
+        return fuzzy_correct(text, terms) if terms else text
+
+
+def retire_vocabulary(old_file, new_file) -> bool:
+    """10.4: the old "mis-heard -> correct" pairs are dropped (the user decided; no migration). Move
+    vocabulary.json aside to vocabulary.old.json once. True if it moved."""
+    old_file, new_file = Path(old_file), Path(new_file)
+    aside = old_file.with_name("vocabulary.old.json")
+    if old_file.exists() and not aside.exists():
+        try:
+            os.replace(old_file, aside)
+            return True
+        except OSError:
+            return False
+    return False

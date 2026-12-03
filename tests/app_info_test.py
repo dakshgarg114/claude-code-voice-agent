@@ -38,8 +38,8 @@ def unit_checks() -> dict:
         "block has the source path": repo in block,
         "block has build/run commands": all(x in block for x in ("./setup.sh", "./build_app.sh",
                                                                   ".venv/bin/python app/main.py")),
-        "block has data dir, log, settings, vocabulary": all(x in block for x in (
-            str(eng_mod.DATA_DIR), str(app_info.LOG_FILE), str(eng_mod.SETTINGS_FILE), str(eng_mod.VOCAB_FILE))),
+        "block has data dir, log, settings, custom words": all(x in block for x in (
+            str(eng_mod.DATA_DIR), str(app_info.LOG_FILE), str(eng_mod.SETTINGS_FILE), str(eng_mod.CUSTOM_WORDS_FILE))),
         "block has workspace and models": all(x in block for x in (
             "/tmp/ws-x", "claude-haiku-5-5", app_info.STT_MODEL, app_info.TTS_MODEL)),
         "source_dir setting overrides": "/tmp/elsewhere" in app_info.about_block(over) and

@@ -47,16 +47,16 @@ MAX_FRAME = 8 * 1024 * 1024
 MAX_MIC_POST = 1024 * 1024
 TTS_SR = 24000
 
-# Api methods the phone may call. Never Mac dialogs (choose_folder, open_vocabulary).
+# Api methods the phone may call. Never Mac dialogs (choose_folder).
 ALLOWED = {
     "get_state", "send_text", "set_listening", "stop", "new_chat", "open_chat", "delete_chat",
     "stop_chat", "chats_overview", "set_chat_model", "cli_info", "tools_overview", "context_info", "about_info", "chat_image", "audio_devices",
-    "update_settings", "answer_prompt", "replay", "get_recording", "get_vocabulary", "stop_agent", "archive_agent", "archive_finished_agents", "delete_agent",
+    "update_settings", "answer_prompt", "replay", "get_recording", "get_custom_words", "add_custom_word", "remove_custom_word", "stop_agent", "archive_agent", "archive_finished_agents", "delete_agent",
     "set_mode", "get_agents", "get_agent", "message_agent", "set_direct_agent", "phone_info", "set_ui_playing",
     "rename_chat", "ws_list", "ws_read", "lib_list", "lib_read",
     "sched_list", "sched_pause", "sched_update", "sched_delete",   # 4.7 Schedules tab
 }
-# Deliberately NOT allowed: choose_folder, open_vocabulary, open_url (act on the Mac's screen),
+# Deliberately NOT allowed: choose_folder, open_url (act on the Mac's screen),
 # set_remote_control (exposure stays a Mac-side decision), ws_write/ws_new and every lib_* method
 # except lib_list/lib_read (writing CLAUDE.md, agents, skills and .claude/ files in the workspace could
 # change what the agent is allowed to run; lib_start_agent spawns helpers).

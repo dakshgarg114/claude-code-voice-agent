@@ -27,13 +27,13 @@ def on_event(eng, ev):
 
 
 eng, events = engine_test.run(
-    ["Add a speech recognition vocabulary entry so that 'plot code' becomes 'Claude Code', then say done."],
+    ["Add 'Kubernetes' to my custom words, then say done."],
     on_event=on_event, linger=15)
 users = [m for m in eng.chat["messages"] if m["role"] == "user" and m.get("via") == "voice"]
 print("voice message:", users[0]["text"] if users else None, flush=True)
 rel = users[0]["audio"][0] if users and users[0].get("audio") else None
 import engine  # noqa: E402
 print("recording saved:", rel, (engine.REC_DIR / rel).exists() if rel else False, flush=True)
-print("vocab has plot code:", eng.vocab.entries().get("plot code"), flush=True)
-print("apply:", eng.vocab.apply("open plot code in this folder"), flush=True)
+print("custom words have Kubernetes:", "Kubernetes" in eng.vocab.words(), flush=True)
+print("apply:", eng.vocab.apply("deploy it to cooper netties"), flush=True)
 os._exit(0)

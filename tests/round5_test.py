@@ -535,18 +535,15 @@ def catalog():
 @group
 def vocabulary():
     import vocab
-    v = vocab.Vocabulary(DATA / "vocab-r5.json")
+    v = vocab.CustomWords(DATA / "vocab-r5.json")      # 10.4: custom words (the exact pairs were dropped)
     real = {   # real mis-hearings from this project
         "hey cloud code what's in this folder": "hey Claude Code what's in this folder",
-        "open plot code please": "open Claude Code please",
-        "is data scale running": "is Tailscale running",
-        "connect with DD scale": "connect with Tailscale",
         "start C V A": "start CVA",
         "open the c v a app.": "open the CVA app.",
     }
     for heard, want in real.items():
         check(f"5.10 '{heard}' -> '{want}'", v.apply(heard) == want, v.apply(heard))
-    near = {   # near-misses that only the fuzzy matcher catches (not in the exact list)
+    near = {   # near-misses the fuzzy matcher catches
         "use clawed code for this": "use Claude Code for this",
         "check claud code": "check Claude Code",
         "the tale scale VPN": "the Tailscale VPN",
@@ -559,13 +556,13 @@ def vocabulary():
             "  keep   my  spacing  ", "kaleidoscope", "a CV and a resume"]
     for t in safe:
         check(f"5.10 left alone: {t!r}", v.apply(t) == t, v.apply(t))
-    v2 = vocab.Vocabulary(DATA / "vocab-r5b.json")
-    v2.add("jira", "JIRA")
-    check("5.10 vocabulary targets are known terms too", "JIRA" in v2.terms() and v2.apply("open gyra") == "open gyra"
+    v2 = vocab.CustomWords(DATA / "vocab-r5b.json")
+    v2.add("JIRA")
+    check("5.10 custom words are known terms", "JIRA" in v2.terms() and v2.apply("open gyra") == "open gyra"
           and v2.apply("open jirah board") == "open JIRA board", v2.apply("open jirah board"))
     v.fuzzy = False
-    check("5.10 setting off: exact replacements only", v.apply("check claud code") == "check claud code"
-          and v.apply("cloud code") == "Claude Code")
+    check("5.10 setting off: nothing is changed", v.apply("check claud code") == "check claud code"
+          and v.apply("cloud code") == "cloud code")
     check("5.10 Soundex (full code) and Levenshtein", vocab.soundex("clawedcode") == vocab.soundex("claudecode")
           and vocab.soundex("claudestops") != vocab.soundex("claudecode") and vocab.levenshtein("kitten", "sitting") == 3)
     from engine import DEFAULT_SETTINGS

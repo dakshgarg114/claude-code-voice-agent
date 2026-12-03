@@ -56,16 +56,15 @@ class Api:
     def stop(self):
         self._engine.stop()
 
-    def open_vocabulary(self):
-        import subprocess
+    # 10.4: Custom Words (replaced the vocabulary pairs)
+    def get_custom_words(self):
+        return self._engine.custom_words()
 
-        from engine import VOCAB_FILE
-        self._engine.vocab.load()
-        subprocess.Popen(["open", "-t", str(VOCAB_FILE)])
-        return str(VOCAB_FILE)
+    def add_custom_word(self, word):
+        return self._engine.add_custom_word(str(word or ""))
 
-    def get_vocabulary(self):
-        return self._engine.vocab.entries()
+    def remove_custom_word(self, word):
+        return self._engine.remove_custom_word(str(word or ""))
 
     def get_recording(self, rel):
         return self._engine.recording_data_url(rel)

@@ -48,7 +48,7 @@ curl -fsSL https://raw.githubusercontent.com/dakshgarg114/claude-code-voice-agen
 - Noise reduction (RNNoise) before speech detection and transcription.
 - Replay any reply, and keep recordings of what you said (play button on your message; optional, with a
   retention period).
-- Custom vocabulary with near-miss correction ("clawed code" → Claude Code) ([details](docs/vocabulary.md)).
+- Custom Words with near-miss correction ("clawed code" → Claude Code) ([details](docs/vocabulary.md)).
 
 **Agents**
 - The orchestrator: your main chat runs in a workspace folder (default `~/Desktop/Orchestrator`) set up with a
@@ -225,7 +225,7 @@ By hand: quit CVA and delete `/Applications/CVA.app`. Your data is in:
 
 | Path | What |
 |---|---|
-| `~/Library/Application Support/CVA` | chats, settings, vocabulary, recordings, schedules |
+| `~/Library/Application Support/CVA` | chats, settings, custom words, recordings, schedules |
 | `~/Library/Caches/CVA` | update downloads and app backups |
 | `~/Library/Logs/CVA.log`, `~/Library/Logs/CVA-updater.log` | logs |
 | `~/.cache/huggingface/hub/models--mlx-community--parakeet-tdt-0.6b-v2`, `…--Kokoro-82M-bf16` | the speech models (a shared cache; `--purge` leaves them) |
@@ -243,7 +243,7 @@ or Stop to interrupt, or just talk over it if barge-in is on.
 - Chats: "new chat", "switch to the trip chat", "what's happening in my other chats?", "rename this chat to
   Taxes", "compact this chat", "switch to Sonnet"
 - The app: "turn on barge-in", "switch to typing mode", "mute the mic", "open settings", "play that again",
-  "add Kubernetes to my vocabulary", "check for updates"
+  "add Kubernetes to my custom words", "check for updates"
 - Time: "remind me in 10 minutes to stretch", "every weekday at 9, summarize my inbox folder"
 - The screen (when screen control is on): "check my screen", "click Allow"
 
@@ -262,7 +262,7 @@ tree) and **Schedules**.
 | Tab | What's there |
 |---|---|
 | General | voice or typing mode, speak replies, workspace folder, updates, run setup again |
-| Audio | the mic and speaker in use (CVA follows the Mac's defaults), mic on at launch, pause to send, live transcription, smart end of turn, barge-in, echo cancellation, noise reduction, vocabulary, fix near-misses |
+| Audio | the mic and speaker in use (CVA follows the Mac's defaults), mic on at launch, pause to send, live transcription, smart end of turn, barge-in, echo cancellation, noise reduction, custom words, fix near-misses |
 | Recording | keep my recordings, and for how long |
 | Permissions & Security | full access, auto-approve helpers, helper limits, screen control, phone access |
 | Tools | every tool and MCP server: on/off, asks first or allowed |
@@ -318,7 +318,7 @@ Details, the other network options and using your own domain: [docs/phone-access
 ## Architecture
 
 ```
- mic ─► voice processing / echo gate ─► RNNoise ─► Silero VAD ─► Parakeet STT (MLX) ─► vocabulary fixes
+ mic ─► voice processing / echo gate ─► RNNoise ─► Silero VAD ─► Parakeet/Whisper STT (MLX) ─► custom-word fixes
                                          (noise)    (turns, barge-in)                          │
                                                                                                ▼
  speakers ◄─ Kokoro TTS (MLX, one server) ◄─ Engine: one chat = one Claude Code session (Agent SDK) ─► Claude
@@ -360,7 +360,7 @@ docs/                detail pages; docs/dev-history has the build plans and prog
 ## Roadmap
 
 - A speech-recognition model picker with a Models manager (download, switch, delete).
-- Vocabulary biasing inside the recognizer, not only corrections afterwards.
+- Custom-word biasing inside Parakeet too (Whisper models already get them as a prompt).
 - Notarization, so the DMG opens without the Gatekeeper step.
 - Roll back automatically when a new version doesn't start.
 

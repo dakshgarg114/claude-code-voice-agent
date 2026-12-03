@@ -1,16 +1,21 @@
-# Custom vocabulary: exact fixes plus near-miss correction
+# Custom Words: near-miss correction (and Whisper biasing)
 
-CVA fixes words that speech recognition keeps getting wrong in two passes, applied to every
-transcript (final and live):
+Settings > Audio > **Custom words**: type a name or term, press **Add**, and it shows as a chip (✕ removes
+it). The list is stored in `custom_words.json` in the data folder (`{"words": [...]}`); a new list starts
+with Claude Code, Tailscale and CVA. Claude adds a word itself when you correct it
+(`mcp__app__add_custom_word`; also `list_custom_words` and `remove_custom_word`), and the phone can edit
+the list too.
 
-1. **Exact replacements** from `vocabulary.json` in the data folder (`"cloud code": "Claude Code"`),
-   whole words, any case, separators between words may be spaces, `-`, `_`, `,` or `.`. Claude adds
-   entries itself when you correct it (`mcp__app__add_vocabulary`).
-2. **Near-miss correction** (Settings > Audio > *Fix near-misses*, on by default): words that sound
-   close to a *known term* are replaced by it. Known terms are the right-hand sides of the
-   vocabulary plus a few built-in names (Claude Code, Tailscale, CVA). So "clawed code", "claud code"
-   and "Claude code" become *Claude Code*, "tale scale" becomes *Tailscale*, and "C V A" becomes *CVA*,
-   without listing every possible mis-hearing.
+1. **Near-miss correction** (Settings > Audio > *Fix near-misses*, on by default), applied to every
+   transcript (final and live): words that sound close to a custom word are replaced by it. So
+   "clawed code", "claud code" and "Claude code" become *Claude Code*, "tale scale" becomes *Tailscale*,
+   and "C V A" becomes *CVA*, without listing every possible mis-hearing.
+2. **Whisper models** (Settings > Models) also get the words as their initial prompt, which biases
+   recognition towards them. On silence or noise Whisper can read such a prompt back, so (like Handy)
+   CVA drops output that is just the word list, and skips near-silent audio altogether.
+
+1.7.0 replaced the old "mis-heard → correct" pairs (`vocabulary.json`) with this list. The pairs were not
+carried over; the old file was moved aside once to `vocabulary.old.json`.
 
 ## How near-miss matching works
 
@@ -20,7 +25,7 @@ The approach comes from the open-source dictation app
 
 - Every run of 1 to 3 words is reduced to a key: lowercase letters and digits only, joined together
   ("C V A" → `cva`, "clawed code" → `clawedcode`). This catches terms split into pieces.
-- Each key is compared with each known term's key. The score is the Levenshtein edit distance divided
+- Each key is compared with each custom word's key. The score is the Levenshtein edit distance divided
   by the longer length. If both keys have the same Soundex code (they sound alike), the score is
   multiplied by 0.3.
 - Terms whose length differs by more than 25% (at least 2 letters) are skipped. The best score under

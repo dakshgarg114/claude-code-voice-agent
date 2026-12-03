@@ -75,12 +75,12 @@ def facts(engine) -> dict:
         "data_dir": str(eng_mod.DATA_DIR),
         "log_file": str(LOG_FILE),
         "settings_file": str(eng_mod.SETTINGS_FILE),
-        "vocabulary_file": str(eng_mod.VOCAB_FILE),
+        "custom_words_file": str(eng_mod.CUSTOM_WORDS_FILE),
         "chats_dir": str(eng_mod.CHATS_DIR),
         "workspace": str(engine.chat.get("cwd") or s.get("cwd")),
         "claude_model": s.get("model") or "Claude Code's default model",
-        "stt_model": STT_MODEL,
-        "stt_dir": str(_model_dir(STT_MODEL)),
+        "stt_model": _stt(engine),
+        "stt_dir": str(_model_dir(_stt(engine))),
         "tts_model": TTS_MODEL,
         "tts_dir": str(_model_dir(TTS_MODEL)),
         "tts_server": str(paths.TTS_SERVER),
@@ -108,6 +108,15 @@ def _dev_lines(f: dict) -> str:
   run inside it."""
 
 
+def _stt(engine) -> str:
+    """10.3: the speech model in use (Settings > Models)."""
+    fn = getattr(engine, "stt_repo", None)
+    try:
+        return fn() if callable(fn) else STT_MODEL
+    except Exception:
+        return STT_MODEL
+
+
 def about_block(engine) -> str:
     f = facts(engine)
     build = _release_lines(f) if f["release"] else _dev_lines(f)
@@ -120,10 +129,10 @@ voice is its kokoro-tts MCP server.
 - Helper agents run as detached processes (app/agent_runner.py), so they keep working when the app
   quits; the next launch reattaches to them, and asks before continuing any that were interrupted.
   Reminders and scheduled tasks (mcp__app__schedule_*) run while the app is open.
-- Data dir: {f['data_dir']} (settings: {f['settings_file']}; vocabulary: {f['vocabulary_file']};
+- Data dir: {f['data_dir']} (settings: {f['settings_file']}; custom words: {f['custom_words_file']};
   chats: {f['chats_dir']}). Log file: {f['log_file']}.
 - Current workspace folder (your working directory): {f['workspace']}
-- Models: Claude: {f['claude_model']}. Speech recognition: {f['stt_model']} (Parakeet, MLX) in
+- Models: Claude: {f['claude_model']}. Speech recognition: {f['stt_model']} (MLX; Settings > Models) in
   {f['stt_dir']}. Voice: {f['tts_model']} (Kokoro, MLX) in {f['tts_dir']}. Voice activity: Silero
   VAD (bundled with the silero_vad package).
 Use these facts when the user asks about the app itself (where its code or log is, how to rebuild it,

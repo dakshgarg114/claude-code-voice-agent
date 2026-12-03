@@ -18,84 +18,44 @@ from app import fuzzy, intents, turn_end, vocab  # noqa: E402
 
 # ---------------------------------------------------------------- vocab (item 17)
 
-def test_vocab_defaults_and_apply():
+def test_custom_words_defaults_add_remove_reload():   # 10.4 (the item 17 pairs were dropped)
     with tempfile.TemporaryDirectory() as d:
-        path = Path(d) / "sub" / "vocabulary.json"
-        v = vocab.Vocabulary(path, fuzzy=False)   # the exact matcher (5.10 fuzzy is tested in round5_test)
-        v.load()
-        assert path.exists()
-        data = json.loads(path.read_text())
-        assert data["cloud code"] == "Claude Code"
-        cases = {
-            "open cloud code please": "open Claude Code please",
-            "Cloud Code, can you hear me?": "Claude Code, can you hear me?",
-            "CLOUD CODE.": "Claude Code.",
-            "use cloud-code now": "use Claude Code now",
-            "cloud code's settings": "Claude Code's settings",
-            "cloud, code is great": "Claude Code is great",
-            "cloud  code": "Claude Code",
-            "plot code and tail scale": "Claude Code and Tailscale",
-            "connect via DD scale.": "connect via Tailscale.",
-            "Data scale is up": "Tailscale is up",
-            "tl scale": "Tailscale",
-            "cloudcode": "cloudcode",          # no boundary between words: leave alone
-            "the cloud coder": "the cloud coder",  # word boundary
-            "cloud storage": "cloud storage",
-            "": "",
-            "nothing to fix": "nothing to fix",
-        }
-        for src, want in cases.items():
-            got = v.apply(src)
-            assert got == want, (src, got, want)
-
-
-def test_vocab_add_remove_and_reload():
-    with tempfile.TemporaryDirectory() as d:
-        path = Path(d) / "vocabulary.json"
-        v = vocab.Vocabulary(path, defaults={})
-        assert v.entries() == {}
-        v.add("pair a keet", "Parakeet")
-        assert v.apply("using pair a keet for speech") == "using Parakeet for speech"
-        assert v.apply("Pair-a-keet!") == "Parakeet!"
-        v.add("Pair A Keet", "Parakeet v2")   # replaces case-insensitively
-        assert list(v.entries()) == ["Pair A Keet"]
-        assert v.apply("pair a keet") == "Parakeet v2"
-        assert v.remove("PAIR A KEET") is True
-        assert v.remove("missing") is False
-        assert v.apply("pair a keet") == "pair a keet"
-        # external edit is picked up via mtime
-        time.sleep(0.01)
-        path.write_text(json.dumps({"_comment": "ignored", "koko ro": "Kokoro", "kok": "X"}))
+        path = Path(d) / "sub" / "custom_words.json"
+        changes = []
+        v = vocab.CustomWords(path, on_change=lambda: changes.append(1))
+        assert v.words() == ["Claude Code", "Tailscale", "CVA"] and path.exists() and changes
+        assert json.loads(path.read_text()) == {"words": ["Claude Code", "Tailscale", "CVA"]}
+        assert v.add("  Kubernetes ") is True and v.add("kubernetes") is False
+        assert v.words()[-1] == "Kubernetes"
+        assert v.remove("CVA") is True and v.remove("missing") is False
+        assert v.words() == ["Claude Code", "Tailscale", "Kubernetes"]
+        # external edit is picked up via mtime; junk entries are skipped
+        path.write_text(json.dumps({"words": ["Parakeet", "", 5, "parakeet", "Kokoro"]}))
         os.utime(path, (time.time() + 5, time.time() + 5))
-        assert v.apply("koko ro voice and kok") == "Kokoro voice and X"
-        assert "_comment" not in v.entries()
-        # invalid JSON keeps previous entries
+        assert v.words() == ["Parakeet", "Kokoro"]
+        # invalid JSON keeps the previous words
         path.write_text("{ not json")
         os.utime(path, (time.time() + 10, time.time() + 10))
-        assert v.apply("koko ro") == "Kokoro"
-        # no temp files left behind
-        assert [p.name for p in Path(d).iterdir()] == ["vocabulary.json"]
-        try:
-            v.add("", "x")
-            assert False, "expected ValueError"
-        except ValueError:
-            pass
+        assert v.words() == ["Parakeet", "Kokoro"]
+        assert [p.name for p in path.parent.iterdir()] == ["custom_words.json"]   # no temp files left
+        for bad in ("", "   ", "x" * 61):
+            try:
+                v.add(bad)
+                assert False, "expected ValueError"
+            except ValueError:
+                pass
+        v.fuzzy = False
+        assert v.apply("koko row") == "koko row"
 
 
-def test_vocab_longest_first_and_no_cascade():
+def test_retire_vocabulary():
     with tempfile.TemporaryDirectory() as d:
-        v = vocab.Vocabulary(Path(d) / "v.json",
-                             defaults={"code": "Code!", "cloud code": "Claude Code",
-                                       "claude": "Claude AI"})
-        assert v.apply("cloud code") == "Claude Code"   # longer key wins, no re-replacement
-        assert v.apply("code") == "Code!"
-        assert v.apply("claude") == "Claude AI"
-
-
-def test_vocab_prompt():
-    p = vocab.vocab_prompt("/tmp/vocabulary.json")
-    assert "/tmp/vocabulary.json" in p
-    assert "mcp__app__add_vocabulary" in p
+        old, new = Path(d) / "vocabulary.json", Path(d) / "custom_words.json"
+        old.write_text('{"cloud code": "Claude Code"}')
+        assert vocab.retire_vocabulary(old, new) is True
+        assert not old.exists() and (Path(d) / "vocabulary.old.json").read_text().startswith('{"cloud')
+        old.write_text("{}")
+        assert vocab.retire_vocabulary(old, new) is False and old.exists()   # only once
 
 
 # ---------------------------------------------------------------- turn_end (item 20)

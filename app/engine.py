@@ -52,7 +52,8 @@ IMAGES_DIR = CHATS_DIR / "images"          # 9.5: <chat_id>/<id>.<ext>, images s
 IMAGE_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
 MAX_IMAGES = 8                             # per message
 MAX_IMAGE_BYTES = 5 * 1024 * 1024          # the API's limit per image (the UI downscales to 2000 px first)
-VOCAB_FILE = DATA_DIR / "vocabulary.json"  # item 17: mis-hearing -> correct word
+VOCAB_FILE = DATA_DIR / "vocabulary.json"  # item 17's pairs: retired in 10.4 (moved to vocabulary.old.json)
+CUSTOM_WORDS_FILE = DATA_DIR / "custom_words.json"   # 10.4: Custom Words
 RUNNING_FILE = DATA_DIR / "running_chats.json"   # 5.4: chats that were working when the app quit
 AGENTS_DIR = DATA_DIR / "agents"           # 4.3: one folder per helper agent (state, transcript, runner)
 
@@ -229,7 +230,11 @@ class Engine:
         if setup_wizard.setup_done_by_migration(saved):   # R6: pre-wizard install with a workspace
             self.settings["setup_completed"] = True          # in memory only; the file isn't written
         self.utterance_hook = None  # R6: wizard voice test takes the next transcript (not sent to Claude)
-        self.vocab = vocab.Vocabulary(VOCAB_FILE, fuzzy=bool(self.settings.get("vocab_fuzzy", True)))
+        if vocab.retire_vocabulary(VOCAB_FILE, CUSTOM_WORDS_FILE):
+            print("custom words: the old vocabulary.json was moved to vocabulary.old.json (10.4)", flush=True)
+        self.stt = None
+        self.vocab = vocab.CustomWords(CUSTOM_WORDS_FILE, fuzzy=bool(self.settings.get("vocab_fuzzy", True)),
+                                       on_change=self._apply_custom_words)
         self.vocab.load()
         self.ui_playing = False     # the UI is playing a recording (mic ignores it, like speech)
         self.utt_gen = 0            # utterance counter, so stale live transcripts are dropped
@@ -973,10 +978,27 @@ class Engine:
         return stt
 
     def _apply_custom_words(self, stt=None):
-        stt = stt or self.stt
+        """10.4: Whisper models get the custom words as their prompt (Parakeet ignores it)."""
+        stt = stt or getattr(self, "stt", None)
         fn = getattr(stt, "set_custom_words", None)
-        if fn:
-            fn(self.vocab.words() if hasattr(self.vocab, "words") else [])
+        v = getattr(self, "vocab", None)
+        if fn and v is not None:
+            fn(v._words if hasattr(v, "_words") else [])
+
+    # 10.4: Custom Words (Settings > Audio, the phone, and Claude's app tools)
+    def custom_words(self) -> list[str]:
+        return self.vocab.words()
+
+    def add_custom_word(self, word) -> dict:
+        try:
+            added = self.vocab.add(word)
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+        return {"ok": True, "added": added, "words": self.vocab.words()}
+
+    def remove_custom_word(self, word) -> dict:
+        removed = self.vocab.remove(word)
+        return {"ok": True, "removed": removed, "words": self.vocab.words()}
 
     def _models_downloads(self):
         if getattr(self, "_stt_dl", None) is None:

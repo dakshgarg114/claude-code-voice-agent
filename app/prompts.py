@@ -49,7 +49,7 @@ def _facts_line(f: dict) -> str:
     where = (f"release build at {f['bundle_path']}" if f["release"] and f.get("bundle_path")
              else "release build" if f["release"] else "run from source")
     return (f"App: CVA {f['version']}, {where}; source {f['source_dir']}. Data dir {f['data_dir']} "
-            f"(settings.json, vocabulary.json, chats), log {f['log_file']}.")
+            f"(settings.json, custom_words.json, chats), log {f['log_file']}.")
 
 
 def main_append(engine, typing: bool, screen_on: bool) -> str:

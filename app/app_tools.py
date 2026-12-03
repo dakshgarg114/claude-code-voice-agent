@@ -28,31 +28,27 @@ def build_app_server(engine):
         tools.append(t)
         return t
 
-    # ---------------------------------------------------------------- vocabulary (item 17)
+    # ---------------------------------------------------------------- 10.4: Custom Words
     @add
-    @tool("add_vocabulary", "Add a speech-recognition correction: whenever the transcript contains "
-          "`wrong` (whole words, any case) it is replaced with `right`. Use when the user corrects a "
-          "mis-heard word, or a mis-hearing is obvious from context (a name or product heard as similar-sounding "
-          "words), so it's fixed from then on. Only clear mis-hearings, not words that could be meant literally.",
-          {"wrong": str, "right": str})
-    async def add_vocabulary(args):
-        try:
-            engine.vocab.add(args["wrong"], args["right"])
-        except ValueError as e:
-            return _err(str(e))
-        return _ok(f"Added: '{args['wrong']}' -> '{args['right']}'.")
+    @tool("add_custom_word", "Add a Custom Word: a name or term speech recognition should get right (correctly "
+          "spelled, e.g. 'Kubernetes', 'Daksh'). Near-misses in transcripts are corrected to it, and Whisper "
+          "models listen for it. Use when the user corrects a mis-heard name or term, or asks you to add one. "
+          "Only names and terms, not words that could be meant literally.", {"word": str})
+    async def add_custom_word(args):
+        r = engine.add_custom_word(args.get("word", ""))
+        if not r["ok"]:
+            return _err(r["error"])
+        return _ok(f"Added '{args['word']}'." if r["added"] else f"'{args['word']}' is already a custom word.")
 
     @add
-    @tool("list_vocabulary", "List the speech-recognition corrections (mis-hearing -> correct word).", {})
-    async def list_vocabulary(_args):
-        entries = engine.vocab.entries()
-        return _ok("\n".join(f"{k} -> {v}" for k, v in entries.items()) or "(empty)")
+    @tool("list_custom_words", "List the Custom Words (names and terms speech recognition corrects towards).", {})
+    async def list_custom_words(_args):
+        return _ok(", ".join(engine.custom_words()) or "(none)")
 
     @add
-    @tool("remove_vocabulary", "Remove a speech-recognition correction by its mis-heard phrase.",
-          {"wrong": str})
-    async def remove_vocabulary(args):
-        return _ok("Removed." if engine.vocab.remove(args["wrong"]) else "No such entry.")
+    @tool("remove_custom_word", "Remove a Custom Word.", {"word": str})
+    async def remove_custom_word(args):
+        return _ok("Removed." if engine.remove_custom_word(args.get("word", ""))["removed"] else "No such custom word.")
 
 
     # ---------------------------------------------------------------- app control (item 19)

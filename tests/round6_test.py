@@ -49,22 +49,21 @@ def group(fn):
 @group
 def vocabulary():
     import vocab
-    v = vocab.Vocabulary(DATA / "vocab-r6.json")          # a fresh file with the default entries
+    v = vocab.CustomWords(DATA / "vocab-r6.json")         # 10.4: a fresh file with the default words
     fixed = {
         "clot code": "Claude Code",
         "open clot code please": "open Claude Code please",
         "Clot Code.": "Claude Code.",
         "clawed code": "Claude Code",
         "cloud code": "Claude Code",
-        "plot code": "Claude Code",
         "clod code is great": "Claude Code is great",
         "C V A": "CVA",
         "start c v a now": "start CVA now",
     }
     for heard, want in fixed.items():
         check(f"6.4 '{heard}' -> '{want}'", v.apply(heard) == want, v.apply(heard))
-    # without the default exact entries, the fuzzy matcher alone still catches the sound-alikes
-    bare = vocab.Vocabulary(DATA / "vocab-r6-bare.json", defaults={})
+    # with only "Claude Code" as a custom word, the fuzzy matcher catches the sound-alikes
+    bare = vocab.CustomWords(DATA / "vocab-r6-bare.json", defaults=["Claude Code"])
     for heard in ("clot code", "clawed code", "cloud code", "clod code"):
         check(f"6.4 fuzzy alone: '{heard}' -> 'Claude Code'", bare.apply(heard) == "Claude Code", bare.apply(heard))
     safe = ["a cloud computing course", "cold code", "close code", "clock code", "glad code", "load code",

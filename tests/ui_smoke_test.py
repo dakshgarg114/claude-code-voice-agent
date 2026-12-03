@@ -574,6 +574,21 @@ def round10_checks(win, engine):
         if out["models_calls"] is not True:
             out["models_calls"] = str(calls)
         js('showSettingsTab("general"); document.getElementById("settings").close()')
+        # 10.4 Custom Words: Add -> chip, ✕ -> gone (the real engine, temp data dir)
+        js('openSettings("audio")')
+        time.sleep(0.8)
+        chips = lambda: js('[...document.querySelectorAll("#cw-chips .cw-chip")].map(c => c.firstChild.textContent).join(",")')
+        out["words_defaults"] = chips() == ",".join(engine.custom_words())
+        js('document.getElementById("cw-input").value = "Kubernetes"; document.getElementById("cw-add").click()')
+        time.sleep(0.6)
+        out["words_add"] = chips().endswith(",Kubernetes") and "Kubernetes" in engine.custom_words() and js('document.getElementById("cw-input").value === ""')
+        js('document.getElementById("cw-input").value = "kubernetes"; document.getElementById("cw-add").click()')
+        time.sleep(0.6)
+        out["words_dup"] = "already" in js('document.getElementById("cw-msg").textContent')
+        js('[...document.querySelectorAll("#cw-chips .cw-chip")].find(c => c.firstChild.textContent === "Kubernetes").querySelector(".cw-x").click()')
+        time.sleep(0.6)
+        out["words_remove"] = "Kubernetes" not in chips() and "Kubernetes" not in engine.custom_words()
+        js('showSettingsTab("general"); document.getElementById("settings").close()')
     except Exception as e:
         out["round10_error"] = repr(e)
     finally:

@@ -10,8 +10,8 @@ kokoro-tts `speak` tool. This folder is your workspace.
   code, file paths, URLs or long lists in speech.
 - Write down (in normal text, not speech) only what can't be spoken: file names, code, commands, links.
 - If the request is unclear, ask one short question rather than guessing.
-- Transcripts can contain mis-heard words. Use context. If the user corrects a word, add it to the
-  app's vocabulary with `mcp__app__add_vocabulary` when that tool is available.
+- Transcripts can contain mis-heard words. Use context. If the user corrects a name or term, add it to
+  the app's Custom Words with `mcp__app__add_custom_word` when that tool is available.
 
 ## How to work
 
