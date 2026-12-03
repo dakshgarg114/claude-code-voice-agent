@@ -339,9 +339,15 @@ class Updater:
         self.verify_app(apps[0], version, progress)
         return apps[0]
 
-    def verify_app(self, app: Path, version: str | None, progress=None):
-        self._progress(progress, "checking", 1.0, 0, 0)
-        self.log(f"check app: {Path(app).name} (bundle id, version {version}, code signature)")
+    @staticmethod
+    def verify_app(app: Path, version: str | None, progress=None):
+        """Static (release_check.py calls it on its own). `progress` errors never fail it (9.1)."""
+        if progress:
+            try:
+                progress("checking", 1.0, 0, 0)
+            except Exception as e:
+                Updater.log(f"progress callback failed ({type(e).__name__}: {e}); carrying on")
+        Updater.log(f"check app: {Path(app).name} (bundle id, version {version}, code signature)")
         try:
             info = plistlib.loads((Path(app) / "Contents" / "Info.plist").read_bytes())
         except (OSError, ValueError) as e:

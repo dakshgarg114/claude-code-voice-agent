@@ -96,6 +96,9 @@ def group_safeio():
     p = subprocess.run([sys.executable, "-c", code, str(ROOT / "app"), str(DATA / "logs" / "file.log")],
                        stdout=open(DATA / "out.txt", "w"), stderr=subprocess.STDOUT)
     check("9.1 a regular-file stdout (the launcher's log) is left alone", "after []" in (DATA / "out.txt").read_text())
+    import updater
+    check("9.1 Updater.verify_app stays static (release_check.py calls it without an Updater)",
+          isinstance(updater.Updater.__dict__["verify_app"], staticmethod))
     main_src = (ROOT / "app" / "main.py").read_text()
     check("9.1 main() installs safe stdio before the first print", main_src.index("safeio.install(")
           < main_src.index('starting: code'))
