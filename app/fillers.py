@@ -10,7 +10,7 @@ import re
 
 FILLER = re.compile(r"(?i)(?:u+m+|u+h+m*|e+rm*|a+h+|h+m+|m{3,})")   # not "err", not "mm" (millimetres)
 _TOKEN = re.compile(r"^([\"'(\[“‘]*)(.*?)([\"')\]”’.,!?;:…-]*)$")
-_END = re.compile(r"[.!?]+$")
+_END = re.compile(r"[.!?]|\?!|!\?")      # a sentence end; "um..." / "um…" is a pause, not an end
 
 
 def strip_fillers(text: str) -> str:

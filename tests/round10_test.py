@@ -368,6 +368,8 @@ def group_fillers():
         "It's um good": "It's good",
         "Is it human? Uh, maybe.": "Is it human? Maybe.",
         "Er what?": "What?",
+        "So, um... what was I saying?": "So, what was I saying?",      # Whisper writes pauses as "um..."
+        "Well, uh… I guess": "Well, I guess",
         "Ah, I see.": "I see.",
         # left alone: words that only contain the letters, and text without fillers
         "The umbrella and the hummingbird are here.": "The umbrella and the hummingbird are here.",
