@@ -138,3 +138,47 @@ def helper_block(engine) -> str:
     return (f"# About the app you run in\n"
             f"You were started by {f['name']} {f['version']}, a voice assistant app running {src}. "
             f"Its data dir {f['data_dir']}, its log {f['log_file']}. The workspace is {f['workspace']}. Never quit, kill or rebuild the running app.")
+
+
+# ------------------------------------------------------------------ 9.3: Settings > About
+
+ABOUT_ME = ("I'm Daksh Garg, an engineer at Silence Laboratories who ships threshold cryptography (MPC wallets) "
+            "into real products like CoinDCX, MetaMask and ZenGo. Lately I build with AI agents: MCP servers, "
+            "multi-agent systems on Claude, and tools like CVA. Codeforces Master, IIT (BHU) Varanasi.")
+WEBSITE = "https://dakshgarg.dev"
+WHY = ("CVA exists so you can talk to Claude Code hands-free. It's local-first: speech recognition, voice "
+       "detection and the voice run on your Mac, and only text goes to Claude. You stay in control of every "
+       "permission: requests pop up and you answer them. It's open source under the MIT license.")
+HISTORY = [   # from CHANGELOG.md
+    "It started as a voice loop for Claude Code in the terminal, then became a desktop app (0.x).",
+    "1.0: a self-contained CVA.app with a first-run setup.",
+    "1.1–1.2: helper agents that keep working in the background, reminders, phone access, idle model unloading.",
+    "1.3–1.4: barge-in on the Mac's speakers, optional screen control, in-app updates, a one-line installer.",
+    "1.5–1.6: an editable system prompt, durable helpers, a much lighter app, images in chat.",
+    "It was built round by round, mostly by Claude Code itself.",
+]
+LICENSE = "MIT"
+
+
+def build_number() -> str:
+    """CFBundleVersion of the release app; the commit count in a source checkout; else "dev"."""
+    if paths.BUNDLE_PATH:
+        try:
+            import plistlib
+            info = plistlib.loads((paths.BUNDLE_PATH / "Contents" / "Info.plist").read_bytes())
+            return str(info.get("CFBundleVersion") or "?")
+        except (OSError, ValueError):
+            return "?"
+    try:
+        import subprocess
+        p = subprocess.run(["git", "-C", str(REPO_DIR), "rev-list", "--count", "HEAD"], capture_output=True,
+                           text=True, timeout=5, stdin=subprocess.DEVNULL)
+        return p.stdout.strip() or "dev"
+    except (OSError, subprocess.SubprocessError):
+        return "dev"
+
+
+def about_info() -> dict:
+    return {"name": APP_NAME, "full_name": paths.FULL_NAME, "version": APP_VERSION, "build": build_number(),
+            "release": RELEASE, "license": LICENSE, "about_me": ABOUT_ME, "website": WEBSITE,
+            "repo": paths.GITHUB_REPO, "why": WHY, "history": HISTORY}

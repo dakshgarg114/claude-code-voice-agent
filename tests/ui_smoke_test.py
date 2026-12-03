@@ -366,7 +366,7 @@ R5_SETTINGS_JS = r"""
   openSettings("general");
   const vis = () => [...document.querySelectorAll("#settings .dlg-body [data-tab]")].filter((f) => !f.classList.contains("off-tab") && f.offsetParent !== null);
   const has = (id) => vis().some((f) => f.querySelector("#" + id));
-  out.tabs = [...document.querySelectorAll("#stabs [data-stab]")].map((b) => b.textContent).join("|") === "General|Audio|Recording|Permissions & Security|Tools|Context|Advanced";   // 8.1: Context
+  out.tabs = [...document.querySelectorAll("#stabs [data-stab]")].map((b) => b.textContent).join("|") === "General|Audio|Recording|Permissions & Security|Tools|Context|Advanced|About";   // 8.1: Context, 9.3: About
   out.general = has("set-speak") && has("set-mode") && has("set-folder") && !has("set-barge");
   showSettingsTab("audio");
   out.audio = has("set-barge") && has("set-aec") && has("set-silence") && has("set-smart") && has("set-live") && has("set-noise") && has("set-devices") && !has("set-speak");
@@ -523,6 +523,24 @@ def round6_checks(win, engine):
         return {"js_error": str(e)[:300]}
 
 
+def round9_checks(win, engine):
+    """9.3 About tab (9.4 and 9.5 add their checks here too)."""
+    out = {}
+    try:
+        win.evaluate_js('openSettings("about")')
+        time.sleep(1.0)
+        out["about_tab"] = win.evaluate_js('document.querySelector("#stabs [data-stab=about]").classList.contains("on") && !document.getElementById("about-panel").classList.contains("off-tab")')
+        out["about_me"] = win.evaluate_js('document.getElementById("about-me").textContent.startsWith("I\'m Daksh Garg, an engineer at Silence Laboratories") && document.getElementById("about-me").textContent.endsWith("IIT (BHU) Varanasi.")')
+        out["about_version"] = win.evaluate_js('/^Version \\S+ \\(build \\S+\\) · MIT license/.test(document.getElementById("about-ver").textContent)')
+        out["about_links"] = win.evaluate_js('document.querySelectorAll("[data-about-link]").length === 2 && document.querySelector("[data-about-link=website]").textContent === "dakshgarg.dev"')
+        out["about_why_history"] = win.evaluate_js('document.getElementById("about-why").textContent.includes("local-first") && document.querySelectorAll("#about-history li").length >= 4 && document.querySelectorAll("#about-history li").length <= 6')
+        out["about_setup_btn"] = win.evaluate_js('!!document.getElementById("about-setup")')
+        win.evaluate_js('showSettingsTab("general"); document.getElementById("settings").close()')
+    except Exception as e:
+        out["js_error"] = str(e)[:300]
+    return out
+
+
 def round8_checks(win, engine):
     """8.1 Context tab and 8.3 Archive / Archived filter in the real UI."""
     import orchestrator
@@ -648,12 +666,15 @@ def main():
         print("ROUND 7:", json.dumps(r7), flush=True)
         r8 = round8_checks(win, engine)
         print("ROUND 8:", json.dumps(r8), flush=True)
+        r9 = round9_checks(win, engine)
+        print("ROUND 9:", json.dumps(r9), flush=True)
         result["fail"] = [k for k, v in lib.items() if v is not True]
         result["fail"] += [f"round4.{k}" for k, v in r4.items() if v is not True]
         result["fail"] += [f"round5.{k}" for k, v in r5.items() if v is not True]
         result["fail"] += [f"round6.{k}" for k, v in r6.items() if v is not True]
         result["fail"] += [f"round7.{k}" for k, v in r7.items() if v is not True]
         result["fail"] += [f"round8.{k}" for k, v in r8.items() if v is not True]
+        result["fail"] += [f"round9.{k}" for k, v in r9.items() if v is not True]
         result["fail"] += [f"ws_change.{k}" for k, v in wsc.items() if v is not True]
         try:   # R1, R3 and R4 checks count too
             ui = json.loads(result["r"])

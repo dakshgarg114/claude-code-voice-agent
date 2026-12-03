@@ -164,7 +164,8 @@ class Api:
         import subprocess
 
         if isinstance(url, str) and url.startswith("https://"):
-            subprocess.Popen(["open", url])
+            subprocess.Popen(["open", url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
 
     # 7.3: updates
     def update_status(self):
@@ -233,6 +234,10 @@ class Api:
 
     def cli_info(self):                    # 5.6: slash commands + models for the composer
         return self._engine.cli_info
+
+    def about_info(self):                  # 9.3: Settings > About
+        import app_info
+        return app_info.about_info()
 
     def context_info(self):                # 8.1: Settings > Context
         import prompts

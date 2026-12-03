@@ -194,7 +194,26 @@ def group_slim():
         print("SKIP  espeak path (espeakng_loader not installed)")
 
 
-GROUPS = {"mcp": group_mcp, "safeio": group_safeio, "slim": group_slim}
+# ------------------------------------------------------------------ 9.3 Settings > About
+
+def group_about():
+    import app_info
+    want = ("I'm Daksh Garg, an engineer at Silence Laboratories who ships threshold cryptography (MPC wallets) "
+            "into real products like CoinDCX, MetaMask and ZenGo. Lately I build with AI agents: MCP servers, "
+            "multi-agent systems on Claude, and tools like CVA. Codeforces Master, IIT (BHU) Varanasi.")
+    a = app_info.about_info()
+    check("9.3 About me is exactly the agreed text", a["about_me"] == want)
+    check("9.3 links, license, version and build", a["website"] == "https://dakshgarg.dev"
+          and a["repo"].startswith("https://github.com/") and a["license"] == "MIT" and a["version"] and a["build"], a)
+    check("9.3 Why CVA and 4-6 history lines", "local-first" in a["why"] and "MIT" in a["why"]
+          and 4 <= len(a["history"]) <= 6 and "Claude Code itself" in a["history"][-1])
+    ui = (ROOT / "app" / "ui" / "index.html").read_text()
+    check("9.3 About tab in Settings, links open in the browser, phone may read it",
+          'data-stab="about"' in ui and "api.open_url(url)" in ui
+          and '"about_info"' in (ROOT / "app" / "web_server.py").read_text())
+
+
+GROUPS = {"mcp": group_mcp, "safeio": group_safeio, "slim": group_slim, "about": group_about}
 
 
 def main():
