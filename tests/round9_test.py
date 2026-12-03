@@ -276,7 +276,105 @@ def group_setup():
           and "Open Anyway" in readme.split("### Install in 1 minute")[1].split("### a)")[0])
 
 
-GROUPS = {"mcp": group_mcp, "safeio": group_safeio, "slim": group_slim, "about": group_about, "setup": group_setup}
+# ------------------------------------------------------------------ 9.5 images in chat
+
+PNG_1x1 = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
+
+
+def loop_engine(settings=None):
+    """A real Engine with its loop in a thread, but no models, mic or Claude session (as in round8_test)."""
+    import threading
+    import time
+    from engine import Engine
+    events = []
+    eng = Engine(events.append)
+    eng.settings.update({"mute": True, **(settings or {})})
+    eng.turns = None
+
+    def runner():
+        asyncio.set_event_loop(eng.loop)
+        eng.turns = asyncio.Queue()
+        eng.client_lock = asyncio.Lock()
+        eng.turn_idle = asyncio.Event()
+        eng.turn_idle.set()
+        eng.loop.run_forever()
+    threading.Thread(target=runner, daemon=True).start()
+    while eng.turns is None:
+        time.sleep(0.01)
+    return eng, events
+
+
+def group_images():
+    import json
+    import engine as E
+
+    eng, events = loop_engine()
+    cid = eng.chat["id"]
+    big = "A" * (E.MAX_IMAGE_BYTES * 2)
+    stored = E.Engine.store_images(cid, [
+        {"data": "data:image/png;base64," + PNG_1x1, "w": 1, "h": 1},
+        {"data": PNG_1x1, "media_type": "image/jpeg"},            # labelled jpeg, really png: stored as png
+        {"data": "R0lGODlhAQABAAAAACw=", "media_type": "image/gif"},   # a GIF header
+        {"data": PNG_1x1, "media_type": "text/html"},            # refused: not an image type
+        {"data": "not base64!!", "media_type": "image/png"},     # refused: bad data
+        {"data": big, "media_type": "image/png"},                # refused: over 5 MB
+    ])
+    check("9.5 store_images: good ones saved (type from the bytes, not the label), bad ones skipped",
+          [x["media_type"] for x in stored] == ["image/png", "image/png", "image/gif"] and stored[0]["w"] == 1
+          and all((E.IMAGES_DIR / x["file"]).is_file() for x in stored) and stored[1]["file"].endswith(".png"), stored)
+    check("9.5 image_path refuses paths outside the images folder", E.Engine.image_path("../" + cid + ".json") is None
+          and E.Engine.image_path("../../settings.json") is None and E.Engine.image_path(stored[0]["file"]) is not None)
+    url = eng.image_data_url(stored[0]["file"])
+    check("9.5 image_data_url gives a data: URL for the page", url and url.startswith("data:image/png;base64,"), (url or "")[:40])
+    got = []
+
+    class C:
+        async def query(self, prompt):
+            if isinstance(prompt, str):
+                got.append(prompt)
+            else:
+                async for m in prompt:
+                    got.append(m)
+
+    async def ens():
+        return C()
+    eng._ensure_client = ens
+    asyncio.run_coroutine_threadsafe(eng._in(eng.active, eng._run_turn("what is this?", "text", [], images=stored[:1])),
+                                     eng.loop).result(10)
+    msg = got[0] if got else {}
+    content = msg.get("message", {}).get("content", []) if isinstance(msg, dict) else []
+    check("9.5 sent as one user message: image block(s) first, then the text",
+          [b["type"] for b in content] == ["image", "text"] and content[0]["source"]["media_type"] == "image/png"
+          and content[0]["source"]["data"] == PNG_1x1 and content[1]["text"] == "what is this?", str(msg)[:300])
+    um = [m for m in eng.chat["messages"] if m.get("role") == "user"][-1]
+    saved = json.loads((E.CHATS_DIR / f"{cid}.json").read_text())
+    check("9.5 the message keeps the images and is saved with the chat (shown again after a restart)",
+          um.get("images") == stored[:1] and any(m.get("images") == stored[:1] for m in saved["messages"]))
+    got.clear()
+    eng.busy = False
+    asyncio.run_coroutine_threadsafe(eng._in(eng.active, eng._run_turn("", "text", [], images=stored[1:])), eng.loop).result(10)
+    content = got[0]["message"]["content"] if got and isinstance(got[0], dict) else []
+    check("9.5 images without text are sent alone", [b["type"] for b in content] == ["image", "image"], str(got)[:200])
+    got.clear()
+    eng.busy = False
+    asyncio.run_coroutine_threadsafe(eng._in(eng.active, eng._run_turn("plain text", "text", [])), eng.loop).result(10)
+    check("9.5 messages without images are still plain strings", got == ["plain text"], got)
+    eng.chat["messages"].append({"role": "user", "text": "x"})
+    eng.delete_chat(cid)
+    check("9.5 deleting the chat deletes its images", not (E.IMAGES_DIR / cid).exists())
+    import inspect
+    src = inspect.getsource(E.Engine._turn_worker)
+    check("9.5 queued turns carry images (4th item) and skip slash commands", "i[3] if len(i) > 3" in src
+          and "not images" in src)
+    ui = (ROOT / "app" / "ui" / "index.html").read_text()
+    check("9.5 composer: paste, drop, attach button, 2000 px downscale, thumbnails, lightbox",
+          all(w in ui for w in ('addEventListener("paste"', '"drop"', 'id="attach-btn"', "IMG_MAX_SIDE = 2000",
+                                'id="attach-strip"', 'id="img-view"', "api.chat_image")))
+    check("9.5 the phone can send images and load them", '"chat_image"' in (ROOT / "app" / "web_server.py").read_text())
+
+
+GROUPS = {"mcp": group_mcp, "safeio": group_safeio, "slim": group_slim, "about": group_about, "setup": group_setup,
+          "images": group_images}
 
 
 def main():

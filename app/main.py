@@ -40,8 +40,11 @@ class Api:
         print("UI connected", file=sys.stderr, flush=True)
         return self._engine.snapshot()
 
-    def send_text(self, text):
-        self._engine.send_text(text)
+    def send_text(self, text, images=None):     # 9.5: images = [{"data", "media_type", "w", "h"}]
+        self._engine.send_text(text, images=images if isinstance(images, list) else None)
+
+    def chat_image(self, rel):                   # 9.5: a stored chat image as a data: URL
+        return self._engine.image_data_url(str(rel or ""))
 
     def set_listening(self, on):
         return self._engine.set_listening(bool(on))

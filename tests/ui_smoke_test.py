@@ -536,6 +536,35 @@ def round9_checks(win, engine):
         out["about_why_history"] = win.evaluate_js('document.getElementById("about-why").textContent.includes("local-first") && document.querySelectorAll("#about-history li").length >= 4 && document.querySelectorAll("#about-history li").length <= 6')
         out["about_setup_btn"] = win.evaluate_js('!!document.getElementById("about-setup")')
         win.evaluate_js('showSettingsTab("general"); document.getElementById("settings").close()')
+        # 9.5 images: a 3000x1000 canvas image is downscaled to 2000 px, shown, removable, then sent
+        sent = []
+        orig_send = engine.send_text
+        engine.send_text = lambda text, via="text", audio=None, images=None: sent.append((text, images))
+        win.evaluate_js("""(async () => { const c = document.createElement('canvas'); c.width = 3000; c.height = 1000;
+          const g = c.getContext('2d'); g.fillStyle = '#c33'; g.fillRect(0, 0, 3000, 1000);
+          const b = await new Promise((r) => c.toBlob(r, 'image/png'));
+          window.__r9img = new File([b], 'wide.png', {type: 'image/png'}); await addImages([window.__r9img]); window.__r9done = 1; })()""")
+        time.sleep(1.5)
+        out["img_downscaled"] = win.evaluate_js('window.__r9done === 1 && PENDING.length === 1 && PENDING[0].w === 2000 && PENDING[0].h === 667')
+        out["img_thumb"] = win.evaluate_js('!document.getElementById("attach-strip").hidden && document.querySelectorAll("#attach-strip .att").length === 1 && !document.getElementById("send-btn").disabled')
+        win.evaluate_js('document.querySelector("#attach-strip [data-rm]").click()')
+        out["img_removed"] = win.evaluate_js('PENDING.length === 0 && document.getElementById("attach-strip").hidden')
+        win.evaluate_js('addImages([window.__r9img]).then(() => { document.getElementById("input").value = "what is this?"; send(); window.__r9sent = 1; })')
+        time.sleep(1.5)
+        out["img_sent"] = bool(sent) and sent[-1][0] == "what is this?" and len(sent[-1][1] or []) == 1 \
+            and str(sent[-1][1][0]["data"]).startswith("data:image/png;base64,") and sent[-1][1][0]["w"] == 2000
+        out["img_composer_cleared"] = win.evaluate_js('PENDING.length === 0 && document.getElementById("attach-strip").hidden')
+        engine.send_text = orig_send
+        png = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
+        stored = engine.store_images(engine.chat["id"], [{"data": png, "media_type": "image/png", "w": 1, "h": 1}])
+        msg = {"role": "user", "text": "look", "via": "text", "images": stored, "t": 0}
+        win.evaluate_js(f"window.__engine({{type: 'message', chat_id: S.chat.id, message: {json.dumps(msg)}, index: 9999}})")
+        time.sleep(1.0)
+        out["img_in_message"] = win.evaluate_js('(() => { const i = document.querySelector(".msg-imgs img"); return !!i && i.src.startsWith("data:image/png"); })()')
+        win.evaluate_js('document.querySelector(".msg-imgs img").click()')
+        time.sleep(0.3)
+        out["img_lightbox"] = win.evaluate_js('document.getElementById("img-view").open && document.querySelector("#img-view img").src.startsWith("data:image/png")')
+        win.evaluate_js('document.getElementById("img-view").close()')
     except Exception as e:
         out["js_error"] = str(e)[:300]
     return out

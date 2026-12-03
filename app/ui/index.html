@@ -161,6 +161,18 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: r
 .play-rec { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; color: var(--text-3); }
 .play-rec:hover { background: var(--surface-2); color: var(--accent); }
 .msg-user.partial .bubble { opacity: .6; font-style: italic; }
+/* 9.5: images in chat */
+.attach-strip { display: flex; gap: 8px; flex-wrap: wrap; padding: 4px 2px 8px; }
+.attach-strip[hidden] { display: none; }
+.att { position: relative; width: 64px; height: 64px; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); background: var(--surface-2); }
+.att img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.att button { position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; border-radius: 50%; background: rgba(0,0,0,.6); color: #fff; font-size: 12px; line-height: 20px; text-align: center; }
+.composer.drop { outline: 2px dashed var(--accent); outline-offset: 2px; }
+.msg-imgs { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin: 22px 0 -16px; }
+.msg-imgs img { max-width: 220px; max-height: 160px; border-radius: 12px; border: 1px solid var(--border); cursor: zoom-in; background: var(--surface-2); min-width: 40px; min-height: 40px; object-fit: cover; }
+#img-view { border: 0; padding: 0; background: transparent; max-width: 94vw; max-height: 94vh; }
+#img-view::backdrop { background: rgba(0,0,0,.75); }
+#img-view img { max-width: 94vw; max-height: 94vh; display: block; border-radius: 8px; cursor: zoom-out; }
 .via { display: flex; justify-content: flex-end; gap: 5px; align-items: center; font-size: 11.5px; color: var(--text-3); margin: 0 4px 4px; }
 
 .msg-assistant { margin: 14px 0 6px; display: flex; gap: 14px; }
@@ -635,7 +647,9 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
         <div class="composer">
           <div class="pop-menu" id="model-menu"></div>
           <div class="pop-menu" id="slash-menu"></div>
+          <div class="attach-strip" id="attach-strip" hidden></div>
           <textarea id="input" rows="1" placeholder="Talk, or type a message…"></textarea>
+          <input type="file" id="attach-file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
           <div class="composer-row">
             <button class="chip-btn" id="folder-chip" title="Project folder">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
@@ -644,6 +658,9 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
             <button class="chip-btn" id="model-chip" title="Claude model for this chat">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.6 5.6L20 11l-5.4 2.4L12 19l-2.6-5.6L4 11l5.4-2.4z"/></svg>
               <span id="model-chip-name">Default</span>
+            </button>
+            <button class="chip-btn" id="attach-btn" title="Attach images (or paste / drop them)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l8-8"/></svg>
             </button>
             <div class="spacer"></div>
             <span id="status-text"></span>
@@ -886,6 +903,8 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
   </div>
 </dialog>
 
+<dialog id="img-view"><img alt=""></dialog>
+
 <!-- R7: changing the workspace folder -->
 <dialog id="update-dlg">
   <div class="dlg-head"><h2 id="update-dlg-title">What's new</h2>
@@ -1030,8 +1049,10 @@ function renderMessage(m, idx) {
     const wrap = document.createElement("div");
     if (typeof m._i === "number") wrap.dataset.k = m._i;
     const rec = (m.audio || []).length ? `<button class="play-rec" title="Play your recording">${ICON.play}</button>` : "";
-    wrap.innerHTML = (m.via === "voice" ? `<div class="via">${rec}${ICON.mic} ${m.answer ? "answered" : "spoken"}</div>` : "") +
-      `<div class="msg-user"><div class="bubble">${esc(m.text)}</div></div>`;
+    const imgs = (m.images || []).length ? `<div class="msg-imgs">${m.images.map((im) => `<img data-file="${esc(im.file)}" alt="image"${im.w && im.h ? ` style="aspect-ratio:${im.w}/${im.h}"` : ""}>`).join("")}</div>` : "";
+    wrap.innerHTML = (m.via === "voice" ? `<div class="via">${rec}${ICON.mic} ${m.answer ? "answered" : "spoken"}</div>` : "") + imgs +
+      (m.text || !imgs ? `<div class="msg-user"><div class="bubble">${esc(m.text)}</div></div>` : `<div class="msg-user"></div>`);
+    wrap.querySelectorAll(".msg-imgs img").forEach(loadChatImage);
     const pb = wrap.querySelector(".play-rec");
     if (pb) pb.onclick = () => playRecordings(m.audio);
     msgs.appendChild(wrap);
@@ -1308,7 +1329,7 @@ function renderState() {
   send.classList.toggle("stop", active);
   send.innerHTML = active ? ICON.stop : ICON.send;
   send.title = active ? "Stop (Esc)" : "Send";
-  send.disabled = !active && !$("input").value.trim();
+  send.disabled = !active && !$("input").value.trim() && !(PENDING && PENDING.length);
   $("status-text").textContent = st === "hearing" ? "Hearing you…" : st === "transcribing" ? "Transcribing…" : "";
   const sub = !S.models_ready ? "Loading speech recognition…" :
     S.listening ? "I'm listening. Just start talking." : "Turn on the mic, or type below.";
@@ -1741,12 +1762,76 @@ input.addEventListener("input", () => { SLASH_SEL = 0; updateSlash(); });
 function send() {
   closeMenus();
   const text = input.value.trim();
-  if (!text || !api) return;
+  if ((!text && !PENDING.length) || !api) return;
   input.value = "";
   autosize();
   FOLLOW.toBottom();   // 7.1: sending a typed message jumps to the latest
-  api.send_text(text);
+  if (PENDING.length) {
+    const imgs = PENDING.map((p) => ({ data: p.data, media_type: p.media_type, w: p.w, h: p.h }));
+    PENDING = []; renderAttach();
+    api.send_text(text, imgs);
+  } else api.send_text(text);
 }
+// 9.5: images: paste (Cmd+V), drag and drop, or the attach button; downscaled to 2000 px max side
+var PENDING = [];   // var: renderState() may run before this line
+const IMG_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const IMG_MAX_SIDE = 2000, IMG_MAX_BYTES = 4.5e6;
+function readDataURL(file) { return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); }); }
+function loadImg(url) { return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; }); }
+async function prepImage(file) {
+  const url = await readDataURL(file);
+  const img = await loadImg(url);
+  const w = img.naturalWidth, h = img.naturalHeight, scale = Math.min(1, IMG_MAX_SIDE / Math.max(w, h));
+  if (scale === 1 && IMG_TYPES.includes(file.type) && file.size <= IMG_MAX_BYTES) return { data: url, media_type: file.type, w, h };
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(w * scale)); c.height = Math.max(1, Math.round(h * scale));
+  c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+  let out = file.type === "image/jpeg" ? c.toDataURL("image/jpeg", 0.9) : c.toDataURL("image/png");
+  if (out.length * 0.75 > IMG_MAX_BYTES) out = c.toDataURL("image/jpeg", 0.85);
+  return { data: out, media_type: out.slice(5, out.indexOf(";")), w: c.width, h: c.height };
+}
+async function addImages(files) {
+  const list = [...(files || [])].filter((f) => f && f.type && f.type.startsWith("image/"));
+  for (const f of list) {
+    if (PENDING.length >= 8) { toast({ title: "Up to 8 images per message" }); break; }
+    try { PENDING.push(await prepImage(f)); } catch (e) { toast({ title: "Couldn't read that image", text: String(e && e.message || e) }); }
+  }
+  renderAttach();
+}
+function renderAttach() {
+  const strip = $("attach-strip");
+  strip.innerHTML = PENDING.map((p, i) => `<div class="att"><img src="${p.data}" alt=""><button data-rm="${i}" title="Remove">✕</button></div>`).join("");
+  strip.hidden = !PENDING.length;
+  strip.querySelectorAll("[data-rm]").forEach((b) => b.onclick = () => { PENDING.splice(+b.dataset.rm, 1); renderAttach(); });
+  renderState();
+}
+$("attach-btn").onclick = () => $("attach-file").click();
+$("attach-file").onchange = (e) => { addImages(e.target.files); e.target.value = ""; };
+input.addEventListener("paste", (e) => {
+  const files = [...((e.clipboardData && e.clipboardData.items) || [])].filter((it) => it.kind === "file" && it.type.startsWith("image/")).map((it) => it.getAsFile());
+  if (files.length) { e.preventDefault(); addImages(files); }
+});
+(() => {
+  const comp = document.querySelector(".composer");
+  const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+  document.addEventListener("dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); comp.classList.add("drop"); } });
+  document.addEventListener("dragleave", (e) => { if (!e.relatedTarget) comp.classList.remove("drop"); });
+  document.addEventListener("drop", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault(); comp.classList.remove("drop");   // never let the page navigate to the file
+    addImages(e.dataTransfer.files);
+  });
+})();
+const IMG_CACHE = new Map();
+async function loadChatImage(img) {
+  const f = img.dataset.file;
+  if (!f || !api || !api.chat_image) return;
+  let url = IMG_CACHE.get(f);
+  if (!url) { try { url = await api.chat_image(f); } catch (e) { url = null; } if (url) IMG_CACHE.set(f, url); }
+  if (url) img.src = url; else { img.alt = "image not found"; img.title = "This image isn't on disk any more."; }
+  img.onclick = () => { if (!img.src) return; const d = $("img-view"); d.querySelector("img").src = img.src; d.showModal(); };
+}
+$("img-view").onclick = () => $("img-view").close();
 $("send-btn").onclick = () => {
   if (S.busy || S.state === "speaking") api.stop(); else send();
 };

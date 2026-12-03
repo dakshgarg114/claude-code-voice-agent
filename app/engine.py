@@ -48,6 +48,10 @@ DATA_DIR = paths.DATA_DIR   # "CVA Dev" (dev) or "CVA" (release, 4.10); VOICE_AG
 CHATS_DIR = DATA_DIR / "chats"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 REC_DIR = DATA_DIR / "recordings"          # item 16: <chat_id>/<time>-<id>.flac
+IMAGES_DIR = CHATS_DIR / "images"          # 9.5: <chat_id>/<id>.<ext>, images sent in that chat
+IMAGE_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
+MAX_IMAGES = 8                             # per message
+MAX_IMAGE_BYTES = 5 * 1024 * 1024          # the API's limit per image (the UI downscales to 2000 px first)
 VOCAB_FILE = DATA_DIR / "vocabulary.json"  # item 17: mis-hearing -> correct word
 RUNNING_FILE = DATA_DIR / "running_chats.json"   # 5.4: chats that were working when the app quit
 AGENTS_DIR = DATA_DIR / "agents"           # 4.3: one folder per helper agent (state, transcript, runner)
@@ -449,12 +453,87 @@ class Engine:
             "update": self.update_status(),
         }
 
-    def send_text(self, text: str, via: str = "text", audio: str | None = None):
+    def send_text(self, text: str, via: str = "text", audio: str | None = None, images: list | None = None):
+        """9.5: `images` (typed messages): [{"data": base64 or a data: URL, "media_type": "image/png"}, ...],
+        already downscaled by the UI. They are saved with the chat and sent as image blocks."""
         text = (text or "").strip()
-        if text:
+        stored = self.store_images(self.chat["id"], images) if images else []
+        if text or stored:
             if via in ("text", "voice", "agent"):
                 self.wake_voice()          # 5.2: reload Kokoro while Claude thinks
-            self.loop.call_soon_threadsafe(self.turns.put_nowait, (text, via, audio))
+            item = (text, via, audio, stored) if stored else (text, via, audio)
+            self.loop.call_soon_threadsafe(self.turns.put_nowait, item)
+
+    # ------------------------------------------------------------ 9.5: images in chat
+
+    @staticmethod
+    def store_images(chat_id: str, images: list) -> list:
+        """Decode, check and save images under chats/images/<chat_id>/. Returns
+        [{"file": "<chat_id>/<id>.<ext>", "media_type": ..., "w": ..., "h": ...}]; bad ones are skipped
+        (logged)."""
+        import base64
+        import binascii
+
+        out = []
+        for img in list(images or [])[:MAX_IMAGES]:
+            try:
+                data = str(img.get("data") or "")
+                mt = str(img.get("media_type") or "")
+                if data.startswith("data:"):
+                    head, _, data = data.partition(",")
+                    mt = mt or head[5:].split(";")[0]
+                if mt not in IMAGE_TYPES:
+                    raise ValueError(f"unsupported image type {mt!r}")
+                raw = base64.b64decode(data, validate=True)
+                if not raw or len(raw) > MAX_IMAGE_BYTES:
+                    raise ValueError(f"image is {len(raw)} bytes (max {MAX_IMAGE_BYTES})")
+                real = _sniff_image(raw)        # the API refuses a media type that doesn't match the bytes
+                if real is None:
+                    raise ValueError("not a PNG, JPEG, GIF or WebP image")
+                mt = real
+                folder = IMAGES_DIR / str(chat_id)
+                folder.mkdir(parents=True, exist_ok=True)
+                name = f"{uuid.uuid4().hex[:12]}.{IMAGE_TYPES[mt]}"
+                (folder / name).write_bytes(raw)
+                rec = {"file": f"{chat_id}/{name}", "media_type": mt}
+                for k in ("w", "h"):
+                    if isinstance(img.get(k), (int, float)):
+                        rec[k] = int(img[k])
+                out.append(rec)
+            except (ValueError, TypeError, AttributeError, binascii.Error, OSError) as e:
+                print(f"image skipped: {e}", file=sys.stderr, flush=True)
+        return out
+
+    @staticmethod
+    def image_path(rel: str) -> Path | None:
+        """chats/images/<chat_id>/<file>, refusing anything that escapes the images folder."""
+        try:
+            p = (IMAGES_DIR / str(rel)).resolve()
+            p.relative_to(IMAGES_DIR.resolve())
+        except (ValueError, OSError):
+            return None
+        return p if p.is_file() else None
+
+    def image_data_url(self, rel: str) -> str | None:
+        """A stored chat image as a data: URL the page can show."""
+        import base64
+
+        p = self.image_path(rel)
+        if p is None:
+            return None
+        mt = next((k for k, v in IMAGE_TYPES.items() if v == p.suffix.lstrip(".")), "image/png")
+        return f"data:{mt};base64," + base64.b64encode(p.read_bytes()).decode()
+
+    def _image_blocks(self, images: list) -> list:
+        import base64
+
+        blocks = []
+        for im in images or []:
+            p = self.image_path(im.get("file", ""))
+            if p is not None:
+                blocks.append({"type": "image", "source": {"type": "base64", "media_type": im["media_type"],
+                                                           "data": base64.b64encode(p.read_bytes()).decode()}})
+        return blocks
 
     def send_background(self, text: str, notify: bool = False, chat_id: str | None = None):
         """R1: deliver a helper result / failure / message to the orchestrator without showing it in
@@ -601,6 +680,9 @@ class Engine:
         rec = REC_DIR / chat_id
         if rec.is_dir() and rec.parent == REC_DIR:
             shutil.rmtree(rec, ignore_errors=True)
+        imgs = IMAGES_DIR / chat_id          # 9.5
+        if imgs.is_dir() and imgs.parent == IMAGES_DIR:
+            shutil.rmtree(imgs, ignore_errors=True)
         sess = self.session_of(chat_id)
         if sess is self.active:
             self.new_chat()
@@ -1608,7 +1690,8 @@ class Engine:
 
     async def _turn_worker(self):
         while True:
-            text, via, audio = await self.turns.get()
+            first = await self.turns.get()
+            text, via, audio = first[:3]
             audios = [audio] if audio else []
             if self.prompts and via == "voice":     # a popup is open: this is its answer
                 self._add_message({"role": "user", "text": text, "via": via, "answer": True,
@@ -1618,20 +1701,22 @@ class Engine:
             if via in BACKGROUND_VIAS and self.busy:   # agent reports wait, never interrupt
                 self.loop.create_task(self._requeue_when_idle(text, via, audio))
                 continue
-            items = [(text, via, audio)]
+            items = [first]
             while not self.turns.empty():          # merge anything that arrived at the same moment
                 items.append(self.turns.get_nowait())
             user = [i for i in items if i[1] not in BACKGROUND_VIAS]
             bg = [i for i in items if i[1] in BACKGROUND_VIAS]
             audios = [a for i in user for a in ([i[2]] if i[2] else [])]
-            if len(user) == 1 and not bg:
+            images = [im for i in user for im in (i[3] if len(i) > 3 else [])]     # 9.5
+            if len(user) == 1 and not bg and not images:
                 slash = self._slash(user[0][0])
                 if slash and await self._run_slash(slash[0], slash[1], user[0][1]):
                     continue
             if user:
                 # the user is talking: background updates ride along as hidden context
                 context = "\n".join(i[0] for i in bg)
-                await self._run_turn(" ".join(i[0] for i in user), user[-1][1], audios, context=context)
+                await self._run_turn(" ".join(i[0] for i in user if i[0]), user[-1][1], audios, context=context,
+                                     images=images)
             else:
                 mode = "notify" if any(i[1] == "agent" for i in bg) else "background"
                 await self._run_turn("\n".join(i[0] for i in bg), "agent", [], mode=mode)
@@ -1649,7 +1734,7 @@ class Engine:
         self.turns.put_nowait(item)
 
     async def _run_turn(self, text: str, via: str, audios: list | None = None, context: str = "",
-                        mode: str = "user"):
+                        mode: str = "user", images: list | None = None):
         """Send a user message. Doesn't wait for the reply: the reader handles everything that comes
         back, and the ResultMessage ends the turn. A message sent while Claude is still working
         interrupts the current turn first, then Claude continues with the new input (same session,
@@ -1657,15 +1742,16 @@ class Engine:
         hidden = mode != "user"
         if not hidden and not any(m.get("role") == "user" and not m.get("hidden")
                                   for m in self.chat["messages"]):
-            self.chat["title"] = text[:60] + ("…" if len(text) > 60 else "")
+            self.chat["title"] = (text[:60] + ("…" if len(text) > 60 else "")) if text else "Image"
         if context:   # R1: background updates that arrived with this message (stored, never shown)
             self._add_message({"role": "user", "text": context, "via": "agent", "hidden": True,
                                "background": True})
         self._add_message({"role": "user", "text": text, "via": via, "audio": audios or [],
+                           **({"images": images} if images else {}),
                            **({"hidden": True, "background": mode == "background"} if hidden else {})})
         query = text
         self.last_query = (text, mode)
-        slash = self._slash(text) if not hidden else None
+        slash = self._slash(text) if not hidden and not images else None
         if slash and slash[0] in ("cost",):           # 5.6: /usage is Claude Code's name for /cost
             slash = ("usage", slash[1])
             query = "/usage" + (f" {slash[1]}" if slash[1] else "")
@@ -1688,7 +1774,14 @@ class Engine:
                 except asyncio.TimeoutError:
                     self._end_turn()
             self._begin_turn(mode)
-            await client.query(query)
+            if images:                 # 9.5: image blocks first, then the text, in one user message
+                blocks = self._image_blocks(images) + ([{"type": "text", "text": query}] if query.strip() else [])
+
+                async def one_message():
+                    yield {"type": "user", "message": {"role": "user", "content": blocks}, "parent_tool_use_id": None}
+                await client.query(one_message())
+            else:
+                await client.query(query)
         except Exception as e:
             traceback.print_exc()
             self._add_message({"role": "assistant", "kind": "error", "text": str(e)})
@@ -2544,6 +2637,19 @@ def _k(n) -> str:
     except (TypeError, ValueError):
         return str(n)
     return f"{n / 1000:.1f}k" if n >= 1000 else str(n)
+
+
+def _sniff_image(raw: bytes) -> str | None:
+    """9.5: the image type from its first bytes."""
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if raw[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp"
+    return None
 
 
 BACKGROUND_VIAS = ("agent", "background")   # R1: turns that come from helper agents, not the user
