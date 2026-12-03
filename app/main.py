@@ -172,6 +172,37 @@ class Api:
             subprocess.Popen(["open", url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL)
 
+    # 10.7: Settings > Feedback
+    def feedback_info(self):
+        import app_info
+        return {"email": bool(app_info.FEEDBACK_EMAIL), "kinds": list(app_info.FEEDBACK_KINDS)}
+
+    def feedback_diagnostics(self):
+        import app_info
+        d = app_info.diagnostics()
+        return {**d, "text": app_info.diagnostics_text(d)}
+
+    def feedback_send(self, via, kind, text, include_diag=False):
+        """Open a pre-filled GitHub issue in the browser, or the mail app. Nothing is sent by CVA itself."""
+        import subprocess
+        import app_info
+        if not str(text or "").strip():
+            return {"ok": False, "error": "Write something first."}
+        diag = app_info.diagnostics() if include_diag else None
+        if via == "email":
+            url = app_info.feedback_mailto(str(kind), str(text), diag)
+            if not url:
+                return {"ok": False, "error": "Email isn't set up in this version."}
+        else:
+            url = app_info.feedback_github_url(str(kind), str(text), diag)
+        opener = getattr(self, "_feedback_opener", None)    # tests replace this (nothing opens)
+        if opener:
+            opener(url)
+        else:
+            subprocess.Popen(["open", url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        return {"ok": True, "via": "email" if via == "email" else "github", "length": len(url)}
+
     # 7.3: updates
     def update_status(self):
         return self._engine.update_status()

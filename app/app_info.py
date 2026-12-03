@@ -210,3 +210,107 @@ def icon_data_url() -> str:
                 data = b""
     _ICON_URL = ("data:image/png;base64," + base64.b64encode(data).decode()) if data else ""
     return _ICON_URL
+
+
+# ------------------------------------------------------------------ 10.7: Settings > Feedback
+
+FEEDBACK_EMAIL = ""      # the orchestrator fills this in once the user confirms the address; empty hides "Send via email"
+FEEDBACK_KINDS = ("Bug", "Idea", "Other")
+ISSUE_URL_MAX = 7000     # keep the pre-filled GitHub URL comfortably under browser/GitHub limits
+
+
+def redact(text: str) -> str:
+    """Home folder paths and the user name out of diagnostics."""
+    home = str(Path.home())
+    user = Path.home().name
+    text = (text or "").replace(home, "~")
+    if user and len(user) >= 3:
+        import re
+        text = re.sub(rf"(?<![A-Za-z0-9]){re.escape(user)}(?![A-Za-z0-9])", "<user>", text)
+    return text
+
+
+def mac_model() -> str:
+    try:
+        p = subprocess.run(["sysctl", "-n", "hw.model"], capture_output=True, text=True, timeout=3,
+                           stdin=subprocess.DEVNULL)
+        return p.stdout.strip() or "?"
+    except (OSError, subprocess.SubprocessError):
+        return "?"
+
+
+def log_tail(n: int = 50, path=None) -> list[str]:
+    p = Path(path or LOG_FILE)
+    try:
+        with open(p, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - 64 * 1024))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+    return [redact(x)[:400] for x in lines[-n:]]
+
+
+def diagnostics(log_lines: int = 50, log_path=None) -> dict:
+    import platform
+    return {"version": f"{APP_VERSION} (build {build_number()})" + ("" if RELEASE else ", from source"),
+            "macos": platform.mac_ver()[0] or "?", "model": mac_model(), "arch": platform.machine(),
+            "log": log_tail(log_lines, log_path)}
+
+
+def diagnostics_text(d: dict, log_lines: int | None = None) -> str:
+    lines = d.get("log") or []
+    if log_lines is not None:
+        lines = lines[-log_lines:] if log_lines > 0 else []
+    out = [f"- CVA {d.get('version')}", f"- macOS {d.get('macos')}, {d.get('model')} ({d.get('arch')})"]
+    if lines:
+        out += ["", f"Last {len(lines)} log lines (home paths removed):", "```", *lines, "```"]
+    return "\n".join(out)
+
+
+def feedback_body(kind: str, text: str, diag: dict | None, log_lines: int | None = None) -> str:
+    body = (text or "").strip() or "(no text)"
+    parts = [body]
+    if diag:
+        parts += ["", "---", "Diagnostics:", diagnostics_text(diag, log_lines)]
+    parts += ["", f"_Sent from CVA's Feedback tab ({kind})._"]
+    return "\n".join(parts)
+
+
+def feedback_title(kind: str, text: str) -> str:
+    first = " ".join((text or "").strip().split())[:70] or "Feedback"
+    return f"[{kind}] {first}"
+
+
+def feedback_github_url(kind: str, text: str, diag: dict | None = None) -> str:
+    """A pre-filled new-issue URL; log lines are dropped (oldest first) until it's short enough."""
+    from urllib.parse import urlencode
+    kind = kind if kind in FEEDBACK_KINDS else "Other"
+    base = f"{paths.GITHUB_REPO}/issues/new?"
+    n = len((diag or {}).get("log") or [])
+    while True:
+        q = {"title": feedback_title(kind, text), "body": feedback_body(kind, text, diag, n if diag else None)}
+        if kind == "Bug":
+            q["labels"] = "bug"
+        url = base + urlencode(q)
+        if len(url) <= ISSUE_URL_MAX or n <= 0:
+            break
+        n = max(0, n - 5)
+    body = q["body"]
+    while len(url) > ISSUE_URL_MAX and len(body) > 200:     # very long text: cut it until it fits
+        body = body[:len(body) - max(50, (len(url) - ISSUE_URL_MAX) // 3)]
+        q["body"] = body + "\n…(cut)"
+        url = base + urlencode(q)
+    return url
+
+
+def feedback_mailto(kind: str, text: str, diag: dict | None = None, email: str | None = None) -> str | None:
+    from urllib.parse import quote
+    email = FEEDBACK_EMAIL if email is None else email
+    if not email:
+        return None
+    kind = kind if kind in FEEDBACK_KINDS else "Other"
+    subject = f"CVA feedback: {feedback_title(kind, text)}"
+    body = feedback_body(kind, text, diag, 30 if diag else None)
+    return f"mailto:{email}?subject={quote(subject)}&body={quote(body)}"

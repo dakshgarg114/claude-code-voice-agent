@@ -340,6 +340,18 @@ dialog::backdrop { background: rgba(20, 18, 15, .35); }
 #settings { width: min(640px, 94vw); }
 .dlg-body { min-height: 300px; }
 .field.disabled .label { opacity: .6; }
+.fb-panel { padding: 4px 2px 10px; }
+.fb-kinds { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 10px; margin: 6px 0 10px; }
+.fb-kinds button { font-size: 12.5px; padding: 4px 14px; border-radius: 8px; color: var(--text-2); }
+.fb-kinds button.on { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+.fb-panel textarea { width: 100%; box-sizing: border-box; min-height: 150px; font: inherit; font-size: 13px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); resize: vertical; }
+.fb-diag { display: block; font-size: 13px; color: var(--text-2); margin: 10px 0 4px; }
+.fb-diag small { color: var(--text-3); }
+.fb-diag a { color: var(--accent); margin-left: 4px; }
+.fb-preview { max-height: 180px; overflow: auto; font: 11px/1.4 ui-monospace, Menlo, monospace; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px; white-space: pre-wrap; word-break: break-all; color: var(--text-2); }
+.fb-bar { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+.fb-msg { flex: 1; font-size: 12px; color: var(--text-3); }
+.fb-bar .btn.primary { background: var(--accent); color: var(--accent-text); border-color: transparent; }
 .cw-field { flex-wrap: wrap; }
 .cw-box { flex-basis: 100%; margin-top: 8px; }
 .cw-add { display: flex; gap: 6px; }
@@ -726,7 +738,7 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
   <div class="stabs" id="stabs" role="tablist">
     <button data-stab="general" class="on">General</button><button data-stab="audio">Audio</button><button data-stab="models">Models</button>
     <button data-stab="recording">Recording</button><button data-stab="permissions">Permissions &amp; Security</button>
-    <button data-stab="tools">Tools</button><button data-stab="context">Context</button><button data-stab="advanced">Advanced</button><button data-stab="about">About</button>
+    <button data-stab="tools">Tools</button><button data-stab="context">Context</button><button data-stab="advanced">Advanced</button><button data-stab="feedback">Feedback</button><button data-stab="about">About</button>
   </div>
   <div class="dlg-body">
     <div class="field" data-tab="general">
@@ -910,6 +922,14 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
     </div>
     <div class="models-panel" data-tab="models" id="models-panel"></div>
     <div class="tools-panel" data-tab="tools" id="tools-panel"><div class="empty-list">Loading the tools…</div></div>
+    <div class="fb-panel" data-tab="feedback" id="fb-panel">
+      <div class="tp-note">Found a bug or have an idea? Write it here. CVA opens a pre-filled GitHub issue in your browser (or an email), so you can check it before anything is sent.</div>
+      <div class="fb-kinds" id="fb-kinds" role="radiogroup"><button data-fb-kind="Bug" class="on">Bug</button><button data-fb-kind="Idea">Idea</button><button data-fb-kind="Other">Other</button></div>
+      <textarea id="fb-text" placeholder="What happened, or what would you like CVA to do?"></textarea>
+      <label class="fb-diag"><input type="checkbox" id="fb-diag"> Include diagnostics <small>(app version, macOS, Mac model, the last 50 log lines with home paths removed)</small> <a href="#" id="fb-diag-show">Review</a></label>
+      <pre class="fb-preview" id="fb-preview" hidden></pre>
+      <div class="fb-bar"><span class="fb-msg" id="fb-msg"></span><button class="btn" id="fb-email" hidden>Send via email</button><button class="btn primary" id="fb-github">Send via GitHub</button></div>
+    </div>
     <div class="about-panel" data-tab="about" id="about-panel">
       <div class="about-head"><img alt="" class="about-icon" id="about-icon"><div><b id="about-name">CVA</b><small id="about-ver"></small></div></div>
       <h4>About me</h4>
@@ -2078,7 +2098,7 @@ function enhanceSelect(sel, opts = {}) {
 document.querySelectorAll("#settings .dlg-body select").forEach((sel) => enhanceSelect(sel));
 document.querySelector("#settings .dlg-body").addEventListener("scroll", closeCSelect);
 // 5.8: settings tabs
-const SET_TABS = ["general", "audio", "models", "recording", "permissions", "tools", "context", "advanced", "about"];
+const SET_TABS = ["general", "audio", "models", "recording", "permissions", "tools", "context", "advanced", "feedback", "about"];
 let SET_TAB = (() => { try { const t = localStorage.getItem("cva-settings-tab"); return SET_TABS.includes(t) ? t : "general"; } catch (e) { return "general"; } })();
 function showSettingsTab(tab) {
   if (!SET_TABS.includes(tab)) tab = "general";
@@ -2089,11 +2109,43 @@ function showSettingsTab(tab) {
   if (tab === "tools") { loadTools(); if (api && api.refresh_tools) loadTools(true); }   // 6.7: cached first, then fresh status
   if (tab === "audio") { fillDevices(); fillCustomWords(); }
   if (tab === "general") fillNotch();
+  if (tab === "feedback") fillFeedback();
   if (tab === "context") fillContext();
   if (tab === "about") fillAbout();
   if (tab === "models" && window.renderModels) renderModels($("models-panel"));
 }
 function modelsTabOpen() { return $("settings").open && !$("models-panel").classList.contains("off-tab"); }
+// 10.7: Settings > Feedback
+let FB_KIND = "Bug";
+async function fillFeedback() {
+  if (window.__PHONE) {
+    $("fb-msg").textContent = "Send feedback from the Mac (Settings > Feedback).";
+    $("fb-github").hidden = $("fb-email").hidden = true; return;
+  }
+  if (!api || !api.feedback_info) return;
+  const f = await api.feedback_info() || {};
+  $("fb-email").hidden = !f.email;
+}
+document.querySelectorAll("[data-fb-kind]").forEach((b) => b.onclick = () => {
+  FB_KIND = b.dataset.fbKind;
+  document.querySelectorAll("[data-fb-kind]").forEach((x) => x.classList.toggle("on", x === b));
+});
+$("fb-diag-show").onclick = async (e) => {
+  e.preventDefault();
+  const pre = $("fb-preview");
+  if (!pre.hidden) { pre.hidden = true; $("fb-diag-show").textContent = "Review"; return; }
+  const d = await api.feedback_diagnostics();
+  pre.textContent = (d && d.text) || "(nothing)"; pre.hidden = false; $("fb-diag-show").textContent = "Hide";
+};
+async function sendFeedback(via) {
+  const t = $("fb-text").value.trim();
+  if (!t) { $("fb-msg").textContent = "Write something first."; $("fb-text").focus(); return; }
+  const r = await api.feedback_send(via, FB_KIND, t, $("fb-diag").checked);
+  $("fb-msg").textContent = r && r.ok ? (via === "email" ? "Opened your mail app. Check it and press Send." : "Opened GitHub in your browser. Check it and submit.") : ((r && r.error) || "That didn't work.");
+}
+$("fb-github").onclick = () => sendFeedback("github");
+$("fb-email").onclick = () => sendFeedback("email");
+
 // 9.3: Settings > About
 let ABOUT = null;
 async function fillAbout() {

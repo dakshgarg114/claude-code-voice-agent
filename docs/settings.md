@@ -84,6 +84,14 @@ researcher, reviewer: marked "built in", with **Reset to default**, and **Add to
 - **Running chats at once:** how many chats keep a live Claude Code session (default 3); idle ones give theirs
   up first.
 
+## Feedback
+Write a bug report or an idea: pick **Bug**, **Idea** or **Other**, type it, and optionally tick **Include
+diagnostics** (app version and build, macOS version, Mac model, the last 50 lines of the log with your home
+folder paths removed; **Review** shows exactly what's added). **Send via GitHub** opens a pre-filled new issue
+in your browser (long logs are trimmed to keep the link short); nothing is sent until you submit it there.
+**Send via email** (shown only when the app has a feedback address) opens your mail app with the subject and
+body filled in.
+
 ## About
 Who made CVA and why, links to [dakshgarg.dev](https://dakshgarg.dev) and the GitHub repo (they open in your
 browser), why CVA exists, the version, build number and license, and **Run setup again**.

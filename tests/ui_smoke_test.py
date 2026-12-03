@@ -366,7 +366,7 @@ R5_SETTINGS_JS = r"""
   openSettings("general");
   const vis = () => [...document.querySelectorAll("#settings .dlg-body [data-tab]")].filter((f) => !f.classList.contains("off-tab") && f.offsetParent !== null);
   const has = (id) => vis().some((f) => f.querySelector("#" + id));
-  out.tabs = [...document.querySelectorAll("#stabs [data-stab]")].map((b) => b.textContent).join("|") === "General|Audio|Models|Recording|Permissions & Security|Tools|Context|Advanced|About";   // 8.1: Context, 9.3: About, 10.3: Models
+  out.tabs = [...document.querySelectorAll("#stabs [data-stab]")].map((b) => b.textContent).join("|") === "General|Audio|Models|Recording|Permissions & Security|Tools|Context|Advanced|Feedback|About";   // 8.1: Context, 9.3: About, 10.3: Models, 10.7: Feedback
   out.general = has("set-speak") && has("set-mode") && has("set-folder") && !has("set-barge");
   showSettingsTab("audio");
   out.audio = has("set-barge") && has("set-aec") && has("set-silence") && has("set-smart") && has("set-live") && has("set-noise") && has("set-devices") && !has("set-speak");
@@ -523,7 +523,7 @@ def round6_checks(win, engine):
         return {"js_error": str(e)[:300]}
 
 
-def round10_checks(win, engine):
+def round10_checks(win, engine, api=None):
     """10.3 Models tab (10.4-10.7 add their checks here too). The engine's model methods are stubbed."""
     out = {}
     js = win.evaluate_js
@@ -581,6 +581,22 @@ def round10_checks(win, engine):
         time.sleep(0.8)
         out["notch_toggle"] = js('document.getElementById("set-notch").disabled') == (not has) and \
             ("Needs a Mac with a notch" in js('document.getElementById("set-notch-note").textContent')) == (not has)
+        js('showSettingsTab("general"); document.getElementById("settings").close()')
+        # 10.7 Feedback tab (the opener is stubbed: nothing opens)
+        opened = []
+        if api is not None:
+            api._feedback_opener = opened.append
+        js('openSettings("feedback")')
+        time.sleep(0.8)
+        out["fb_tab"] = js('!document.getElementById("fb-panel").classList.contains("off-tab") && document.getElementById("fb-email").hidden && !document.getElementById("fb-github").hidden')
+        js('document.querySelector(\'[data-fb-kind="Idea"]\').click()')
+        js('document.getElementById("fb-diag-show").click()')
+        time.sleep(1.0)
+        out["fb_review"] = js('!document.getElementById("fb-preview").hidden && document.getElementById("fb-preview").textContent.includes("- CVA ")')
+        js('document.getElementById("fb-text").value = "Please add a dark mode for the notch"; document.getElementById("fb-diag").checked = true; document.getElementById("fb-github").click()')
+        time.sleep(1.0)
+        out["fb_send"] = len(opened) == 1 and opened[0].startswith("https://github.com/") and "%5BIdea%5D" in opened[0] \
+            and "Opened GitHub" in js('document.getElementById("fb-msg").textContent')
         js('showSettingsTab("general"); document.getElementById("settings").close()')
         # 10.4 Custom Words: Add -> chip, ✕ -> gone (the real engine, temp data dir)
         js('openSettings("audio")')
@@ -779,7 +795,7 @@ def main():
         print("ROUND 8:", json.dumps(r8), flush=True)
         r9 = round9_checks(win, engine)
         print("ROUND 9:", json.dumps(r9), flush=True)
-        r10 = round10_checks(win, engine)
+        r10 = round10_checks(win, engine, api)
         print("ROUND 10:", json.dumps(r10), flush=True)
         result["fail"] = [k for k, v in lib.items() if v is not True]
         result["fail"] += [f"round4.{k}" for k, v in r4.items() if v is not True]

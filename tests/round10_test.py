@@ -482,7 +482,53 @@ def group_notch():
           and "def notch_info" in main and "n.on_event(ev)" in main and "NotchWidget(engine" in main)
 
 
-GROUPS = {"notch": group_notch, "fillers": group_fillers, "fillers_audio": group_fillers_audio, "words": group_words, "about": group_about, "agents": group_agents, "models": group_models, "models_engine": group_models_engine}
+# ------------------------------------------------------------------ 10.7 Feedback
+
+def group_feedback():
+    from urllib.parse import parse_qs, urlsplit, unquote
+    import app_info as A
+    home = str(Path.home())
+    check("10.7 FEEDBACK_EMAIL is left empty (the orchestrator fills it in)", A.FEEDBACK_EMAIL == "")
+    check("10.7 redact removes home paths", home not in A.redact(f"open {home}/Library/Logs/CVA.log") and
+          "~/Library/Logs/CVA.log" in A.redact(f"open {home}/Library/Logs/CVA.log"))
+    log = DATA / "cva.log"
+    log.write_text("\n".join(f"line {i} {home}/Desktop/x.py " + "y" * 150 for i in range(200)) + "\n")
+    d = A.diagnostics(50, log)
+    check("10.7 diagnostics: version, macOS, model, last 50 log lines redacted",
+          d["version"] and d["macos"] and d["model"] and len(d["log"]) == 50 and d["log"][-1].startswith("line 199")
+          and not any(home in x for x in d["log"]))
+    url = A.feedback_github_url("Bug", "The mic stops after a while\nSteps: ...", d)
+    q = parse_qs(urlsplit(url).query)
+    check("10.7 GitHub URL: new issue, title, body, bug label, short enough", url.startswith(
+        "https://github.com/dakshgarg114/claude-code-voice-agent/issues/new?") and q["title"] == ["[Bug] The mic stops after a while Steps: ..."]
+          and "The mic stops" in q["body"][0] and q["labels"] == ["bug"] and len(url) <= A.ISSUE_URL_MAX, len(url))
+    check("10.7 long logs are trimmed to fit (the newest lines kept)", "line 199" in q["body"][0] and "line 150" not in q["body"][0])
+    huge = A.feedback_github_url("Idea", "x " * 9000)
+    check("10.7 very long text is cut to fit", len(huge) <= A.ISSUE_URL_MAX + 50 and "labels" not in huge)
+    check("10.7 no email address: no mailto", A.feedback_mailto("Bug", "hi") is None)
+    m = A.feedback_mailto("Idea", "Add a dark notch", None, email="me@example.com")
+    check("10.7 mailto with subject and body", m.startswith("mailto:me@example.com?subject=") and
+          "CVA feedback: [Idea] Add a dark notch" in unquote(m) and "body=" in m)
+    import main as M
+    api = M.Api()
+    opened = []
+    api._feedback_opener = opened.append
+    r1 = api.feedback_send("github", "Bug", "Broken", False)
+    r2 = api.feedback_send("email", "Bug", "Broken", False)
+    r3 = api.feedback_send("github", "Bug", "  ", False)
+    check("10.7 Api: opens the GitHub URL; email refused while unset; empty text refused",
+          r1["ok"] and opened and opened[0].startswith("https://github.com/") and not r2["ok"] and not r3["ok"]
+          and len(opened) == 1)
+    ui = (ROOT / "app" / "ui" / "index.html").read_text()
+    check("10.7 Feedback tab: type, text, diagnostics + review, GitHub and (hidden) email buttons",
+          'data-stab="feedback"' in ui and all(f'data-fb-kind="{k}"' in ui for k in ("Bug", "Idea", "Other"))
+          and 'id="fb-diag"' in ui and 'id="fb-diag-show"' in ui and 'id="fb-github"' in ui and 'id="fb-email" hidden' in ui)
+    tpl = ROOT / ".github" / "ISSUE_TEMPLATE" / "feedback.md"
+    check("10.7 feedback issue template, no workflows added", tpl.exists() and "name: Feedback" in tpl.read_text()
+          and not (ROOT / ".github" / "workflows").exists())
+
+
+GROUPS = {"feedback": group_feedback, "notch": group_notch, "fillers": group_fillers, "fillers_audio": group_fillers_audio, "words": group_words, "about": group_about, "agents": group_agents, "models": group_models, "models_engine": group_models_engine}
 
 
 def main():
