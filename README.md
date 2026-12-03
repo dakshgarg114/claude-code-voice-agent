@@ -99,6 +99,30 @@ curl -fsSL https://raw.githubusercontent.com/dakshgarg114/claude-code-voice-agen
 
 ## Install
 
+### Install in 1 minute
+
+You need a Mac with Apple silicon (M1 or newer), macOS 13 or later, and a Claude Pro or Max plan (or an
+Anthropic API key).
+
+1. Open **Terminal** (press ⌘ Space, type "Terminal", press Return), paste this line and press Return:
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/dakshgarg114/claude-code-voice-agent/main/install.sh | bash
+   ```
+2. CVA opens by itself. Follow the short setup: sign in to Claude, allow the microphone, download the speech
+   models (about 2.9 GB, once), say something to test, and pick voice or typing.
+3. Talk to it.
+
+**Downloaded the DMG instead?** Drag CVA to Applications and open it. If macOS says **"CVA" Not Opened**,
+that's because CVA isn't notarized by Apple (it's a free open-source app). Click **Done** (not "Move to
+Trash"), then:
+1. open **System Settings** (Apple menu) > **Privacy & Security**;
+2. scroll down to the line that says *"CVA" was blocked to protect your Mac* and click **Open Anyway**;
+3. click **Open Anyway** again in the dialog and confirm with your password or Touch ID.
+
+You only do this once. The Terminal install above skips this step entirely.
+
+The details of each way to install follow.
+
 ### a) One line in Terminal (recommended)
 
 ```bash
@@ -160,16 +184,21 @@ app. More in [Development](#development).
 
 ### First run
 
-A setup wizard walks you through it, and you can run it again later from **Settings > General > Setup**:
+A short setup walks you through it. Every step can be skipped, and you can run it again from
+**Settings > About > Run setup again**:
 
-1. **Workspace folder:** where the orchestrator works (default `~/Desktop/Orchestrator`). It gets a
-   `CLAUDE.md`, `.claude/agents` and `.claude/skills`; existing files are never overwritten.
-2. **Speech models:** downloads Parakeet (speech recognition) and Kokoro (the voice), about 2.9 GB, once.
-3. **Permissions and sign-in:** the microphone (macOS asks for **CVA** the first time the mic turns on) and
-   your Claude Code sign-in (**Sign in** opens a Terminal window that opens your browser).
-4. **Voice test:** say a sentence and hear a short reply.
-5. **Settings:** a few switches to start with (speak replies, mic on at launch, barge-in, smart end of turn,
-   recordings, full access, auto-approve helpers).
+1. **Welcome:** what CVA is.
+2. **Claude sign-in:** checks whether Claude Code is signed in; **Sign in** opens a Terminal window that opens
+   your browser, and the page updates by itself when you're done.
+3. **Permissions:** Microphone (needed), plus Accessibility and Screen Recording (only for the optional screen
+   control). Each has a status dot and a **Grant** button that opens the right System Settings page; the
+   page re-checks by itself.
+4. **Models:** downloads Parakeet (speech recognition, 2.5 GB) and Kokoro (the voice, 0.4 GB) with progress
+   bars and **Retry**; voice detection is included in the app.
+5. **Test:** a mic level meter, your words as you speak, and **Play test voice**.
+6. **Finish:** voice or typing mode and the workspace folder (default `~/Desktop/Orchestrator`; it gets a
+   `CLAUDE.md` and `.claude/`, and existing files are never overwritten). More options (speak replies, mic
+   at launch, barge-in, full access, ...) are one click away.
 
 ## Updating
 

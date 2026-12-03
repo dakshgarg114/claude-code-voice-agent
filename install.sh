@@ -320,8 +320,8 @@ do_install() {
   if [ "$DO_OPEN" = 1 ]; then
     step "Opening CVA"
     open "$dest" || warn "Couldn't open it. Open $dest yourself."
-    info "The first launch runs a short setup: Claude sign-in check, model download (about 3 GB, once),"
-    info "microphone permission and a voice test."
+    info "The first launch runs a short setup: sign in to Claude, allow the microphone, download the"
+    info "speech models (about 2.9 GB, once), test your voice, pick voice or typing. Any step can be skipped."
   else
     info "Open it with: open \"$dest\""
   fi

@@ -349,6 +349,12 @@ class Api:
     def wizard_download(self, model_id):
         return self._wiz().download(model_id)
 
+    def wizard_open_pane(self, kind="mic"):       # 9.4: Grant (mic / accessibility / screen)
+        return self._wiz().open_pane(str(kind))
+
+    def wizard_play_voice(self):                  # 9.4: Play test voice
+        return self._wiz().play_voice()
+
     def wizard_open_mic_settings(self):
         return self._wiz().open_mic_settings()
 

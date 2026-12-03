@@ -213,7 +213,70 @@ def group_about():
           and '"about_info"' in (ROOT / "app" / "web_server.py").read_text())
 
 
-GROUPS = {"mcp": group_mcp, "safeio": group_safeio, "slim": group_slim, "about": group_about}
+# ------------------------------------------------------------------ 9.4 first-run setup
+
+def group_setup():
+    import setup_wizard as W
+
+    class Eng:
+        def __init__(self):
+            self.settings = {"cwd": str(DATA / "ws"), "mode": "voice"}
+            self.models_ready, self.listening, self.utterance_hook, self.modes, self.mics = True, False, None, [], []
+
+        def update_settings(self, ch):
+            self.settings.update(ch)
+            return self.settings
+
+        def set_mode(self, m):
+            self.modes.append(m)
+            self.settings["mode"] = m
+            return self.settings
+
+        def set_listening(self, on):
+            self.mics.append(on)
+    e, opened, spoken = Eng(), [], []
+    wz = W.SetupWizard(e, downloader=lambda r, p: None, is_cached=lambda r: "parakeet" in r, opener=opened.append,
+                       speak=spoken.append, claude_status=lambda: {"logged_in": True},
+                       perm_status=lambda: {"mic": "authorized", "accessibility": False, "screen": None})
+    st = wz.state(True)
+    ids = [m["id"] for m in st["models"]]
+    check("9.4 state: permissions (mic, accessibility, screen) and mode", st["permissions"] ==
+          {"mic": "authorized", "accessibility": False, "screen": None} and st["mic"] == "authorized" and st["mode"] == "voice")
+    vad = st["models"][-1]
+    check("9.4 models: Parakeet, Kokoro, then the bundled voice detection (done, with its size)",
+          ids == ["stt", "tts", "vad"] and vad["bundled"] and vad["status"] == "done" and vad["total"] > 100_000, st["models"])
+    wz.open_pane("accessibility")
+    wz.open_pane("screen")
+    wz.open_pane("bogus")
+    check("9.4 Grant opens the right System Settings pane", [o[1] for o in opened] ==
+          [W.PANES["accessibility"], W.PANES["screen"], W.PANES["mic"]], opened)
+    r = wz.play_voice()
+    check("9.4 Play test voice needs the voice model first (plain words)", not r["ok"] and "voice model" in r["error"]
+          and not spoken, r)
+    wz.models.is_cached = lambda r: True
+    wz.models.refresh()
+    r = wz.play_voice()
+    check("9.4 Play test voice speaks the test sentence", r["ok"] and spoken == [W.TEST_VOICE], (r, spoken))
+    out = wz.finish({"mode": "typing", "auto_listen": True, "mute": False})
+    check("9.4 finish: typing mode is applied and the mic stays closed", out["setup_completed"] and e.modes == ["typing"]
+          and e.mics == [], (e.modes, e.mics))
+    e2 = Eng()
+    wz2 = W.SetupWizard(e2, claude_status=lambda: {"logged_in": None}, perm_status=lambda: {"mic": "unknown"})
+    wz2.finish({"auto_listen": True})
+    check("9.4 finish without a mode keeps voice and opens the mic when wanted", e2.modes == [] and e2.mics == [True])
+    msgs = [W.friendly_error(OSError("Max retries exceeded with url (Caused by NameResolutionError)")),
+            W.friendly_error(OSError(28, "No space left on device")), W.friendly_error(RuntimeError("weird"))]
+    check("9.4 download errors in plain words", "internet connection" in msgs[0] and "disk space" in msgs[1]
+          and msgs[2].startswith("The download didn't finish. Press Retry."), msgs)
+    js = (ROOT / "app" / "ui" / "wizard.js").read_text()
+    check("9.4 wizard has the six agreed steps and Skip setup",
+          '["Welcome", "Claude sign-in", "Permissions", "Models", "Test", "Finish"]' in js and "skip-all" in js)
+    readme = (ROOT / "README.md").read_text()
+    check("9.4 README: Install in 1 minute with the Open Anyway steps", "### Install in 1 minute" in readme
+          and "Open Anyway" in readme.split("### Install in 1 minute")[1].split("### a)")[0])
+
+
+GROUPS = {"mcp": group_mcp, "safeio": group_safeio, "slim": group_slim, "about": group_about, "setup": group_setup}
 
 
 def main():

@@ -35,6 +35,14 @@ MODELS = [
 ]
 
 MIC_PANE = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+# 9.4: the permissions step: one System Settings pane per permission
+PANES = {
+    "mic": MIC_PANE,
+    "accessibility": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+    "screen": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+}
+VAD_ROW = {"id": "vad", "name": "Silero voice detection", "repo": "included in the app", "bundled": True}
+TEST_VOICE = "Hi, I'm CVA. This is how I sound. If you can hear me, the voice works."
 RECOMMENDED = {"mute": False, "auto_listen": True, "barge_in": False, "full_access": False,
                "record_voice": False, "smart_turn": False, "auto_approve_helpers": False}
 # settings keys wizard_finish may change (plus setup_completed, which it always sets)
@@ -222,7 +230,7 @@ class ModelManager:
                 raise RuntimeError("the download finished but the model isn't complete in the cache")
         except Exception as e:
             with self.lock:
-                self.state[mid].update(status="error", error=str(e) or e.__class__.__name__)
+                self.state[mid].update(status="error", error=friendly_error(e))
             return
         with self.lock:
             st = self.state[mid]
@@ -262,9 +270,54 @@ def mic_permission_status() -> str:
         return "unknown"
 
 
-def open_privacy_pane(opener=subprocess.Popen) -> str:
-    opener(["open", MIC_PANE])
-    return MIC_PANE
+def open_privacy_pane(opener=subprocess.Popen, kind: str = "mic") -> str:
+    pane = PANES.get(kind, MIC_PANE)
+    opener(["open", pane])
+    return pane
+
+
+_QUARTZ = None
+
+
+def permissions_status(mic_status=None) -> dict:
+    """9.4: read-only checks (none of them shows a macOS prompt): the microphone ("authorized", "denied",
+    "not_determined", ...), Accessibility and Screen Recording (True / False / None = couldn't tell)."""
+    global _QUARTZ
+    out = {"mic": (mic_status or mic_permission_status)(), "accessibility": None, "screen": None}
+    try:
+        if _QUARTZ is None:
+            import screen
+            _QUARTZ = screen.QuartzBackend()
+        p = _QUARTZ.permissions()
+        out["accessibility"], out["screen"] = p.get("accessibility"), p.get("screen_recording")
+    except Exception:
+        pass
+    return out
+
+
+def vad_row() -> dict:
+    """9.4: the voice-activity model ships inside the app (silero_vad's weights, app/vad_np.py)."""
+    row = dict(VAD_ROW, status="done", cached=True, done=0, total=0, error=None)
+    try:
+        import vad_np
+        p = vad_np.weights_path()
+        row["total"] = row["done"] = p.stat().st_size
+    except Exception as e:
+        row.update(status="error", error=f"The voice detection model is missing from the app ({e}). "
+                                         "Reinstalling CVA fixes this.")
+    return row
+
+
+def friendly_error(e: Exception) -> str:
+    """9.4: a download error in plain words (the technical detail stays at the end)."""
+    msg = str(e) or e.__class__.__name__
+    low = msg.lower()
+    if any(w in low for w in ("no space", "errno 28", "disk full")):
+        return "There isn't enough free disk space. Free up about 3 GB and press Retry."
+    if any(w in low for w in ("connection", "resolve", "timed out", "timeout", "network", "unreachable",
+                              "getaddrinfo", "ssl", "offline", "max retries", "temporary failure")):
+        return f"Couldn't reach Hugging Face, where the models are downloaded from. Check your internet connection and press Retry. ({msg[:160]})"
+    return f"The download didn't finish. Press Retry. ({msg[:200]})"
 
 
 # ---------------------------------------------------------------- Claude Code sign-in
@@ -397,8 +450,9 @@ class SetupWizard:
 
     def __init__(self, engine, downloader=None, is_cached=is_cached, mic_status=mic_permission_status,
                  opener=subprocess.Popen, open_mic=None, close_mic=None, speak=None,
-                 claude_status=claude_auth_status):
+                 claude_status=claude_auth_status, perm_status=None):
         self.engine = engine
+        self.perm_status = perm_status
         self.claude_status = claude_status
         self._claude = None          # cached claude_auth_status() result
         self.models = ModelManager(downloader=downloader, is_cached=is_cached, on_done=self._model_done)
@@ -420,13 +474,16 @@ class SetupWizard:
             except Exception as e:
                 self._claude = {"logged_in": None, "error": str(e)[:200]}
         s = self.engine.settings
+        perms = self.perm_status() if self.perm_status else permissions_status(self.mic_status)
         return {
             "setup_completed": bool(s.get("setup_completed")),
             "default_workspace": str(workspace.DEFAULT_WORKSPACE),
             "cwd": s.get("cwd"),
-            "models": self.models.status(),
+            "models": self.models.status() + [vad_row()],
             "models_ready": bool(getattr(self.engine, "models_ready", False)),
-            "mic": self.mic_status(),
+            "mic": perms["mic"],
+            "permissions": perms,
+            "mode": s.get("mode") or "voice",
             "claude": dict(self._claude),
             "app_name": paths.APP_NAME,
             "voice": self.voice.status(),
@@ -470,6 +527,21 @@ class SetupWizard:
     def open_mic_settings(self) -> str:
         return open_privacy_pane(self.opener)
 
+    def open_pane(self, kind: str) -> str:
+        """9.4: "Grant" on the permissions step opens that permission's System Settings pane."""
+        return open_privacy_pane(self.opener, kind if kind in PANES else "mic")
+
+    def play_voice(self) -> dict:
+        """9.4: "Play test voice": CVA's voice says a short sentence (needs the Kokoro model)."""
+        tts = next((m for m in self.models.status() if m["id"] == "tts"), {})
+        if tts.get("status") != "done":
+            return {"ok": False, "error": "The voice model isn't downloaded yet. Get it on the Models step first."}
+        try:
+            self.voice.speak(TEST_VOICE)
+        except Exception as e:
+            return {"ok": False, "error": f"The voice couldn't play: {e}"}
+        return {"ok": True, "text": TEST_VOICE}
+
     def claude_check(self) -> dict:
         self._claude = None
         return self.state()["claude"]
@@ -487,7 +559,11 @@ class SetupWizard:
         changes["setup_completed"] = True
         e = self.engine
         settings = e.update_settings(changes)
+        mode = (choices or {}).get("mode")
+        if mode in ("voice", "typing") and mode != settings.get("mode") and hasattr(e, "set_mode"):
+            settings = e.set_mode(mode)        # 9.4: the last step picks voice or typing
         # the mic stayed closed while the wizard was open; open it now if the user wants that
-        if settings.get("auto_listen") and getattr(e, "models_ready", False) and not e.listening:
+        if settings.get("auto_listen") and settings.get("mode") != "typing" and \
+                getattr(e, "models_ready", False) and not e.listening:
             e.set_listening(True)
         return settings

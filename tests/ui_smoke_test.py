@@ -799,7 +799,8 @@ def library_checks(win):
 # ---------------------------------------------------------------- R6: setup wizard run
 
 def wizard_main():
-    from setup_wizard import MIC_PANE, MODELS, SetupWizard
+    """9.4: the six-step setup (Welcome, Claude sign-in, Permissions, Models, Test, Finish)."""
+    from setup_wizard import MIC_PANE, MODELS, PANES, TEST_VOICE, SetupWizard
 
     api = appmain.Api()
     engine = appmain.Engine(lambda ev: None)
@@ -808,6 +809,8 @@ def wizard_main():
     ws = Path(tempfile.mkdtemp(prefix="voice-agent-ui-test-ws-")) / "Orchestrator"
     stt, tts = MODELS[0]["repo"], MODELS[1]["repo"]
     cached, downloads, opened, spoken, mic, listen_calls, reloads = {stt}, [], [], [], [], [], []
+    claude = {"logged_in": False, "error": None}
+    perms = {"mic": "not_determined", "accessibility": False, "screen": None}
 
     def download(repo, on_progress):          # stub: no network
         downloads.append(repo)
@@ -824,10 +827,10 @@ def wizard_main():
     engine.set_listening = lambda on: listen_calls.append(on) or False   # never opens the real mic
     engine.reload_models = lambda tts=False: reloads.append(tts)
     api._wizard = SetupWizard(engine, downloader=download, is_cached=lambda r: r in cached,
-                              mic_status=lambda: "not_determined", opener=opened.append,
+                              mic_status=lambda: perms["mic"], opener=opened.append,
                               open_mic=lambda: mic.append("open") or True, close_mic=lambda: mic.append("close"),
-                              speak=spoken.append,
-                              claude_status=lambda: {"logged_in": False, "error": None})
+                              speak=spoken.append, claude_status=lambda: dict(claude),
+                              perm_status=lambda: dict(perms))
     win = webview.create_window("ui-test-wizard", url=str(ROOT / "app" / "ui" / "index.html"), js_api=api,
                                 hidden=True, width=1200, height=800)
     api._window = win
@@ -858,76 +861,106 @@ def wizard_main():
     def click(sel):
         js(f"document.querySelector({json.dumps(sel)}).click()")
 
+    def next_label():
+        return js("document.getElementById('wz-next').textContent")
+
     def run():
         try:
             engine.start()
             check("opens_on_first_run", step_is(1))
-            check("progress_dots", js("document.querySelectorAll('#wizard .wz-progress i').length") == 7)
+            check("progress_dots", js("document.querySelectorAll('#wizard .wz-progress i').length") == 6)
             check("no_close_on_first_run", js("!document.querySelector('#wizard [data-act=close]')"))
+            check("skip_setup_shown", js("!!document.getElementById('wz-skip-all')"))
             click("#wz-next")
-            check("step2", step_is(2))
-            default = js("document.getElementById('wz-path').value")
-            check("default_path", str(default).endswith("Desktop/Orchestrator"), default)
-            js(f"const i = document.getElementById('wz-path'); i.value = {json.dumps(str(ws))};"
-               "i.dispatchEvent(new Event('change', {bubbles: true}))")
+            # 2 Claude sign-in: not signed in -> Sign in opens Terminal -> signs in -> updates by itself
+            check("step2_claude", step_is(2))
+            check("claude_status", wait_for("document.getElementById('wz-claude-dot').dataset.status === 'no'"))
+            check("claude_skip_label", next_label() == "Skip for now")
+            click("#wz-claude-login")
+            check("claude_login_terminal", _wait(lambda: len(opened) == 1) and opened[0][:3] == ["open", "-a", "Terminal"]
+                  and opened[0][3].endswith("claude-sign-in.command"), opened)
+            check("claude_waiting_msg", wait_for("document.getElementById('wz-claude-msg').textContent.includes('Waiting')", 3))
+            claude.update(logged_in=True, plan="max")
+            check("claude_live_recheck", wait_for("document.getElementById('wz-claude-dot').dataset.status === 'yes'", 8)
+                  and next_label() == "Next")
             click("#wz-next")
-            check("step3", step_is(3))
-            check("workspace_made", (ws / "CLAUDE.md").is_file() and (ws / ".claude" / "agents").is_dir()
-                  and (ws / ".claude" / "skills").is_dir())
-            check("cwd_set", engine.settings.get("cwd") == str(ws), engine.settings.get("cwd"))
-            (ws / "CLAUDE.md").write_text("edited by the user")
-            click("#wz-back")                                     # Back, then Next again: nothing overwritten
-            check("back", step_is(2))
+            # 3 Permissions: three rows, Grant opens the right pane, re-checked live
+            check("step3_perms", step_is(3))
+            check("perm_rows", wait_for("document.querySelectorAll('#wz-perms [data-perm]').length === 3"))
+            check("perm_status", js("document.querySelector('[data-perm=mic]').dataset.status") == "wait"
+                  and js("document.querySelector('[data-perm=accessibility]').dataset.status") == "bad")
+            click("[data-perm=mic] [data-act=grant]")
+            click("[data-perm=accessibility] [data-act=grant]")
+            click("[data-perm=screen] [data-act=grant]")
+            check("grant_panes", _wait(lambda: len(opened) == 4) and opened[1:] == [["open", MIC_PANE], ["open", PANES["accessibility"]],
+                                                                                 ["open", PANES["screen"]]], opened)
+            perms.update(mic="authorized", accessibility=True)
+            check("perm_live_recheck", wait_for("document.querySelector('[data-perm=mic]').dataset.status === 'ok' && "
+                                                "document.querySelector('[data-perm=accessibility]').dataset.status === 'ok' && "
+                                                "!document.querySelector('[data-perm=accessibility] [data-act=grant]')", 6))
             click("#wz-next")
-            check("step3_again", step_is(3))
-            check("not_overwritten", (ws / "CLAUDE.md").read_text() == "edited by the user")
+            # 4 Models: Parakeet cached, Kokoro missing (download with progress), VAD included
+            check("step4_models", step_is(4))
             check("stt_cached", wait_for("document.querySelector('[data-model=stt]').dataset.status === 'done'"))
             check("tts_missing", js("document.querySelector('[data-model=tts]').dataset.status") == "missing")
-            check("skip_label", js("document.getElementById('wz-next').textContent") == "Skip for now")
+            check("vad_included", js("document.querySelector('[data-model=vad]').textContent.includes('Included')"))
+            check("sizes_shown", js("document.querySelector('[data-model=stt] small').textContent.includes('GB')"))
+            check("skip_label", next_label() == "Skip for now")
             click("[data-act=dl][data-id=tts]")
             check("downloading", wait_for("document.querySelector('[data-model=tts]').dataset.status === 'downloading'", 3))
             check("downloaded", wait_for("document.querySelector('[data-model=tts]').dataset.status === 'done'"))
             check("next_label", wait_for("document.getElementById('wz-next').textContent === 'Next'", 3))
             check("download_stubbed", downloads == [tts] and reloads == [True], f"{downloads} {reloads}")
             click("#wz-next")
-            check("step4", step_is(4))
-            check("mic_status", wait_for("document.getElementById('wz-mic').dataset.status === 'not_determined'"))
-            click("[data-act=mic-settings]")
-            check("mic_pane", wait_for("true") and opened == [["open", MIC_PANE]], opened)
-            # round 3: Claude Code sign-in row (status stubbed; the Terminal opener is the stub)
-            check("claude_status", wait_for("document.getElementById('wz-claude').dataset.status === 'no'"))
-            click("#wz-claude-login")
-            check("claude_login_terminal", _wait(lambda: len(opened) == 2) and opened[1][:3] == ["open", "-a", "Terminal"]
-                  and opened[1][3].endswith("claude-sign-in.command"), opened)
-            click("#wz-next")
-            check("step5", step_is(5))
+            # 5 Test: level meter + live transcript from the engine's events, final transcript, test voice
+            check("step5_test", step_is(5))
             click("#wz-voice-btn")
             check("voice_listening", wait_for("true") and _wait(lambda: api._wizard.voice.state == "listening"))
             check("hook_set", engine.utterance_hook is not None and mic == ["open"], mic)
+            wait_for("document.getElementById('wz-voice-btn').textContent === 'Stop'", 3)
+            js('window.__engine({type: "level", value: 0.5}); window.__engine({type: "partial", gen: 1, text: "testing one"})')
+            check("level_meter", wait_for("document.querySelector('#wz-meter span').style.width === '50%'", 3))
+            check("live_partial", wait_for("document.getElementById('wz-transcript').textContent === 'testing one'", 3))
             engine.utterance_hook("testing one two three")      # what the engine does with a transcript
             check("transcript_shown", wait_for("document.getElementById('wz-transcript').textContent.includes('testing one two three')"))
             check("reply_spoken", len(spoken) == 1 and "testing one two three" in spoken[0], spoken)
             check("not_sent_to_claude", not engine.chat["messages"])
+            click("#wz-play-btn")
+            check("test_voice", _wait(lambda: len(spoken) == 2) and spoken[1] == TEST_VOICE
+                  and wait_for("document.getElementById('wz-voice-msg').textContent.startsWith('Playing')", 3), spoken)
             click("#wz-hp-yes")
             click("#wz-next")
-            check("step6", step_is(6))
+            # 6 Finish: mode + workspace folder, More options
+            check("step6_finish", step_is(6))
+            check("done_label", next_label() == "Done")
+            default = js("document.getElementById('wz-path').value")
+            check("default_path", str(default).endswith("Desktop/Orchestrator"), default)
             vals = json.loads(js("JSON.stringify(Object.fromEntries([...document.querySelectorAll('#wizard input[data-key]')].map(i => [i.dataset.key, i.checked])))"))
             check("defaults", vals == {"mute": True, "auto_listen": True, "barge_in": True, "full_access": False,
-                                       "auto_approve_helpers": False,       # 4.1
+                                       "auto_approve_helpers": False,
                                        "record_voice": False, "smart_turn": False}, vals)   # mute row = "Speak replies"
-            # keep the test silent and the mic closed: speak replies off, mic at launch off
-            click("#wizard input[data-key=mute]")
+            click("#wizard input[data-key=mute]")           # keep the test silent and the mic closed
             click("#wizard input[data-key=auto_listen]")
-            click("#wz-next")
-            check("step7", step_is(7))
+            click("#wz-mode-typing")
+            js(f"const i = document.getElementById('wz-path'); i.value = {json.dumps(str(ws))};"
+               "i.dispatchEvent(new Event('change', {bubbles: true}))")
             click("#wz-next")
             check("closed", wait_for("!Wizard.isOpen()"))
+            check("workspace_made", (ws / "CLAUDE.md").is_file() and (ws / ".claude" / "agents").is_dir()
+                  and (ws / ".claude" / "skills").is_dir())
             saved = json.loads((data / "settings.json").read_text())
             want = {"setup_completed": True, "cwd": str(ws), "barge_in": True, "auto_listen": False, "mute": True,
-                    "record_voice": False, "smart_turn": False, "full_access": False}
+                    "record_voice": False, "smart_turn": False, "full_access": False, "mode": "typing"}
             check("saved_settings", all(saved.get(k) == v for k, v in want.items()),
                   {k: saved.get(k) for k in want})
             check("ui_settings", js("S.settings.setup_completed === true"))
+            # run again (from Settings > About): Skip setup closes it and keeps the folder untouched
+            (ws / "CLAUDE.md").write_text("edited by the user")
+            js("Wizard.open(true)")
+            check("rerun_open", step_is(1) and js("!!document.querySelector('#wizard [data-act=close]')"))
+            click("#wz-skip-all")
+            check("skip_closes", wait_for("!Wizard.isOpen()"))
+            check("not_overwritten", (ws / "CLAUDE.md").read_text() == "edited by the user")
             check("real_mic_never_opened", True not in listen_calls, listen_calls)
         except Exception as e:
             fails.append(f"exception: {e!r}")
