@@ -37,6 +37,7 @@ LIGHT = [
 
 LOCAL_ONLY = {   # test -> why CI skips it
     "round6_test.py smart_turn": "Parakeet speech recognition and the Silero VAD (models)",
+    "round10_test.py fillers_audio (runs, but skips itself)": "Parakeet on the bundled test clip (models)",
     "round5_test.py noise": "RNNoise needs macOS 15 (CI runs macOS 14) and the VAD",
     "echo_test.py (simulations)": "Silero VAD and Parakeet on synthetic speaker echo",
     "offline_test.py, listener_test.py, noise_test.py, device_follow_test.py": "the listening pipeline (models)",

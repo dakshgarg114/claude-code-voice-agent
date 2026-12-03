@@ -198,11 +198,11 @@ class WhisperBackend(Backend):
         return ", ".join(self.words)[:600] if self.words else None
 
     def transcribe(self, audio: np.ndarray) -> str:
-        _whisper_timing_stub()
-        T = _whisper_module()
         a = audio.astype(np.float32)
         if a.size == 0 or float(np.sqrt(np.mean(a * a))) < self.SILENCE_RMS:
             return ""
+        _whisper_timing_stub()
+        T = _whisper_module()
         T.ModelHolder.model, T.ModelHolder.model_path = self.model, self.repo   # use ours; never a 2nd copy
         prompt = self.prompt()
         lang = "en" if self.repo.endswith(".en") or ".en-" in self.repo else None

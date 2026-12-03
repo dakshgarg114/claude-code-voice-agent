@@ -2,6 +2,28 @@
 
 CVA is built in rounds; each round's plan and detailed notes are in [docs/dev-history](docs/dev-history).
 
+## 1.7.0 (round 10)
+
+- **Settings > Models:** choose your speech recognition model. See what's installed (size, total disk used),
+  switch with **Use** (the old model is unloaded first, so only one is in memory), **Delete** the ones you don't
+  need, download recommended ones (Parakeet v2 and v3, Whisper large-v3 turbo, Whisper small) with a progress
+  bar and Cancel, or search Hugging Face for other models CVA can run. **Test models** compares speed and
+  accuracy on your own recent recordings, on your Mac.
+- **Whisper support** (mlx-whisper, about 5 MB more in the app) next to Parakeet, with 99 languages in the
+  large models; Parakeet v3 adds 25 European languages.
+- **Custom Words** replace the vocabulary pairs: type a name or term, press Add, and it shows as a chip.
+  Words that sound close are corrected to it, and Whisper models also listen for it. Claude can add words when
+  you correct it. (The old pairs are not carried over; vocabulary.json was moved to vocabulary.old.json.)
+- **Remove filler words** (on by default): "um", "uh", "er", "ah" and "hmm" are taken out of what you say
+  before it's sent. Smart end of turn still hears them.
+- **Show CVA in the notch** (Macs with a notch): a small widget beside the notch with your plan usage and a
+  waveform while CVA listens; hover it for the usage and reset time.
+- **Settings > Feedback:** report a bug or send an idea as a pre-filled GitHub issue (or email), optionally
+  with diagnostics you can review first.
+- The helper agents' prompt and CVA's built-in agent types moved to the sidebar's Agents & Skills, where you
+  can view, edit and reset them; Settings > Context now has just the main agent.
+- Settings > About shows the real app icon and a new "About me" and "Why CVA".
+
 ## 1.6.0 (round 9)
 
 - **Much lighter app:** about 0.85 GB installed instead of 1.7 GB. torch, librosa/numba/llvmlite, scipy,

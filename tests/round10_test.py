@@ -395,7 +395,10 @@ def group_fillers():
 
 
 def group_fillers_audio():
-    """Parakeet on the bundled test clip (needs the model in the local HF cache; skipped otherwise)."""
+    """Parakeet on the bundled test clip (needs the model in the local HF cache; skipped otherwise and in CI)."""
+    if os.environ.get("CVA_CI"):
+        check("10.5 test audio (skipped in CI: Parakeet/MLX)", True)
+        return
     import setup_wizard
     import stt_models as M
     if not setup_wizard.is_cached(M.DEFAULT_REPO):
@@ -484,6 +487,19 @@ def group_notch():
 
 # ------------------------------------------------------------------ 10.7 Feedback
 
+def _feedback_api():
+    import main as M
+    api = M.Api()
+    opened = []
+    api._feedback_opener = opened.append
+    r1 = api.feedback_send("github", "Bug", "Broken", False)
+    r2 = api.feedback_send("email", "Bug", "Broken", False)
+    r3 = api.feedback_send("github", "Bug", "  ", False)
+    check("10.7 Api: opens the GitHub URL; email refused while unset; empty text refused",
+          r1["ok"] and opened and opened[0].startswith("https://github.com/") and not r2["ok"] and not r3["ok"]
+          and len(opened) == 1)
+
+
 def group_feedback():
     from urllib.parse import parse_qs, urlsplit, unquote
     import app_info as A
@@ -509,16 +525,10 @@ def group_feedback():
     m = A.feedback_mailto("Idea", "Add a dark notch", None, email="me@example.com")
     check("10.7 mailto with subject and body", m.startswith("mailto:me@example.com?subject=") and
           "CVA feedback: [Idea] Add a dark notch" in unquote(m) and "body=" in m)
-    import main as M
-    api = M.Api()
-    opened = []
-    api._feedback_opener = opened.append
-    r1 = api.feedback_send("github", "Bug", "Broken", False)
-    r2 = api.feedback_send("email", "Bug", "Broken", False)
-    r3 = api.feedback_send("github", "Bug", "  ", False)
-    check("10.7 Api: opens the GitHub URL; email refused while unset; empty text refused",
-          r1["ok"] and opened and opened[0].startswith("https://github.com/") and not r2["ok"] and not r3["ok"]
-          and len(opened) == 1)
+    if os.environ.get("CVA_CI"):        # main.py imports pywebview (blocked in CI)
+        check("10.7 Api feedback_send (skipped in CI: pywebview)", True)
+    else:
+        _feedback_api()
     ui = (ROOT / "app" / "ui" / "index.html").read_text()
     check("10.7 Feedback tab: type, text, diagnostics + review, GitHub and (hidden) email buttons",
           'data-stab="feedback"' in ui and all(f'data-fb-kind="{k}"' in ui for k in ("Bug", "Idea", "Other"))

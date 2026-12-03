@@ -261,12 +261,16 @@ tree) and **Schedules**.
 
 | Tab | What's there |
 |---|---|
-| General | voice or typing mode, speak replies, workspace folder, updates, run setup again |
-| Audio | the mic and speaker in use (CVA follows the Mac's defaults), mic on at launch, pause to send, live transcription, smart end of turn, barge-in, echo cancellation, noise reduction, custom words, fix near-misses |
+| General | voice or typing mode, speak replies, show CVA in the notch, workspace folder, updates, run setup again |
+| Audio | the mic and speaker in use (CVA follows the Mac's defaults), mic on at launch, pause to send, live transcription, smart end of turn, barge-in, echo cancellation, noise reduction, remove filler words, custom words, fix near-misses |
+| Models | speech recognition models: installed, recommended, Hugging Face search, download, switch, delete, test on your recordings |
 | Recording | keep my recordings, and for how long |
 | Permissions & Security | full access, auto-approve helpers, helper limits, screen control, phone access |
 | Tools | every tool and MCP server: on/off, asks first or allowed |
+| Context | the main agent's system prompt text |
 | Advanced | usage warm-up, auto-resume after limits, unload voice models after, running chats at once |
+| Feedback | report a bug or an idea (pre-filled GitHub issue or email), optional diagnostics |
+| About | who made CVA and why, links, version, run setup again |
 
 ## Phone access with Tailscale
 
