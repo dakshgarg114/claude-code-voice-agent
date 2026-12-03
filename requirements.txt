@@ -5,6 +5,8 @@
 # bank: app/shims/librosa), scipy (app/denoise.py filters in numpy), transformers, tokenizers,
 # sentencepiece, safetensors, spaCy's curated-transformers, sympy, mpmath, networkx, threadpoolctl.
 # silero-vad (its weights file only) is in requirements-nodeps.txt.
+# 10.3: mlx_whisper (+ tiktoken, more_itertools; ~5 MB) runs Whisper models; its numba/scipy/torch deps are
+# only for word timestamps and conversion, which CVA never uses (app/stt_models.py stubs mlx_whisper.timing).
 addict==2.4.0
 annotated_doc==0.0.7
 annotated_types==0.8.0
@@ -56,6 +58,8 @@ misaki==0.9.4
 mlx==0.32.5
 mlx_audio==0.6.8
 mlx_metal==0.32.5
+mlx_whisper==0.4.3
+more_itertools==11.2.1
 msgpack==1.2.4
 murmurhash==1.0.16
 narwhals==2.29.0
@@ -105,6 +109,7 @@ sse_starlette==3.7.1
 starlette==1.10.0
 termcolor==3.3.0
 thinc==8.3.14
+tiktoken==0.14.0
 tqdm==4.70.1
 truststore==0.10.5
 typer==0.29.3

@@ -92,6 +92,7 @@ DEFAULT_SETTINGS = {
     "max_running_chats": 3,      # 5.4: chats that keep a live Claude Code process at once
     "vocab_fuzzy": True,         # 5.10: also correct near-misses of known terms (Handy-style fuzzy matching)
     "noise_reduction": True,     # 5.3: RNNoise on the mic before VAD/STT (app/denoise.py)
+    "stt_model": "mlx-community/parakeet-tdt-0.6b-v2",   # 10.3: the speech recognition model (Settings > Models)
     "unload_models_min": 5,      # 5.2: free the STT/VAD/TTS models after this many idle minutes (0 = never)
     "screen_control": False,     # 6.8: the orchestrator may see and use the screen (app/screen.py)
     "migrations": [],            # 6.5/6.6: one-time settings migrations already applied
@@ -295,6 +296,7 @@ class Engine:
         self.phone = None                    # 4.1: web_server.PhoneServer (main.py), restarted on phone_* changes
         self._model_lock = threading.Lock()  # 5.2: idle unload / reload of the voice models
         self._stt_reload = None
+        self._stt_test = None        # 10.3: Settings > Models > Test models
         self.model_stats = {"unloads": 0, "reloads": 0, "stt_reload_s": None}
         self.cli_info: dict = {"commands": [], "models": []}
         self.mcp_status: list = []           # 5.9: MCP servers of the chat on screen (get_mcp_status)   # 5.6: from Claude Code (get_server_info)
@@ -900,7 +902,7 @@ class Engine:
     def _load_models(self):
         try:
             self._status("loading", "Loading speech recognition…")
-            self.stt = va.Transcriber()
+            self.stt = self._make_stt(self.stt_repo())
             self.listener = va.Listener(
                 self._on_utterance,
                 float(self.settings["silence"]),
@@ -954,6 +956,150 @@ class Engine:
         if self.stt is not None and not self.stt.loaded:
             self._reload_stt_async()      # 5.2: the audio keeps buffering meanwhile (nothing is lost)
         self.wake_voice()
+
+    # ------------------------------------------------------------ 10.3: speech recognition models
+
+    def stt_repo(self) -> str:
+        import stt_models
+        repo = str(self.settings.get("stt_model") or stt_models.DEFAULT_REPO)
+        return repo if stt_models.family_of(repo) else stt_models.DEFAULT_REPO
+
+    def _make_stt(self, repo: str, load: bool = True):
+        try:
+            stt = va.Transcriber(repo=repo, load=load)
+        except TypeError:          # test fakes take no arguments
+            return va.Transcriber()
+        self._apply_custom_words(stt)
+        return stt
+
+    def _apply_custom_words(self, stt=None):
+        stt = stt or self.stt
+        fn = getattr(stt, "set_custom_words", None)
+        if fn:
+            fn(self.vocab.words() if hasattr(self.vocab, "words") else [])
+
+    def _models_downloads(self):
+        if getattr(self, "_stt_dl", None) is None:
+            import stt_models
+            self._stt_dl = stt_models.Downloads(on_change=lambda: self.emit({"type": "stt_models"}))
+        return self._stt_dl
+
+    def stt_models_overview(self) -> dict:
+        import stt_models
+        active = self.stt_repo()
+        inst = stt_models.installed()
+        have = {m["repo"] for m in inst}
+        for m in inst:
+            m["active"] = m["repo"] == active
+        st = self.stt
+        return {"active": active, "loaded": bool(st and st.loaded), "installed": inst,
+                "recommended": [{**m, "installed": m["repo"] in have, "active": m["repo"] == active}
+                                for m in stt_models.CATALOG],
+                "downloads": self._models_downloads().states(), "disk": sum(m["size"] for m in inst),
+                "switching": bool(getattr(self, "_stt_switching", False)),
+                "test": getattr(self, "_stt_test", None)}
+
+    def use_stt_model(self, repo: str) -> dict:
+        """Switch speech recognition to an installed model: the old one is unloaded first (one in RAM)."""
+        import stt_models
+        repo = str(repo or "")
+        if not stt_models.family_of(repo):
+            return {"ok": False, "error": "CVA can't run that model."}
+        if repo not in {m["repo"] for m in stt_models.installed()}:
+            return {"ok": False, "error": "Download it first."}
+        if getattr(self, "_stt_switching", False):
+            return {"ok": False, "error": "Already switching models."}
+        self.settings["stt_model"] = repo
+        self._write_json(SETTINGS_FILE, self.settings)
+        if self.stt is None or getattr(self.stt, "repo", repo) == repo:
+            return {"ok": True, "repo": repo}
+        self._stt_switching = True
+
+        def run():
+            old = self.stt
+            try:
+                if old is not None and old.loaded:
+                    old.unload()
+                new = self._make_stt(repo, load=False)
+                self.stt = new
+                new.load()
+                print(f"models: speech recognition is now {repo}", flush=True)
+            except Exception as e:
+                traceback.print_exc()
+                self.emit({"type": "error", "text": f"Couldn't load {repo}: {e}"})
+            finally:
+                self._stt_switching = False
+                self.emit({"type": "stt_models"})
+                self._push_state(force=True)
+        threading.Thread(target=run, daemon=True, name="stt-switch").start()
+        return {"ok": True, "repo": repo, "switching": True}
+
+    def delete_stt_model(self, repo: str) -> dict:
+        import stt_models
+        try:
+            return {"ok": True, **stt_models.delete(str(repo), self.stt_repo())}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def search_stt_models(self, query: str) -> dict:
+        import stt_models
+        try:
+            have = {m["repo"] for m in stt_models.installed()}
+            res = stt_models.search(str(query or ""))
+            for m in res:
+                m["installed"] = m["repo"] in have
+            return {"ok": True, "results": res}
+        except Exception as e:
+            return {"ok": False, "error": setup_wizard.friendly_error(e) if "urlopen" in str(e) or "timed out" in str(e)
+                    else f"Search failed: {e}"}
+
+    def download_stt_model(self, repo: str) -> dict:
+        try:
+            return {"ok": True, **self._models_downloads().start(str(repo))}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def cancel_stt_download(self, repo: str) -> dict:
+        return {"ok": self._models_downloads().cancel(str(repo))}
+
+    def test_stt_models(self) -> dict:
+        """Run every installed model over the user's recent recordings (or the test audio) in the background.
+        The active model is unloaded meanwhile (it reloads on the next utterance), so one is in RAM at a time."""
+        import stt_models
+        if (self._stt_test or {}).get("running"):
+            return {"ok": False, "error": "A test is already running."}
+        repos = [m["repo"] for m in stt_models.installed()]
+        if not repos:
+            return {"ok": False, "error": "No speech models are installed."}
+        self._stt_test = {"running": True, "status": "Reading recordings…", "result": None}
+        self.emit({"type": "stt_models"})
+
+        def progress(msg):
+            self._stt_test["status"] = msg
+            self.emit({"type": "stt_models"})
+
+        def make(repo):
+            return va.Transcriber(repo=repo)
+
+        def run():
+            try:
+                fallback = Path(__file__).resolve().parent / "test_audio"   # a few bundled FLAC clips
+                ss = stt_models.samples(REC_DIR, DATA_DIR / "chats", fallback)
+                if not ss["items"]:
+                    self._stt_test = {"running": False, "status": "No recordings or test audio to test with.", "result": None}
+                    return
+                st = self.stt
+                if st is not None and st.loaded and not self.transcribing:
+                    st.unload()
+                res = stt_models.run_test(repos, ss, make, progress)
+                self._stt_test = {"running": False, "status": "Done.", "result": res}
+            except Exception as e:
+                traceback.print_exc()
+                self._stt_test = {"running": False, "status": f"The test failed: {e}", "result": None}
+            finally:
+                self.emit({"type": "stt_models"})
+        threading.Thread(target=run, daemon=True, name="stt-test").start()
+        return {"ok": True}
 
     # ------------------------------------------------------------ 5.2: unload the voice models when idle
 

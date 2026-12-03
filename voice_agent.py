@@ -145,45 +145,50 @@ def _librosa_fallback():
 
 
 class Transcriber:
-    def __init__(self):
+    """Speech recognition. 10.3: one pluggable backend (app/stt_models.py: Parakeet or Whisper) at a time;
+    `repo` picks it (default STT_MODEL). The interface the engine uses is unchanged."""
+
+    def __init__(self, repo: str | None = None, load: bool = True):
         limit_mlx_cache()
         self.lock = threading.Lock()
-        self.model = None
+        self.repo = repo or STT_MODEL
+        self.backend = _app_module("stt_models").make_backend(self.repo)
         self.last_used = time.monotonic()
-        self.load()
+        if load:
+            self.load()
 
     @property
     def loaded(self) -> bool:
-        return self.model is not None
+        return self.backend.loaded
+
+    @property
+    def model(self):
+        return self.backend.model
+
+    def meta(self) -> dict:
+        return self.backend.meta()
+
+    def set_custom_words(self, words):
+        """10.4: Whisper models get them as the initial prompt; Parakeet ignores them here."""
+        self.backend.set_custom_words(words)
 
     def load(self):
-        """(Re)load Parakeet and warm it up. 5.2: called again after an idle unload."""
+        """(Re)load the model and warm it up. 5.2: called again after an idle unload."""
         _librosa_fallback()
-        from parakeet_mlx import from_pretrained
-
         with self.lock:
-            if self.model is None:
-                self.model = from_pretrained(STT_MODEL)
+            if not self.backend.loaded:
+                self.backend.load()
         self.transcribe(np.zeros(SR // 2, dtype=np.float32), release=True)  # warm up
 
     def transcribe(self, audio: np.ndarray, release: bool = False) -> str:
         """release=True (final transcripts): empty MLX's buffer cache afterwards."""
         import mlx.core as mx
-        _librosa_fallback()
-        from parakeet_mlx.audio import get_logmel
-
-        # older parakeet-mlx wrapped get_logmel in an unbounded lru_cache that would keep every
-        # utterance in RAM forever; call the undecorated function. Input must be float32.
-        logmel = getattr(get_logmel, "__wrapped__", get_logmel)
         with self.lock:
             self.last_used = time.monotonic()
-            if self.model is None:
+            if not self.backend.loaded:
                 raise RuntimeError("speech recognition is unloaded")
             try:
-                mel = logmel(mx.array(audio.astype(np.float32)), self.model.preprocessor_config)
-                text = self.model.generate(mel)[0].text.strip()
-                del mel
-                return text
+                return self.backend.transcribe(audio)
             finally:
                 if release:
                     mx.clear_cache()
@@ -191,7 +196,7 @@ class Transcriber:
     def unload(self):
         """5.2: drop the model and free its GPU memory."""
         with self.lock:
-            self.model = None
+            self.backend.unload()
         import gc
 
         gc.collect()

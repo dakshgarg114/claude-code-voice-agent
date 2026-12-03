@@ -713,7 +713,7 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
     <button class="icon-btn" id="settings-close" title="Close"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </div>
   <div class="stabs" id="stabs" role="tablist">
-    <button data-stab="general" class="on">General</button><button data-stab="audio">Audio</button>
+    <button data-stab="general" class="on">General</button><button data-stab="audio">Audio</button><button data-stab="models">Models</button>
     <button data-stab="recording">Recording</button><button data-stab="permissions">Permissions &amp; Security</button>
     <button data-stab="tools">Tools</button><button data-stab="context">Context</button><button data-stab="advanced">Advanced</button><button data-stab="about">About</button>
   </div>
@@ -885,6 +885,7 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
       <textarea id="ctx-main" spellcheck="false"></textarea>
       <div class="ctx-bar"><small id="ctx-main-n"></small><button class="btn" data-ctx-reset="main">Reset to default</button><button class="btn primary" data-ctx-save="main">Save</button></div>
     </div>
+    <div class="models-panel" data-tab="models" id="models-panel"></div>
     <div class="tools-panel" data-tab="tools" id="tools-panel"><div class="empty-list">Loading the tools…</div></div>
     <div class="about-panel" data-tab="about" id="about-panel">
       <div class="about-head"><img alt="" class="about-icon" id="about-icon"><div><b id="about-name">CVA</b><small id="about-ver"></small></div></div>
@@ -937,6 +938,7 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
 <script src="update.js"></script>
 <script src="agents.js"></script>
 <script src="library.js"></script>
+<script src="models.js"></script>
 <script src="wizard.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -1543,6 +1545,9 @@ window.__engine = (ev) => {
     case "models_ready":
       S.models_ready = true; renderState();
       break;
+    case "stt_models":          // 10.3: a download moved on, a switch or a test finished
+      if (window.renderModels && modelsTabOpen()) renderModels($("models-panel"));
+      break;
     case "chat_activity": {     // 5.4
       CHAT_INFO[ev.chat_id] = { busy: ev.busy, unread: ev.unread, activity: ev.activity, prompts: ev.prompts,
                                 failed: ev.failed, waiting: ev.waiting };
@@ -2049,7 +2054,7 @@ function enhanceSelect(sel, opts = {}) {
 document.querySelectorAll("#settings .dlg-body select").forEach((sel) => enhanceSelect(sel));
 document.querySelector("#settings .dlg-body").addEventListener("scroll", closeCSelect);
 // 5.8: settings tabs
-const SET_TABS = ["general", "audio", "recording", "permissions", "tools", "context", "advanced", "about"];
+const SET_TABS = ["general", "audio", "models", "recording", "permissions", "tools", "context", "advanced", "about"];
 let SET_TAB = (() => { try { const t = localStorage.getItem("cva-settings-tab"); return SET_TABS.includes(t) ? t : "general"; } catch (e) { return "general"; } })();
 function showSettingsTab(tab) {
   if (!SET_TABS.includes(tab)) tab = "general";
@@ -2061,7 +2066,9 @@ function showSettingsTab(tab) {
   if (tab === "audio") fillDevices();
   if (tab === "context") fillContext();
   if (tab === "about") fillAbout();
+  if (tab === "models" && window.renderModels) renderModels($("models-panel"));
 }
+function modelsTabOpen() { return $("settings").open && !$("models-panel").classList.contains("off-tab"); }
 // 9.3: Settings > About
 let ABOUT = null;
 async function fillAbout() {

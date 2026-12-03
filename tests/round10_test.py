@@ -92,7 +92,216 @@ def group_agents():
           and "lib_restore" in lib and "def lib_restore" in (ROOT / "app" / "main.py").read_text())
 
 
-GROUPS = {"about": group_about, "agents": group_agents}
+# ------------------------------------------------------------------ 10.3 Models manager
+
+def _fake_repo(cache, repo, files, size=1000):
+    d = cache / ("models--" + repo.replace("/", "--"))
+    (d / "blobs").mkdir(parents=True, exist_ok=True)
+    snap = d / "snapshots" / "abc"
+    snap.mkdir(parents=True, exist_ok=True)
+    for i, f in enumerate(files):
+        (d / "blobs" / f"b{i}").write_bytes(b"x" * size)
+        (snap / f).write_text("x")
+    return d
+
+
+def group_models():
+    import threading
+    import time
+    import numpy as np
+    import stt_models as M
+    check("10.3 runnable families", M.family_of("mlx-community/parakeet-tdt-0.6b-v3") == "parakeet"
+          and M.family_of("mlx-community/whisper-large-v3-turbo") == "whisper"
+          and M.family_of("mlx-community/distil-whisper-large-v3") == "whisper"
+          and M.family_of("openai/whisper-large-v3") is None and M.family_of("mlx-community/Kokoro-82M-bf16") is None
+          and M.family_of("mlx-community/parakeet-unified-en") is None)
+    check("10.3 runnable file check", M.runnable_files("whisper", ["config.json", "weights.npz"])
+          and not M.runnable_files("whisper", ["model.gguf", "config.json"])
+          and M.runnable_files("parakeet", ["config.json", "model.safetensors"])
+          and not M.runnable_files("parakeet", ["model.safetensors"]))
+    check("10.3 curated list: v2 default, v3, large-v3-turbo, a small whisper; size/speed/languages/custom words",
+          [m["repo"] for m in M.CATALOG][:3] == ["mlx-community/parakeet-tdt-0.6b-v2", "mlx-community/parakeet-tdt-0.6b-v3",
+                                                 "mlx-community/whisper-large-v3-turbo"]
+          and "small" in M.CATALOG[3]["repo"] and all(m["size"] and m["speed"] and m["languages"] and m["custom_words"]
+                                                      for m in M.CATALOG) and M.DEFAULT_REPO == M.CATALOG[0]["repo"])
+    # search: only runnable repos, with sizes (a fake Hugging Face)
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        if "/api/models?" in url:
+            return [{"id": "mlx-community/whisper-tiny"}, {"id": "mlx-community/whisper-gguf-thing"},
+                    {"id": "openai/whisper-tiny"}, {"id": "mlx-community/Llama-3"}, {"id": "mlx-community/parakeet-tdt-1.1b"}]
+        if "whisper-tiny/tree" in url:
+            return [{"path": "config.json", "size": 100}, {"path": "weights.npz", "size": 74_000_000}]
+        if "whisper-gguf-thing/tree" in url:
+            return [{"path": "model.gguf", "size": 5}]
+        if "parakeet-tdt-1.1b/tree" in url:
+            return [{"path": "config.json", "size": 1}, {"path": "model.safetensors", "size": 4_000_000_000}]
+        return []
+    res = M.search("tiny", fetch=fetch)
+    check("10.3 search keeps only runnable mlx-community Parakeet/Whisper repos, with download size",
+          [(r["repo"], r["size"]) for r in res] == [("mlx-community/whisper-tiny", 74_000_100),
+                                                    ("mlx-community/parakeet-tdt-1.1b", 4_000_000_001)]
+          and "author=mlx-community" in calls[0], res)
+    # installed / delete in a temp cache
+    cache = DATA / "hf"
+    _fake_repo(cache, "mlx-community/parakeet-tdt-0.6b-v2", ["config.json", "model.safetensors"], 3000)
+    _fake_repo(cache, "mlx-community/whisper-tiny.en-mlx", ["config.json", "weights.npz"], 500)
+    _fake_repo(cache, "mlx-community/Kokoro-82M-bf16", ["config.json", "kokoro.safetensors"])
+    d = _fake_repo(cache, "mlx-community/whisper-base-mlx", ["config.json", "weights.npz"])
+    (d / "blobs" / "x.incomplete").write_bytes(b"1")
+    inst = M.installed(cache)
+    check("10.3 installed: complete STT models only, with disk size", [(m["repo"], m["size"]) for m in inst] ==
+          [("mlx-community/parakeet-tdt-0.6b-v2", 6000), ("mlx-community/whisper-tiny.en-mlx", 1000)], inst)
+    for repo, why in (("mlx-community/parakeet-tdt-0.6b-v2", "active"), ("mlx-community/whisper-base-mlx", "not installed")):
+        try:
+            M.delete(repo, "mlx-community/parakeet-tdt-0.6b-v2", cache)
+            check(f"10.3 delete refuses the {why} model", False)
+        except ValueError:
+            check(f"10.3 delete refuses the {why} model", True)
+    r = M.delete("mlx-community/whisper-tiny.en-mlx", "mlx-community/parakeet-tdt-0.6b-v2", cache)
+    check("10.3 delete removes another model", r["freed"] == 1000 and len(M.installed(cache)) == 1)
+    try:
+        M.delete("mlx-community/parakeet-tdt-0.6b-v2", "x/y", cache)
+        check("10.3 delete refuses the only model", False)
+    except ValueError:
+        check("10.3 delete refuses the only model", True)
+    # downloads: progress, done, cancel
+    def fake_dl(repo, progress, cancel=None):
+        for i in range(50):
+            if cancel is not None and cancel.is_set():
+                raise RuntimeError("cancelled")
+            progress(i * 10, 500)
+            time.sleep(0.02)
+    changes = []
+    dl = M.Downloads(downloader=fake_dl, on_change=lambda: changes.append(1))
+    dl._remove_partial = lambda repo: changes.append("removed")
+    dl.start("mlx-community/whisper-tiny")
+    dl.start("mlx-community/whisper-small-mlx")
+    time.sleep(0.2)
+    st = dl.states()["mlx-community/whisper-tiny"]
+    check("10.3 download reports progress", st["status"] == "downloading" and st["total"] == 500 and st["done"] > 0, st)
+    check("10.3 cancel stops a download", dl.cancel("mlx-community/whisper-small-mlx"))
+    time.sleep(1.5)
+    sts = dl.states()
+    check("10.3 download done / cancelled (partial files removed)", sts["mlx-community/whisper-tiny"]["status"] == "done"
+          and sts["mlx-community/whisper-small-mlx"]["status"] == "cancelled" and "removed" in changes, sts)
+    try:
+        dl.start("openai/whisper-tiny")
+        check("10.3 download refuses a model CVA can't run", False)
+    except ValueError:
+        check("10.3 download refuses a model CVA can't run", True)
+    # backends
+    check("10.3 make_backend picks the adapter", M.make_backend(None).family == "parakeet"
+          and M.make_backend("mlx-community/whisper-large-v3-turbo").supports_prompt
+          and not M.make_backend("mlx-community/parakeet-tdt-0.6b-v3").supports_prompt)
+    src = (ROOT / "voice_agent.py").read_text()
+    check("10.3 Transcriber delegates to one backend (load/transcribe/unload)", "make_backend(self.repo)" in src
+          and "self.backend.unload()" in src and "self.backend.transcribe(audio)" in src)
+    import sys as _s
+    saved = {k: _s.modules.pop(k) for k in list(_s.modules) if k.startswith("mlx_whisper")}
+    import importlib.util as U
+    orig = U.find_spec
+    U.find_spec = lambda n, *a, **k: None if n in ("numba", "scipy") else orig(n, *a, **k)
+    try:
+        M._whisper_timing_stub()
+        check("10.3 mlx_whisper.timing is stubbed when numba/scipy are missing",
+              "mlx_whisper.timing" in _s.modules and hasattr(_s.modules["mlx_whisper.timing"], "add_word_timestamps"))
+    finally:
+        U.find_spec = orig
+        _s.modules.pop("mlx_whisper.timing", None)
+        _s.modules.update(saved)
+    # test models: samples, references, WER
+    rec, chats = DATA / "rec", DATA / "chats-t"
+    (rec / "c1").mkdir(parents=True)
+    chats.mkdir()
+    import soundfile as sf
+    sf.write(str(rec / "c1" / "20261201-000000-aaaaaa.flac"), (np.random.randn(16000) * 0.1).astype(np.float32), 16000)
+    sf.write(str(rec / "c1" / "20261201-000001-bbbbbb.flac"), np.zeros(800, np.float32), 16000)   # too short
+    (chats / "c1.json").write_text(json.dumps({"messages": [{"role": "user", "text": "hello world",
+                                                             "audio": ["c1/20261201-000000-aaaaaa.flac"]}]}))
+    ss = M.samples(rec, chats, ROOT / "app" / "test_audio")
+    check("10.3 test uses recordings with the sent text as reference", ss["source"] == "recordings"
+          and len(ss["items"]) == 1 and ss["items"][0]["ref"] == "hello world")
+    fb = M.samples(DATA / "none", chats, ROOT / "app" / "test_audio")
+    check("10.3 no recordings: the bundled test audio, no references", fb["source"] == "test audio"
+          and len(fb["items"]) >= 3 and all(i["ref"] is None for i in fb["items"]))
+    check("10.3 WER", M.wer("So, um, what was I saying?", "so what was i saying") == 1 / 6
+          and M.wer("a b", "a b") == 0)
+
+    class FakeT:
+        def __init__(self, out): self.out = out
+        def transcribe(self, a, release=False): return self.out
+        def unload(self): pass
+    r = M.run_test(["a/whisper-x", "b/parakeet-y"], ss, lambda repo: FakeT("hello world" if "whisper" in repo else "yellow world"))
+    check("10.3 run_test: speed and agreement per model", r["has_refs"] and r["models"][0]["agreement"] == 100.0
+          and r["models"][1]["agreement"] == 50.0 and r["models"][0]["speed"], r["models"])
+    # Whisper's guard against reading the prompt back
+    words = ["Kubernetes", "ZXQWerdy", "Daksh"]
+    check("10.3 prompt echo guard", M.echoes_prompt("Kubernetes, ZXQWerdy, Daksh.", words)
+          and M.echoes_prompt("Kubernetes Daksh", words) and not M.echoes_prompt("Deploy it to Kubernetes", words)
+          and not M.echoes_prompt("Kubernetes", words) and not M.echoes_prompt("hello", []))
+    wb = M.make_backend("mlx-community/whisper-tiny")
+    wb.model = object()
+    check("10.3 Whisper skips silence without decoding", wb.transcribe(np.zeros(16000, np.float32)) == "")
+    ui = (ROOT / "app" / "ui" / "index.html").read_text()
+    js = (ROOT / "app" / "ui" / "models.js").read_text()
+    main = (ROOT / "app" / "main.py").read_text()
+    check("10.3 Models tab wired (tab, panel, script, events, api)", 'data-stab="models"' in ui and 'id="models-panel"' in ui
+          and 'src="models.js"' in ui and 'case "stt_models"' in ui
+          and all(f"def {n}(" in main for n in ("stt_models", "stt_use", "stt_delete", "stt_search", "stt_download",
+                                                "stt_cancel", "stt_test"))
+          and all(k in js for k in ("data-mdl-use", "data-mdl-del", "data-mdl-get", "data-mdl-cancel", "mdl-test", "mdl-q")))
+    req = (ROOT / "requirements.txt").read_text()
+    check("10.3 mlx_whisper + its runtime deps pinned (no numba/scipy/torch)", "mlx_whisper==" in req and "tiktoken==" in req
+          and "more_itertools==" in req and "\nnumba==" not in req and "\nscipy==" not in req and "\ntorch==" not in req)
+
+
+def group_models_engine():
+    """The engine's Models API with a fake Transcriber and a temp HF cache (no model loads)."""
+    import time
+    import engine as E
+    import stt_models as M
+    import voice_agent as va
+    cache = DATA / "hf-eng"
+    _fake_repo(cache, "mlx-community/parakeet-tdt-0.6b-v2", ["config.json", "model.safetensors"])
+    _fake_repo(cache, "mlx-community/whisper-tiny.en-mlx", ["config.json", "weights.npz"])
+    os.environ["HF_HUB_CACHE"] = str(cache)
+    import setup_wizard
+    setup_wizard.hf_cache_dir = lambda: cache
+    made = []
+
+    class FakeT:
+        def __init__(self, repo=None, load=True):
+            self.repo, self.loaded, self.words = repo, load, None
+            made.append(self)
+        def load(self): self.loaded = True
+        def unload(self): self.loaded = False
+        def set_custom_words(self, w): self.words = list(w)
+        def transcribe(self, a, release=False): return "x"
+    va.Transcriber = FakeT
+    e = E.Engine(lambda ev: None)
+    e.stt = e._make_stt(e.stt_repo())
+    ov = e.stt_models_overview()
+    check("10.3 overview: active marked, installed with sizes, recommended, disk total", ov["active"] == M.DEFAULT_REPO
+          and [m["active"] for m in ov["installed"]] == [True, False] and ov["disk"] == 4000
+          and len(ov["recommended"]) == 4 and ov["recommended"][0]["installed"], ov)
+    check("10.3 use refuses a model that isn't downloaded", not e.use_stt_model("mlx-community/whisper-large-v3-turbo")["ok"])
+    old = e.stt
+    r = e.use_stt_model("mlx-community/whisper-tiny.en-mlx")
+    for _ in range(50):
+        if not e._stt_switching:
+            break
+        time.sleep(0.05)
+    check("10.3 switching unloads the old model and loads the new one", r["ok"] and not old.loaded and e.stt is not old
+          and e.stt.repo == "mlx-community/whisper-tiny.en-mlx" and e.stt.loaded
+          and e.settings["stt_model"] == "mlx-community/whisper-tiny.en-mlx")
+    check("10.3 the new model gets the custom words", e.stt.words is not None)
+    check("10.3 delete refuses the active model", not e.delete_stt_model("mlx-community/whisper-tiny.en-mlx")["ok"])
+
+
+GROUPS = {"about": group_about, "agents": group_agents, "models": group_models, "models_engine": group_models_engine}
 
 
 def main():

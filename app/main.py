@@ -245,6 +245,28 @@ class Api:
         import app_info
         return app_info.about_info()
 
+    # 10.3: Settings > Models (speech recognition)
+    def stt_models(self):
+        return self._engine.stt_models_overview()
+
+    def stt_use(self, repo):
+        return self._engine.use_stt_model(str(repo))
+
+    def stt_delete(self, repo):
+        return self._engine.delete_stt_model(str(repo))
+
+    def stt_search(self, query):
+        return self._engine.search_stt_models(str(query or ""))
+
+    def stt_download(self, repo):
+        return self._engine.download_stt_model(str(repo))
+
+    def stt_cancel(self, repo):
+        return self._engine.cancel_stt_download(str(repo))
+
+    def stt_test(self):
+        return self._engine.test_stt_models()
+
     def context_info(self):                # 8.1: Settings > Context
         import prompts
         st = self._engine.settings

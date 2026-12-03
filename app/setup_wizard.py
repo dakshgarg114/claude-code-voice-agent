@@ -114,9 +114,10 @@ print(json.dumps({"done": path}), flush=True)
 """
 
 
-def subprocess_downloader(repo: str, on_progress, cache_dir=None, poll_s: float = 0.5):
+def subprocess_downloader(repo: str, on_progress, cache_dir=None, poll_s: float = 0.5, cancel=None):
     """Download `repo` into the HF cache in a child python with a clean env (no HF_HUB_OFFLINE).
-    Calls on_progress(bytes_done, bytes_total_or_None) while it runs; raises on failure."""
+    Calls on_progress(bytes_done, bytes_total_or_None) while it runs; raises on failure.
+    10.3: cancel (a threading.Event) stops the child and raises RuntimeError("cancelled")."""
     env = {k: v for k, v in os.environ.items() if k not in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")}
     env["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
     if cache_dir:
@@ -147,6 +148,13 @@ def subprocess_downloader(repo: str, on_progress, cache_dir=None, poll_s: float 
     threading.Thread(target=read_out, daemon=True).start()
     threading.Thread(target=read_err, daemon=True).start()
     while proc.poll() is None:
+        if cancel is not None and cancel.is_set():
+            proc.terminate()
+            try:
+                proc.wait(5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            raise RuntimeError("cancelled")
         on_progress(cached_bytes(repo, cache_dir), total[0])
         time.sleep(poll_s)
     on_progress(cached_bytes(repo, cache_dir), total[0])

@@ -263,6 +263,15 @@ try:
     assert g("Zxqwerty Kubernetes")[0].strip(), "espeak fallback gave nothing"
 except Exception as e:
     bad.append(f"9.2 runtime check: {type(e).__name__}: {e}")
+try:   # 10.3: the Whisper backend imports without numba/scipy (timing stub) and its tokenizer loads offline
+    import stt_models
+    stt_models._whisper_timing_stub()
+    T = stt_models._whisper_module()
+    from mlx_whisper.tokenizer import get_tokenizer
+    assert get_tokenizer(multilingual=False).encode(" hello"), "whisper tokenizer"
+    assert stt_models.make_backend("mlx-community/whisper-small.en-mlx").family == "whisper"
+except Exception as e:
+    bad.append(f"10.3 whisper check: {type(e).__name__}: {e}")
 print("\n".join(bad) if bad else f"all {len(mods)} imports OK, identity {paths.APP_NAME} {paths.APP_VERSION}")
 sys.exit(1 if bad else 0)
 ' "$RES")

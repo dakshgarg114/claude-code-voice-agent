@@ -366,7 +366,7 @@ R5_SETTINGS_JS = r"""
   openSettings("general");
   const vis = () => [...document.querySelectorAll("#settings .dlg-body [data-tab]")].filter((f) => !f.classList.contains("off-tab") && f.offsetParent !== null);
   const has = (id) => vis().some((f) => f.querySelector("#" + id));
-  out.tabs = [...document.querySelectorAll("#stabs [data-stab]")].map((b) => b.textContent).join("|") === "General|Audio|Recording|Permissions & Security|Tools|Context|Advanced|About";   // 8.1: Context, 9.3: About
+  out.tabs = [...document.querySelectorAll("#stabs [data-stab]")].map((b) => b.textContent).join("|") === "General|Audio|Models|Recording|Permissions & Security|Tools|Context|Advanced|About";   // 8.1: Context, 9.3: About, 10.3: Models
   out.general = has("set-speak") && has("set-mode") && has("set-folder") && !has("set-barge");
   showSettingsTab("audio");
   out.audio = has("set-barge") && has("set-aec") && has("set-silence") && has("set-smart") && has("set-live") && has("set-noise") && has("set-devices") && !has("set-speak");
@@ -521,6 +521,65 @@ def round6_checks(win, engine):
         return out
     except Exception as e:
         return {"js_error": str(e)[:300]}
+
+
+def round10_checks(win, engine):
+    """10.3 Models tab (10.4-10.7 add their checks here too). The engine's model methods are stubbed."""
+    out = {}
+    js = win.evaluate_js
+    calls = []
+    P, W = "mlx-community/parakeet-tdt-0.6b-v2", "mlx-community/whisper-tiny.en-mlx"
+    import stt_models
+    ov = {"active": P, "loaded": True, "switching": False, "test": None, "disk": 2_545_000_000,
+          "installed": [{**stt_models.describe(P), "size": 2_471_000_000, "active": True, "installed": True},
+                        {**stt_models.describe(W), "size": 74_000_000, "active": False, "installed": True}],
+          "recommended": [{**m, "installed": m["repo"] == P, "active": m["repo"] == P} for m in stt_models.CATALOG],
+          "downloads": {"mlx-community/whisper-large-v3-turbo": {"repo": "mlx-community/whisper-large-v3-turbo",
+                        "status": "downloading", "done": 400_000_000, "total": 1_600_000_000, "error": None}}}
+    saved = {k: getattr(engine, k) for k in ("stt_models_overview", "use_stt_model", "delete_stt_model",
+                                             "search_stt_models", "cancel_stt_download", "test_stt_models")}
+    engine.stt_models_overview = lambda: ov
+    engine.use_stt_model = lambda r: calls.append(("use", r)) or {"ok": True}
+    engine.delete_stt_model = lambda r: calls.append(("del", r)) or {"ok": True, "freed": 74_000_000}
+    engine.cancel_stt_download = lambda r: calls.append(("cancel", r)) or {"ok": True}
+    engine.search_stt_models = lambda q: calls.append(("search", q)) or {"ok": True, "results": [
+        {**stt_models.describe("mlx-community/whisper-base-mlx"), "size": 145_000_000, "installed": False}]}
+    engine.test_stt_models = lambda: calls.append(("test",)) or {"ok": True}
+    try:
+        js('openSettings("models")')
+        time.sleep(1.0)
+        out["models_tab"] = js('!document.getElementById("models-panel").classList.contains("off-tab")')
+        out["models_active"] = js(f'!!document.querySelector(\'.mdl-card.active[data-repo="{P}"]\') && document.getElementById("mdl-disk").textContent === "2.5 GB used"')
+        out["models_sizes"] = js(f'document.querySelector(\'#models-panel .mdl-card[data-repo="{W}"]\').textContent.includes("74 MB")')
+        out["models_recommended"] = js('document.querySelectorAll("#models-panel [data-mdl-get]").length === 2 && document.querySelector(".mdl-prog i").style.width === "25%"')
+        out["models_chips"] = js('document.getElementById("models-panel").textContent.includes("Custom words: Prompt + correction")')
+        out["models_delete_only_other"] = js(f'document.querySelectorAll("[data-mdl-del]").length === 1 && document.querySelector("[data-mdl-del]").dataset.mdlDel === "{W}"')
+        js(f'document.querySelector(\'[data-mdl-use="{W}"]\').click()')
+        time.sleep(0.6)
+        js('document.querySelector("[data-mdl-cancel]").click()')
+        time.sleep(0.6)
+        js('document.getElementById("mdl-q").value = "whisper base"; document.getElementById("mdl-go").click()')
+        time.sleep(1.0)
+        out["models_search"] = js('!!document.querySelector(\'#mdl-results [data-mdl-get="mlx-community/whisper-base-mlx"]\')')
+        ov["test"] = {"running": False, "status": "Done.", "result": {"source": "recordings", "audio_s": 12.3, "has_refs": True,
+                      "samples": [{"name": "a.flac", "ref": "hello world"}],
+                      "models": [{"repo": P, "name": "Parakeet TDT 0.6B v2", "speed": 40.1, "agreement": 98.0, "load_s": 1.2, "outputs": ["hello world"]},
+                                 {"repo": W, "name": "whisper-tiny.en-mlx", "speed": 70.0, "agreement": 90.0, "load_s": 0.3, "outputs": ["hello word"]}]}}
+        js('document.getElementById("mdl-test").click()')
+        time.sleep(1.0)
+        js('document.getElementById("mdl-outs").click()')
+        time.sleep(0.3)
+        out["models_test"] = js('document.getElementById("models-panel").textContent.includes("98%") && document.getElementById("models-panel").textContent.includes("hello word")')
+        out["models_calls"] = calls[:4] == [("use", W), ("cancel", "mlx-community/whisper-large-v3-turbo"), ("search", "whisper base"), ("test",)]
+        if out["models_calls"] is not True:
+            out["models_calls"] = str(calls)
+        js('showSettingsTab("general"); document.getElementById("settings").close()')
+    except Exception as e:
+        out["round10_error"] = repr(e)
+    finally:
+        for k, v in saved.items():
+            setattr(engine, k, v)
+    return out
 
 
 def round9_checks(win, engine):
@@ -697,6 +756,8 @@ def main():
         print("ROUND 8:", json.dumps(r8), flush=True)
         r9 = round9_checks(win, engine)
         print("ROUND 9:", json.dumps(r9), flush=True)
+        r10 = round10_checks(win, engine)
+        print("ROUND 10:", json.dumps(r10), flush=True)
         result["fail"] = [k for k, v in lib.items() if v is not True]
         result["fail"] += [f"round4.{k}" for k, v in r4.items() if v is not True]
         result["fail"] += [f"round5.{k}" for k, v in r5.items() if v is not True]
@@ -704,6 +765,7 @@ def main():
         result["fail"] += [f"round7.{k}" for k, v in r7.items() if v is not True]
         result["fail"] += [f"round8.{k}" for k, v in r8.items() if v is not True]
         result["fail"] += [f"round9.{k}" for k, v in r9.items() if v is not True]
+        result["fail"] += [f"round10.{k}" for k, v in r10.items() if v is not True]
         result["fail"] += [f"ws_change.{k}" for k, v in wsc.items() if v is not True]
         try:   # R1, R3 and R4 checks count too
             ui = json.loads(result["r"])

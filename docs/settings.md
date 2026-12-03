@@ -26,6 +26,18 @@ the Mac). You can change most of them by voice too: "turn on barge-in", "set pau
 - **Vocabulary:** names and terms the speech recognizer should get right. **Fix near-misses** also corrects
   words that sound close ("clawed code" → Claude Code). See [vocabulary.md](vocabulary.md).
 
+## Models
+Speech recognition models. **On this Mac:** the installed models with their disk size and the total used; the
+active one is marked; **Use** switches to another (the old one is unloaded first, so only one is in memory; the
+idle unload in Advanced still applies) and **Delete** removes one (not the active one or the only one).
+**Recommended:** Parakeet TDT 0.6B v2 (the default, English), Parakeet TDT 0.6B v3 (25 European languages),
+Whisper large-v3 turbo (99 languages) and Whisper small (English), each with size, speed, languages and how it
+uses Custom Words (Whisper models also get them as a prompt). **Search Hugging Face** lists only models CVA can
+run: mlx-community Parakeet and Whisper repos with the right files, with their download size. Downloads show
+progress and can be cancelled. **Test models** runs every installed model on your recent recordings (read on
+this Mac only; or the built-in test clips if there are none) and shows speed, agreement with what was sent for
+each recording, and the outputs side by side. Models live in the Hugging Face cache (`~/.cache/huggingface/hub`).
+
 ## Recording
 - **Keep my recordings:** save each thing you say as audio next to its transcript (a play button on your
   message), and for how long (forever, or delete after N days).
