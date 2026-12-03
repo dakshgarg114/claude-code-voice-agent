@@ -240,6 +240,12 @@ class Api:
     def cli_info(self):                    # 5.6: slash commands + models for the composer
         return self._engine.cli_info
 
+    def notch_info(self):                  # 10.6: is there a notch? (Settings > General)
+        import notch
+        n = getattr(self._engine, "notch", None)
+        return {"supported": notch.has_notch_safe(), "enabled": bool(self._engine.settings.get("notch_widget")),
+                "visible": bool(n and n.visible)}
+
     def about_info(self):                  # 9.3: Settings > About
         import app_info
         return app_info.about_info()
@@ -440,6 +446,9 @@ def main():
         events.put(ev)
         if api._phone:
             api._phone.broadcast(ev)   # item 15: same events to connected phones
+        n = getattr(getattr(api, "_engine", None), "notch", None)
+        if n is not None:
+            n.on_event(ev)             # 10.6: the notch widget follows listening state, level and usage
 
     def pump(window):
         # One thread delivers engine events to the page in order, so the engine never waits on JS.
@@ -490,6 +499,14 @@ def main():
     def started():
         threading.Thread(target=pump, args=(window,), daemon=True).start()
         engine.start()
+        try:                          # 10.6: the notch widget (created on the main thread when enabled)
+            import notch
+            engine.notch = notch.NotchWidget(engine, paths.ICON_PNG)
+            if engine.settings.get("notch_widget"):
+                engine.notch.set_enabled(True)   # hidden while there's no notched display; shows when there is
+        except Exception:
+            import traceback
+            traceback.print_exc()
 
     _set_app_identity()
     webview.start(started, debug=os.environ.get("VOICE_AGENT_DEBUG") == "1")

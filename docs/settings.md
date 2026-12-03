@@ -7,6 +7,10 @@ the Mac). You can change most of them by voice too: "turn on barge-in", "set pau
 ## General
 - **Mode:** **Voice** (talk and hear the replies) or **Typing** (type and read; no mic, no speech).
 - **Speak replies:** read Claude's answers aloud.
+- **Show CVA in the notch** (off by default; only on Macs with a notch, otherwise greyed out with a note): a
+  small black widget hugging the notch: the CVA icon with moving waveform lines while CVA listens in voice
+  mode (dimmed otherwise), and a thin ring with your Claude plan usage of the 5-hour window. Hover it for
+  "Usage 42% · resets 7:30pm". Clicks pass through it; it hides when the built-in display is off.
 - **Workspace folder:** the folder the orchestrator works in (default `~/Desktop/Orchestrator`).
 - **Updates:** this version, the latest release and the last check; **Check for updates**, **Update…**, and
   **Check for updates automatically** (at launch and once a day; on by default). See [update-button.md](update-button.md).

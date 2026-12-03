@@ -339,6 +339,7 @@ dialog::backdrop { background: rgba(20, 18, 15, .35); }
 .dlg-body [data-tab].off-tab { display: none !important; }
 #settings { width: min(640px, 94vw); }
 .dlg-body { min-height: 300px; }
+.field.disabled .label { opacity: .6; }
 .cw-field { flex-wrap: wrap; }
 .cw-box { flex-basis: 100%; margin-top: 8px; }
 .cw-add { display: flex; gap: 6px; }
@@ -738,6 +739,10 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
     <div class="field" data-tab="general">
       <div class="label"><b>Workspace folder</b><span class="folder-path" id="set-folder"></span></div>
       <button class="btn" id="set-folder-btn">Choose…</button>
+    </div>
+    <div class="field" data-tab="general" id="set-notch-box">
+      <div class="label"><b>Show CVA in the notch</b><small id="set-notch-note">A small widget beside the notch: plan usage (5-hour window) and a waveform while CVA listens. Hover it for details.</small></div>
+      <label class="switch"><input type="checkbox" id="set-notch"><span class="track"></span></label>
     </div>
     <div class="field" data-tab="general">
       <div class="label"><b>Speak replies</b><small>Read Claude's answers aloud</small></div>
@@ -2083,6 +2088,7 @@ function showSettingsTab(tab) {
   document.querySelectorAll("#settings .dlg-body [data-tab]").forEach((f) => f.classList.toggle("off-tab", f.dataset.tab !== tab));
   if (tab === "tools") { loadTools(); if (api && api.refresh_tools) loadTools(true); }   // 6.7: cached first, then fresh status
   if (tab === "audio") { fillDevices(); fillCustomWords(); }
+  if (tab === "general") fillNotch();
   if (tab === "context") fillContext();
   if (tab === "about") fillAbout();
   if (tab === "models" && window.renderModels) renderModels($("models-panel"));
@@ -2241,6 +2247,18 @@ $("set-aec").onchange = (e) => save({ aec_mode: e.target.value });   // 4.9
 $("set-noise").onchange = (e) => save({ noise_reduction: e.target.checked });   // 5.3
 $("set-fuzzy").onchange = (e) => save({ vocab_fuzzy: e.target.checked });        // 5.10
 $("set-fillers").onchange = (e) => save({ remove_fillers: e.target.checked });   // 10.5
+// 10.6: notch widget, only on Macs with a notch
+async function fillNotch() {
+  if (!api || !api.notch_info) { $("set-notch-box").style.display = "none"; return; }
+  const n = await api.notch_info() || {};
+  $("set-notch").checked = !!n.enabled && !!n.supported;
+  $("set-notch").disabled = !n.supported || !!window.__PHONE;
+  $("set-notch-box").classList.toggle("disabled", !n.supported);
+  $("set-notch-note").textContent = n.supported
+    ? "A small widget beside the notch: plan usage (5-hour window) and a waveform while CVA listens. Hover it for details."
+    : "Needs a Mac with a notch (MacBook Pro 2021 and later, MacBook Air 2022 and later), with its built-in display on.";
+}
+$("set-notch").onchange = (e) => save({ notch_widget: e.target.checked });
 $("set-maxchats").onchange = (e) => save({ max_running_chats: Number(e.target.value) });   // 5.4
 $("set-mode").onchange = (e) => { api.set_mode(e.target.value); };   // 5.8
 $("set-maxagents").onchange = (e) => save({ max_agents: Number(e.target.value) });

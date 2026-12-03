@@ -574,6 +574,14 @@ def round10_checks(win, engine):
         if out["models_calls"] is not True:
             out["models_calls"] = str(calls)
         js('showSettingsTab("general"); document.getElementById("settings").close()')
+        # 10.6 notch toggle: enabled only with a notch (this Mac's answer, whatever it is)
+        import notch
+        has = notch.has_notch_safe()
+        js('openSettings("general")')
+        time.sleep(0.8)
+        out["notch_toggle"] = js('document.getElementById("set-notch").disabled') == (not has) and \
+            ("Needs a Mac with a notch" in js('document.getElementById("set-notch-note").textContent')) == (not has)
+        js('showSettingsTab("general"); document.getElementById("settings").close()')
         # 10.4 Custom Words: Add -> chip, ✕ -> gone (the real engine, temp data dir)
         js('openSettings("audio")')
         time.sleep(0.8)

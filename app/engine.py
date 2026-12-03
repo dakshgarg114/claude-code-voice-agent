@@ -92,6 +92,7 @@ DEFAULT_SETTINGS = {
     "disabled_tools": [],        # 5.9: built-in tools turned off in Settings > Tools
     "disabled_mcp": [],          # 5.9: MCP servers turned off in Settings > Tools
     "max_running_chats": 3,      # 5.4: chats that keep a live Claude Code process at once
+    "notch_widget": False,       # 10.6: show CVA in the notch (Macs with a notch; app/notch.py)
     "remove_fillers": True,      # 10.5: strip "um", "uh", "er", "ah", "hmm" from final transcripts (app/fillers.py)
     "vocab_fuzzy": True,         # 5.10: also correct near-misses of known terms (Handy-style fuzzy matching)
     "noise_reduction": True,     # 5.3: RNNoise on the mic before VAD/STT (app/denoise.py)
@@ -719,6 +720,8 @@ class Engine:
         self._write_json(SETTINGS_FILE, self.settings)
         if "vocab_fuzzy" in changes:
             self.vocab.fuzzy = bool(changes["vocab_fuzzy"])
+        if "notch_widget" in changes and getattr(self, "notch", None) is not None:
+            self.notch.set_enabled(bool(changes["notch_widget"]))     # 10.6
         if "keep_recordings_days" in changes:
             threading.Thread(target=self._cleanup_recordings, daemon=True).start()
         if self.listener:

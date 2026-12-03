@@ -410,7 +410,79 @@ def group_fillers_audio():
           strip_fillers(raw) == "So, what was I saying?", f"{raw!r} -> {strip_fillers(raw)!r}")
 
 
-GROUPS = {"fillers": group_fillers, "fillers_audio": group_fillers_audio, "words": group_words, "about": group_about, "agents": group_agents, "models": group_models, "models_engine": group_models_engine}
+# ------------------------------------------------------------------ 10.6 notch widget
+
+def group_notch():
+    import time
+    import notch
+    import usage
+    check("10.6 no notch without a safe-area top inset", notch.notch_geometry((0, 0, 1440, 900), 0) is None)
+    g = notch.notch_geometry((0, 0, 1512, 982), 38, (0, 944, 662, 38), (850, 944, 662, 38))
+    check("10.6 notch from the auxiliary areas", g == (662, 944, 188, 38), g)
+    check("10.6 widget frame = notch + an ear each side", notch.widget_frame(g) == (662 - notch.EAR, 944, 188 + 2 * notch.EAR, 38))
+    g2 = notch.notch_geometry((0, 0, 1512, 982), 32)
+    check("10.6 a notch without auxiliary areas is centred", g2 and abs(g2[0] + g2[2] / 2 - 756) < 1e-6 and g2[3] == 32)
+    now = time.time()
+    t = notch.usage_text({"utilization": 0.42, "reset": now + 3600}, now)
+    check("10.6 hover text", t.startswith("Usage 42% · resets ") and notch.usage_text({}).startswith("Usage: no data"), t)
+    # usage utilization from rate_limit_event
+    uw = usage.UsageWindow(DATA / "uw.json")
+    reset = now + 2 * 3600
+    uw.on_rate_limit({"status": "allowed", "resets_at": reset, "rate_limit_type": "five_hour", "utilization": 0.42})
+    check("10.6 the usage window keeps the utilization", uw.public()["utilization"] == 0.42)
+    uw.on_rate_limit({"status": "allowed", "resets_at": reset + 5 * 3600, "rate_limit_type": "five_hour"})
+    check("10.6 a new window without a figure shows none (not the old one)", uw.public()["utilization"] is None)
+    uw.on_rate_limit({"status": "allowed", "resets_at": reset, "rate_limit_type": "five_hour", "utilization": 57})
+    check("10.6 a percent figure is read as a percent", uw.public()["utilization"] == 0.57)
+    # draw it without a window
+    png = notch.render_png(DATA / "notch.png", True, 0.42, ROOT / "app" / "icon.png")
+    check("10.6 renders (icon, waveform, ring)", Path(png).stat().st_size > 1000)
+    # lifecycle with an invisible panel (alpha 0) and a pretend notch
+    from AppKit import NSApplication
+    NSApplication.sharedApplication()
+
+    class Eng:
+        mode = "voice"
+        usage_window = uw
+        def typing(self): return self.mode == "typing"
+    eng = Eng()
+    w = notch.NotchWidget(eng, ROOT / "app" / "icon.png")
+    real_find = notch.find_notch
+    notch.find_notch = lambda: (None, g)
+    try:
+        w.enabled = True
+        w._ensure()
+        w.panel.setAlphaValue_(0.0)
+        w.tip.setAlphaValue_(0.0)
+        w._place()
+        f = w.panel.frame()
+        check("10.6 panel hugs the notch, click-through, non-activating", w.visible and (f.origin.x, f.size.width) ==
+              (662 - notch.EAR, 188 + 2 * notch.EAR) and w.panel.ignoresMouseEvents() and not w.panel.canBecomeMainWindow())
+        check("10.6 idle: no animation timer (no CPU when idle)", w.timer is None and not w.view.listening)
+        w.on_event({"type": "status", "state": "listening"})
+        check("10.6 listening in voice mode: waveform animates", w.view.listening and w.timer is not None)
+        w.on_event({"type": "status", "state": "thinking"})
+        check("10.6 not listening: timer stops", w.timer is None and not w.view.listening)
+        eng.mode = "typing"
+        w.on_event({"type": "status", "state": "listening"})
+        check("10.6 typing mode: static", not w.view.listening and w.timer is None)
+        check("10.6 usage ring value", abs((w.view.usage or 0) - 0.57) < 1e-9)
+        notch.find_notch = lambda: (None, None)
+        w._place()
+        check("10.6 no notched display (lid closed): hidden", not w.visible and not w.panel.isVisible())
+        w.set_enabled(False)
+        check("10.6 turning it off removes the panel and monitors", w.panel is None and not w.monitors and w.observer is None)
+    finally:
+        notch.find_notch = real_find
+    ui = (ROOT / "app" / "ui" / "index.html").read_text()
+    main = (ROOT / "app" / "main.py").read_text()
+    import engine as E
+    check("10.6 setting (off by default), General toggle disabled without a notch, wired in main",
+          E.DEFAULT_SETTINGS.get("notch_widget") is False and 'id="set-notch"' in ui and "Needs a Mac with a notch" in ui
+          and "def notch_info" in main and "n.on_event(ev)" in main and "NotchWidget(engine" in main)
+
+
+GROUPS = {"notch": group_notch, "fillers": group_fillers, "fillers_audio": group_fillers_audio, "words": group_words, "about": group_about, "agents": group_agents, "models": group_models, "models_engine": group_models_engine}
 
 
 def main():

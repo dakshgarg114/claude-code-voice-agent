@@ -117,6 +117,18 @@ class UsageWindow:
         if (info.get("rate_limit_type") or "five_hour") != "five_hour" or not info.get("resets_at"):
             return False
         changed = self.set_reset(info["resets_at"], "claude")
+        u = info.get("utilization")
+        if u is not None:            # 10.6: how much of the window is used (the notch widget shows it)
+            try:
+                u = float(u)
+                u = u / 100 if u > 1.5 else u
+                u = round(min(max(u, 0.0), 1.0), 4)
+            except (TypeError, ValueError):
+                u = None
+            if u is not None and (self.state.get("utilization") != u or self.state.get("util_reset") != float(info["resets_at"])):
+                self.state["utilization"], self.state["util_reset"] = u, float(info["resets_at"])
+                self.save()
+                changed = True
         if info.get("status") == "rejected":
             self.state["limit"] = {"reset": info["resets_at"], "t": time.time()}
             self.save()
@@ -139,4 +151,5 @@ class UsageWindow:
         active = self.active(now)
         return {"active": active, "start": s.get("start") if active else None,
                 "reset": s.get("reset") if active else None, "source": s.get("source"),
-                "warmed_at": s.get("warmed_at"), "last_reset": s.get("reset") if not active else None}
+                "warmed_at": s.get("warmed_at"), "last_reset": s.get("reset") if not active else None,
+                "utilization": s.get("utilization") if active and s.get("util_reset") == s.get("reset") else None}
