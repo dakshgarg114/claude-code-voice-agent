@@ -77,7 +77,10 @@ cat > "$APP/Contents/Info.plist" <<EOF
 EOF
 
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
-# ad-hoc signature with the bundle id, so macOS keys the permissions on "CVA Dev" (local.cva-dev)
-codesign --force --sign - --identifier "$BUNDLE_ID" "$APP" >/dev/null
+# Sign with the bundle id, so macOS keys the permissions on "CVA Dev" (local.cva-dev). With the stable
+# self-signed "CVA Code Signing" certificate (login keychain) permissions survive rebuilds; else ad-hoc.
+SIGN_ID="${CVA_SIGN_IDENTITY:-CVA Code Signing}"
+security find-identity -p codesigning 2>/dev/null | grep -q "\"$SIGN_ID\"" || SIGN_ID="-"
+codesign --force --sign "$SIGN_ID" --identifier "$BUNDLE_ID" "$APP" >/dev/null
 echo "Built: $APP"
 echo "Drag it to /Applications or the Dock, or run: open \"$APP\""

@@ -280,9 +280,18 @@ sys.exit(1 if bad else 0)
 fi
 
 # ---- 7. sign, then move into dist/ -------------------------------------------------------------
-step "Ad-hoc code signing"
+# A stable signing identity keeps macOS permissions (Screen Recording, Accessibility, mic) across updates:
+# with ad-hoc signing every build is a "new app" to macOS. The identity is a self-signed certificate in the
+# builder's login keychain (never in the repo). Override with CVA_SIGN_IDENTITY; falls back to ad-hoc.
+SIGN_ID="${CVA_SIGN_IDENTITY:-CVA Code Signing}"
+if security find-identity -p codesigning 2>/dev/null | grep -q "\"$SIGN_ID\""; then
+  step "Code signing with \"$SIGN_ID\""
+else
+  step "Ad-hoc code signing (no \"$SIGN_ID\" certificate in the keychain; permissions won't survive updates)"
+  SIGN_ID="-"
+fi
 xattr -cr "$APP_STAGE"
-codesign --force --deep --sign - "$APP_STAGE"
+codesign --force --deep --sign "$SIGN_ID" "$APP_STAGE"
 codesign --verify --deep --strict --verbose=1 "$APP_STAGE"
 
 rm -rf "$APP"          # only "CVA.app"; "CVA Dev.app" and the old "Voice Agent*.app" are never touched
