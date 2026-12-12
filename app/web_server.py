@@ -191,6 +191,7 @@ class PhoneServer:
         self._sink_sock = None
         self.sink_port = None
         self._ts_all: list = []      # every Tailscale address on the Mac (2+ = two Tailscale clients)
+        self._rids: collections.OrderedDict = collections.OrderedDict()   # request id -> Future (retries)
         self._auth_logged: dict = {}  # ip -> last time a refused request was logged (one line a minute)
 
     # ------------------------------------------------------------ lifecycle
@@ -544,13 +545,35 @@ class PhoneServer:
             try:
                 body = await request.json()
                 method, args = body.get("method"), body.get("args") or []
+                rid = str(body.get("rid") or "")[:80]
                 if not isinstance(args, list):
                     raise ValueError
             except Exception:
                 return JSONResponse({"error": "bad request"}, status_code=400)
+            if rid and rid in server._rids:
+                # the page retried a call whose answer it never got (the link dropped): answer it
+                # from the first try instead of running it again (no double-sent messages)
+                _log(f"rpc {method} retried by the phone: answering from the first try")
+                status, payload = await asyncio.shield(server._rids[rid])
+                return JSONResponse(payload, status_code=status)
+            fut = asyncio.get_running_loop().create_future()
+            if rid:
+                server._rids[rid] = fut
+                while len(server._rids) > 300:
+                    server._rids.popitem(last=False)
+            try:
+                status, payload = await call_rpc(method, args)
+            except BaseException:
+                server._rids.pop(rid, None)
+                fut.cancel()
+                raise
+            fut.set_result((status, payload))
+            return JSONResponse(payload, status_code=status)
+
+        async def call_rpc(method, args):
             fn = getattr(server.api, method, None) if method in ALLOWED else None
             if fn is None:
-                return JSONResponse({"error": f"{method} is not allowed from the phone"}, status_code=403)
+                return 403, {"error": f"{method} is not allowed from the phone"}
             if method == "update_settings":
                 changes = args[0] if args and isinstance(args[0], dict) else {}
                 args = [{k: v for k, v in changes.items() if not k.startswith(PROTECTED_KEYS)}]
@@ -559,11 +582,11 @@ class PhoneServer:
                 result = await run_in_threadpool(fn, *args)
             except Exception as e:
                 _log(f"rpc {method} failed: {type(e).__name__}: {e}")
-                return JSONResponse({"error": str(e)}, status_code=500)
+                return 500, {"error": str(e)}
             took = time.monotonic() - t0
             if took > SLOW_REQUEST_S:
                 _log(f"rpc {method} took {took:.1f} s on the Mac")
-            return JSONResponse({"result": result})
+            return 200, {"result": result}
 
         async def alive(_request):
             return Response(status_code=204)   # the guard already noted the page's id (X-CVA-Client)

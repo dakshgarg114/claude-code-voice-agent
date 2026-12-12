@@ -16,17 +16,33 @@
   }
   setInterval(heartbeat, HB_MS);
 
+  function fetchT(url, opts, ms) {   // fetch with a time limit (a request on a dead link never ends)
+    const ac = new AbortController(), t = setTimeout(() => ac.abort(), ms);
+    return fetch(url, { ...opts, signal: ac.signal }).finally(() => clearTimeout(t));
+  }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  let rpcSeq = 0;
+  // A call that fails on the network (or times out) is sent again with the same request id; the
+  // server answers a repeat from the first try, so nothing runs twice (e.g. a message sent twice).
   async function call(method, args) {
     if (method === "set_listening") return setPhoneMic(!!args[0]);
-    const r = await fetch("/rpc", {
-      method: "POST", credentials: "same-origin",
-      headers: { "Content-Type": "application/json", ...HDR },
-      body: JSON.stringify({ method, args }),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error || r.statusText);
-    if (method === "get_state" && j.result) j.result.listening = micOn;
-    return j.result;
+    const body = JSON.stringify({ method, args, rid: CID + "-" + (++rpcSeq) });
+    const ms = 30000 + body.length / 20;   // big uploads (images) get more time on a slow link
+    let err = null;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (attempt) await sleep(600 * 2 ** (attempt - 1));
+      let r;
+      try {
+        r = await fetchT("/rpc", { method: "POST", credentials: "same-origin",
+          headers: { "Content-Type": "application/json", ...HDR }, body }, ms);
+      } catch (e) { err = e; continue; }
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 502 || r.status === 503 || r.status === 504) { err = new Error(r.statusText); continue; }
+      if (!r.ok) throw new Error(j.error || r.statusText);
+      if (method === "get_state" && j.result) j.result.listening = micOn;
+      return j.result;
+    }
+    throw new Error("Can't reach the Mac (" + ((err && err.message) || "network") + ")");
   }
   const api = new Proxy({}, { get: (_t, name) => (...args) => call(String(name), args) });
   window.pywebview = { api };

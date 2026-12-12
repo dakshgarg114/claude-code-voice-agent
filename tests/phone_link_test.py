@@ -385,7 +385,39 @@ def t_gzip():
         srv.stop()
 
 
-GROUPS = {"gzip": t_gzip, "logging": t_logging, "tailscale": t_tailscale, "halfopen": t_halfopen, "replay": t_replay,
+def t_retry():
+    import json as _json
+    import threading
+    eng, srv = start()
+    sent = []
+
+    def send_text(text, images=None):
+        time.sleep(0.5)
+        sent.append(text)
+    srv.api.send_text = send_text
+    try:
+        body = _json.dumps({"method": "send_text", "args": ["hi"], "rid": "page1-7"})
+        hdr = {"Content-Type": "application/json", "Cookie": COOKIE}
+        out = []
+        th = [threading.Thread(target=lambda: out.append(req(srv.port, "POST", "/rpc", body, hdr)[0].status))
+              for _ in range(2)]
+        th[0].start()
+        time.sleep(0.1)          # the retry arrives while the first try is still running
+        th[1].start()
+        for t in th:
+            t.join()
+        r, _ = req(srv.port, "POST", "/rpc", body, hdr)    # ... and once more after it finished
+        check("a retried call (same request id) runs once", sent == ["hi"] and out == [200, 200] and r.status == 200,
+              (sent, out, r.status))
+        check("... and the retry is logged", bool(logs("rpc send_text retried by the phone")))
+        req(srv.port, "POST", "/rpc", _json.dumps({"method": "send_text", "args": ["again"], "rid": "page1-8"}), hdr)
+        req(srv.port, "POST", "/rpc", _json.dumps({"method": "send_text", "args": ["again"]}), hdr)
+        check("a new request id (or none) runs again", sent == ["hi", "again", "again"], sent)
+    finally:
+        srv.stop()
+
+
+GROUPS = {"retry": t_retry, "gzip": t_gzip, "logging": t_logging, "tailscale": t_tailscale, "halfopen": t_halfopen, "replay": t_replay,
           "audio": t_audio}
 
 
