@@ -24,6 +24,7 @@ queued), length 0xFFFFFFFF = end of utterance. Client: tts/remote_sink.py (Remot
 
 import asyncio
 import base64
+import collections
 import hmac
 import json
 import logging
@@ -50,7 +51,9 @@ TTS_SR = 24000
 SLOW_REQUEST_S = 1.0        # log requests slower than this
 KEEPALIVE_S = 10.0          # an idle stream gets an `event: ping` this often (the page's watchdog sees it)
 HEARTBEAT_DEAD_S = 30.0     # a page that sent no heartbeat (POST /alive, every 10 s) for this long is gone
-WRITE_STALL_S = 30.0        # ... and so is a stream whose writes are stuck this long without heartbeats
+WRITE_STALL_S = 30.0
+RING_EVENTS, RING_BYTES = 2000, 4 * 1024 * 1024   # recent events kept for phones that reconnect
+RESYNC = "event: resync\ndata: {}\n\n"            # "you missed too much: reload the state"        # ... and so is a stream whose writes are stuck this long without heartbeats
 BACKLOG_WARN = 200          # log when a phone's stream queue grows past this (slow or dead link)
 
 
@@ -161,6 +164,12 @@ class PhoneServer:
         self._events: list = []     # [_Stream] one per /events stream
         self._audio: list = []      # [_Stream] one per /audio/out stream
         self._alive: dict = {}      # page id (cid) -> time.monotonic() of its last request or heartbeat
+        # every event gets an SSE id "<boot>-<seq>"; a page that reconnects says which one it saw last
+        # (Last-Event-ID, or ?last=) and gets what it missed from this ring, or RESYNC if it's gone
+        self._boot = secrets.token_hex(3)
+        self._seq = 0
+        self._ring: collections.deque = collections.deque()    # (seq, data)
+        self._ring_bytes = 0
         self._lock = threading.Lock()
         self._sink_sock = None
         self.sink_port = None
@@ -334,14 +343,39 @@ class PhoneServer:
             pass
 
     def broadcast(self, ev: dict):
-        """Send one engine event to every connected phone (called from main.py's emit)."""
-        if not self._events:
+        """Send one engine event to every connected phone (called from main.py's emit). Kept in the
+        ring even with no phone connected, so a phone that drops mid-reply gets the rest on reconnect.
+        Mic levels (12 a second, useless later) get no id and aren't kept."""
+        if not self.running():
             return
-        data = "data: " + json.dumps(ev) + "\n\n"
-        with self._lock:
-            clients = list(self._events)
-        for st in clients:
-            self._put(st, data)
+        body = json.dumps(ev)
+        with self._lock:      # ids, ring order and queue order must agree
+            if ev.get("type") == "level":
+                if not self._events:
+                    return
+                data = "data: " + body + "\n\n"
+            else:
+                self._seq += 1
+                data = f"id: {self._boot}-{self._seq}\ndata: {body}\n\n"
+                self._ring.append((self._seq, data))
+                self._ring_bytes += len(data)
+                while len(self._ring) > RING_EVENTS or self._ring_bytes > RING_BYTES:
+                    self._ring_bytes -= len(self._ring.popleft()[1])
+            for st in self._events:
+                self._put(st, data)
+
+    def _missed(self, last: str):
+        """Events after id `last` (call with the lock held): a list, or None when the ring can't
+        cover the gap (another server run, or too old)."""
+        boot, _, n = (last or "").partition("-")
+        if boot != self._boot or not n.isdigit():
+            return None
+        n = int(n)
+        if n >= self._seq:
+            return []
+        if not self._ring or self._ring[0][0] > n + 1:
+            return None
+        return [d for s, d in self._ring if s > n]
 
     def _audio_out(self, kind: str, pcm: bytes = b""):
         with self._lock:
@@ -518,12 +552,21 @@ class PhoneServer:
             cid = (qs.get("cid") or [""])[0][:64] or None
             loop = asyncio.get_running_loop()
             st = _Stream(kind, cid, _peer(scope), loop)
+            last = (qs.get("last") or [""])[0]
+            for k, v in scope.get("headers", []):
+                if k == b"last-event-id" and v:        # the browser's own reconnect
+                    last = v.decode("latin-1")
+            replay = []
             with server._lock:
                 lst = server._audio if kind == "audio" else server._events
                 old = [o for o in lst if cid and o.cid == cid]
                 for o in old:
                     lst.remove(o)
                     o.why = "replaced by a newer stream from the same page"
+                if kind == "events" and last:
+                    replay = server._missed(last)
+                    for d in (replay if replay is not None else [RESYNC]):
+                        st.q.put_nowait(d)
                 lst.append(st)
                 n_open = len(server._events) + len(server._audio)
             for o in old:
@@ -535,7 +578,10 @@ class PhoneServer:
                         server._alive.pop(k, None)
             if kind == "audio":
                 server._update_sink_file()
-            _log(f"+ {kind} stream from {st.peer}{' (replaces a stale one)' if old else ''} ({n_open} open)")
+            note = ""
+            if last and kind == "events":
+                note = ", resync" if replay is None else f", replayed {len(replay)}"
+            _log(f"+ {kind} stream from {st.peer}{' (replaces a stale one)' if old else ''}{note} ({n_open} open)")
 
             async def listen():
                 while (await receive())["type"] != "http.disconnect":

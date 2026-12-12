@@ -39,11 +39,82 @@
     if (ev.type === "level" && micOn) return;   // the phone shows its own mic level
     if (window.__engine) window.__engine(ev);
   }
-  const events = new EventSource("/events?cid=" + CID);
-  events.onmessage = (m) => { try { deliver(JSON.parse(m.data)); } catch (e) { console.error(e); } };
+
+  // ------------------------------------------------------------ the link to the Mac
+  // Every event has an id; on a reconnect the server replays what this page missed (or says
+  // "resync" and the page reloads the state). A watchdog reopens a stream that went quiet (the server
+  // pings every 10 s): phones often lose a connection without either side noticing (screen locked,
+  // Wi-Fi <-> cellular, Tailscale path change), and iOS gives up on an EventSource after an HTTP
+  // error instead of retrying.
+  const DEAD_MS = 25000;
+  let banner = null, downSince = 0;
+  function showBanner() {
+    if (!downSince || Date.now() - downSince < 2500) return;
+    if (!banner) {
+      banner = document.createElement("div");
+      banner.id = "phone-link";
+      banner.setAttribute("role", "status");
+      banner.style.cssText = "position:fixed;top:calc(env(safe-area-inset-top,0px) + 6px);left:50%;transform:translateX(-50%);" +
+        "z-index:9999;background:#333;color:#fff;font:13px -apple-system,system-ui,sans-serif;padding:6px 12px;" +
+        "border-radius:14px;opacity:.92;pointer-events:none";
+      banner.textContent = "Reconnecting to the Mac…";
+      document.body.appendChild(banner);
+    }
+    banner.hidden = false;
+  }
+  function linkUp() { downSince = 0; if (banner) banner.hidden = true; }
+  function linkDown() { if (!downSince) { downSince = Date.now(); setTimeout(showBanner, 2600); } }
+  window.__phoneLink = () => ({ cid: CID, lastId, events: events && events.readyState, audio: audioOut && audioOut.readyState,
+    up: !downSince, opens: opens });
+
+  let events = null, lastId = "", lastSeen = Date.now(), backoff = 1000, retryTimer = null, opens = 0;
+  function openEvents() {
+    clearTimeout(retryTimer); retryTimer = null;
+    if (events) events.close();
+    opens++;
+    const es = events = new EventSource("/events?cid=" + CID + (lastId ? "&last=" + encodeURIComponent(lastId) : ""));
+    lastSeen = Date.now();
+    const alive = () => { lastSeen = Date.now(); backoff = 1000; linkUp(); };
+    es.onopen = alive;
+    es.onmessage = (m) => {
+      alive();
+      if (m.lastEventId) lastId = m.lastEventId;
+      try { deliver(JSON.parse(m.data)); } catch (e) { console.error(e); }
+    };
+    es.addEventListener("ping", alive);
+    es.addEventListener("resync", () => { alive(); if (window.__resync) window.__resync(); });
+    es.onerror = () => {
+      if (es !== events) return;
+      linkDown();
+      if (es.readyState === 2) retryLater();     // CLOSED: the browser gave up; CONNECTING: it retries itself
+    };
+  }
+  function retryLater() {
+    if (retryTimer) return;
+    const wait = backoff * (0.75 + Math.random() / 2);
+    backoff = Math.min(backoff * 2, 15000);
+    retryTimer = setTimeout(() => { retryTimer = null; openEvents(); if (audioOut) openAudio(); }, wait);
+  }
+  function checkLink(soon) {
+    const quiet = Date.now() - lastSeen;
+    if (quiet > (soon ? 12000 : DEAD_MS)) {
+      linkDown();
+      heartbeat();
+      openEvents();
+      if (audioOut) openAudio();
+    } else if (audioOut && Date.now() - audioSeen > (soon ? 12000 : DEAD_MS)) {
+      openAudio();
+    }
+  }
+  setInterval(() => checkLink(false), 3000);
+  // back from the background / a locked screen / bfcache, or the network came back: check right away
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { heartbeat(); checkLink(true); } });
+  window.addEventListener("pageshow", (e) => { if (e.persisted) { heartbeat(); checkLink(true); } });
+  window.addEventListener("online", () => { heartbeat(); checkLink(true); });
+  openEvents();
 
   // ------------------------------------------------------------ Claude's voice on the phone
-  let ctx = null, nextTime = 0, sources = [], audioOut = null;
+  let ctx = null, nextTime = 0, sources = [], audioOut = null, audioSeen = Date.now();
   const JITTER = 0.15;
   function audioContext() {
     if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -70,12 +141,22 @@
     sources.push(src);
     src.onended = () => { sources = sources.filter((s) => s !== src); };
   }
+  function openAudio() {
+    if (audioOut) audioOut.close();
+    const es = audioOut = new EventSource("/audio/out?cid=" + CID);
+    audioSeen = Date.now();
+    const seen = () => { audioSeen = Date.now(); };
+    es.onopen = seen;
+    es.addEventListener("ping", seen);
+    es.addEventListener("pcm", (m) => { seen(); playPcm(m.data); });
+    es.addEventListener("stop", () => { seen(); stopPlayback(); });
+    es.addEventListener("end", seen);
+    es.onerror = () => { if (es === audioOut && es.readyState === 2) retryLater(); };
+  }
   function startSpeaker() {   // needs a user gesture first (browsers block autoplay)
-    if (audioOut) return;
+    if (audioOut) { audioContext(); return; }
     audioContext();
-    audioOut = new EventSource("/audio/out?cid=" + CID);
-    audioOut.addEventListener("pcm", (m) => playPcm(m.data));
-    audioOut.addEventListener("stop", stopPlayback);
+    openAudio();
   }
   ["pointerdown", "keydown", "touchend"].forEach((t) =>
     window.addEventListener(t, startSpeaker, { capture: true, passive: true }));

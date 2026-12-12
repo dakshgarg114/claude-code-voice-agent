@@ -201,7 +201,86 @@ def t_halfopen():
         srv.stop()
 
 
-GROUPS = {"logging": t_logging, "tailscale": t_tailscale, "halfopen": t_halfopen}
+def parse_sse(raw: bytes):
+    out = []
+    for block in raw.decode(errors="replace").split("\n\n"):
+        item = {"event": "message"}
+        for line in block.split("\n"):
+            if line.startswith("id: "):
+                item["id"] = line[4:]
+            elif line.startswith("event: "):
+                item["event"] = line[7:]
+            elif line.startswith("data: "):
+                item["data"] = line[6:]
+        if "data" in item:
+            out.append(item)
+    return out
+
+
+def t_replay():
+    eng, srv = start()
+    port = srv.port
+    try:
+        a = RawStream(port, "/events?cid=r1")
+        wait_for(lambda: len(srv._events) == 1)
+        for i in range(3):
+            srv.broadcast({"type": "message", "n": i})
+        srv.broadcast({"type": "level", "value": 0.3})
+        got = [x for x in parse_sse(a.read_some(0.5)) if x["event"] == "message"]
+        check("events carry ids", len(got) == 4 and all("id" in x for x in got[:3]), got)
+        check("mic levels carry no id", "id" not in got[3], got[3:])
+        last = got[2]["id"]
+        a.close()
+        wait_for(lambda: not srv._events)
+        for i in range(3, 5):                       # missed while the phone was away
+            srv.broadcast({"type": "message", "n": i})
+        LOG.clear()
+        b = RawStream(port, f"/events?cid=r1&last={last}")
+        got = [x for x in parse_sse(b.read_some(0.5)) if x["event"] == "message"]
+        check("a reconnecting page gets exactly what it missed, in order",
+              [__import__("json").loads(x["data"])["n"] for x in got] == [3, 4], got)
+        check("... logged as a replay", bool(logs("replayed 2")), LOG[-2:])
+        b.close()
+
+        import socket
+        c = socket.create_connection(("127.0.0.1", port))
+        c.sendall((f"GET /events?cid=r1&last={last} HTTP/1.1\r\nHost: x\r\nCookie: {COOKIE}\r\n"
+                   f"Last-Event-ID: {got[0]['id']}\r\n\r\n").encode())
+        c.settimeout(0.5)
+        raw = b""
+        try:
+            while True:
+                chunk = c.recv(65536)
+                if not chunk:
+                    break
+                raw += chunk
+        except OSError:
+            pass
+        c.close()
+        got2 = [__import__("json").loads(x["data"])["n"] for x in parse_sse(raw) if x["event"] == "message"]
+        check("the browser's Last-Event-ID wins over ?last=", got2 == [4], got2)
+
+        d = RawStream(port, "/events?cid=r2&last=ffffff-3")
+        items = parse_sse(d.read_some(0.5))
+        check("an id from another server run -> resync", any(x["event"] == "resync" for x in items), items)
+        d.close()
+
+        old = web_server.RING_EVENTS
+        web_server.RING_EVENTS = 5
+        try:
+            for i in range(10):
+                srv.broadcast({"type": "message", "n": 100 + i})
+            e = RawStream(port, f"/events?cid=r3&last={last}")
+            items = parse_sse(e.read_some(0.5))
+            check("a gap older than the ring -> resync", items and items[0]["event"] == "resync", items[:2])
+            e.close()
+        finally:
+            web_server.RING_EVENTS = old
+    finally:
+        srv.stop()
+
+
+GROUPS = {"logging": t_logging, "tailscale": t_tailscale, "halfopen": t_halfopen, "replay": t_replay}
 
 
 def main():

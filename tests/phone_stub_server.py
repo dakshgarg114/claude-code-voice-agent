@@ -130,6 +130,7 @@ class FakeClient:
                 await self.q.put(UserMessage(content=[ToolResultBlock(tool_use_id=tid, content="file\n" * 200,
                                                                       is_error=False)]))
                 await self.q.put(AssistantMessage(content=[TextBlock(text=f"Step {i}: " + LOREM * 8)], model="fake"))
+            await self.q.put(AssistantMessage(content=[TextBlock(text=f"Done: {text[:80]}")], model="fake"))
             await self._result()
         except asyncio.CancelledError:
             await self._result(True, "error_during_execution")
