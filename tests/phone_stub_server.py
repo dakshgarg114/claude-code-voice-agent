@@ -49,6 +49,9 @@ ap.add_argument("--token", default="soak-token")
 ap.add_argument("--chat-kb", type=int, default=0, help="pre-fill the open chat with about this many KB")
 ap.add_argument("--tts-seconds", type=float, default=12.0)
 ap.add_argument("--tts-speed", type=float, default=6.0, help="synthesis speed (x real time)")
+ap.add_argument("--amplitude", type=float, default=1e-4,
+                help="synthetic speech level. Default: inaudible. Only phone_soak.py (a Python client that never "
+                     "plays anything) raises it, so clip sizes are realistic; browser tests keep the default")
 ap.add_argument("--keepalive", type=float, default=None, help="override the SSE keep-alive interval (s)")
 ap.add_argument("--level", action="store_true", help="emit mic-level events ~12/s (listening on the Mac)")
 ARGS = ap.parse_args()
@@ -116,6 +119,19 @@ class FakeClient:
                                                    num_turns=1, session_id=f"sess-{id(self)}", total_cost_usd=0.0,
                                                    usage={}, result=AUTH_MSG.split(": ", 1)[1]))
                 await self.q.put(ResultError(AUTH_MSG, exit_code=1))
+                return
+            if "ask" in low.split():         # a permission popup the phone has to answer
+                r = await self.options.can_use_tool("Bash", {"command": "rm -rf build/tmp"}, SimpleNamespace(agent_id=None))
+                await self.q.put(AssistantMessage(content=[TextBlock(text=f"Done: ask -> {type(r).__name__}")], model="fake"))
+                await self._result()
+                return
+            if "code" in low.split():
+                await self.q.put(AssistantMessage(content=[TextBlock(text=(
+                    "Here is the script:\n\n```python\nimport subprocess, sys\n"
+                    "result = subprocess.run(['git', 'log', '--oneline', '--decorate', '--graph', '--all', '-n', '50'], "
+                    "capture_output=True, text=True, check=False)  # a long line that must scroll inside its box\n"
+                    "print(result.stdout)\n```\n\nRun it with `python3 log.py`. **Done: code**"))], model="fake"))
+                await self._result()
                 return
             if "big" in low:
                 await self.q.put(AssistantMessage(content=[TextBlock(text=(LOREM * 4000)[:300_000])], model="fake"))
@@ -218,7 +234,8 @@ class FakeVoice:
                 return
             # inaudible on purpose (1e-4 amplitude): the bytes still flow, nothing can be heard if a
             # test page ever plays it
-            a = (1e-4 * np.sin(2 * np.pi * (220 + 20 * i) * t)).astype(np.float32)
+            a = (ARGS.amplitude * np.sin(2 * np.pi * (220 + 20 * i) * t)
+                 * (1 + 0.5 * np.sin(2 * np.pi * 3 * t))).astype(np.float32)
             if not self.sink.send(a):
                 return
             time.sleep(chunk / sr / ARGS.tts_speed)
@@ -307,7 +324,7 @@ def main():
             except OSError:
                 pass
             body = json.dumps({
-                "events": len(phone._events), "audio": len(phone._audio), "sink": sink,
+                "events": len(phone._streams), "audio": int(phone._audio_pages()), "sink": sink,
                 "sink_is_phone": bool(sink and phone.sink_port and sink.endswith(f":{phone.sink_port}")),
                 "threads": threading.active_count(), "fds": len(os.listdir("/dev/fd")),
                 "rss_mb": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6, 1),
