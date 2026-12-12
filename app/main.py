@@ -390,7 +390,7 @@ class Api:
         return self._engine.change_workspace(path, mode)
 
     # R6: first-run setup wizard (app/setup_wizard.py, ui/wizard.js). Mac only: these are NOT in
-    # web_server.ALLOWED, so the phone can't call them.
+    # the phone page (web_server.PHONE_ACTIONS: chat actions only), so the phone can't call them.
     def _wiz(self):
         if getattr(self, "_wizard", None) is None:
             from setup_wizard import SetupWizard

@@ -989,7 +989,7 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
 <script>
 const $ = (id) => document.getElementById(id);
 const app = $("app");
-// 4.8: phone-first layout when served to a phone (phone_bridge.js) or in a narrow viewport
+// 4.8: phone-first layout in a narrow viewport (the phone itself now gets app/ui/phone.html)
 const PHONE_MQ = window.matchMedia("(max-width: 640px)");
 function applyPhone() {
   const on = !!window.__PHONE || PHONE_MQ.matches;
