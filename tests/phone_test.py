@@ -191,10 +191,11 @@ def main():
         sink = RemoteSink(eng.sink_file)
         pcm = (np.linspace(-0.5, 0.5, 2400)).astype(np.float32)
         check("RemoteSink sends", sink.send(pcm) and sink.end() and sink.stop())
-        got = out.wait(lambda i: i[0] == "pcm")
-        recv = np.frombuffer(base64.b64decode(got[0][1]), dtype="<i2").astype(np.float32) / 32767 if got else None
-        check("TTS sink -> /audio/out (pcm)", recv is not None and len(recv) == 2400
-              and np.allclose(recv, pcm, atol=1e-3))
+        got = out.wait(lambda i: i[0] == "ulaw")
+        from web_server import ulaw_decode
+        recv = ulaw_decode(base64.b64decode(got[0][1])) if got else None
+        check("TTS sink -> /audio/out (8-bit mu-law)", recv is not None and len(recv) == 2400
+              and np.allclose(recv, pcm, atol=0.02))
         check("TTS sink end + stop events", bool(out.wait(lambda i: i[0] == "end"))
               and bool(out.wait(lambda i: i[0] == "stop")))
         out.close()

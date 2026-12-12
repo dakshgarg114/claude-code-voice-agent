@@ -5,6 +5,7 @@ retries. Fast, offline, no phone/mic/speakers (CI-safe). The long measurements a
 """
 
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -280,7 +281,82 @@ def t_replay():
         srv.stop()
 
 
-GROUPS = {"logging": t_logging, "tailscale": t_tailscale, "halfopen": t_halfopen, "replay": t_replay}
+def t_audio():
+    import threading
+
+    import numpy as np
+    from remote_sink import RemoteSink
+    from web_server import ulaw_decode, ulaw_encode
+    t = np.arange(24000) / 24000
+    x = (0.3 * np.sin(2 * np.pi * 220 * t) + 0.01 * np.sin(2 * np.pi * 3000 * t)).astype(np.float32)
+    y = ulaw_decode(ulaw_encode(x))
+    snr = 10 * np.log10(np.sum(x ** 2) / np.sum((x - y) ** 2))
+    check("mu-law: half the bytes of int16, speech-grade SNR (> 30 dB)", len(ulaw_encode(x)) == len(x) and snr > 30,
+          f"{snr:.1f} dB")
+    check("mu-law: silence stays silent", np.max(np.abs(ulaw_decode(ulaw_encode(np.zeros(100, np.float32))))) < 1e-3)
+
+    eng, srv = start()
+    old = web_server.AUDIO_LEAD_S
+    web_server.AUDIO_LEAD_S = 0.5
+    port = srv.port
+    try:
+        st = RawStream(port, "/audio/out?cid=sp")
+        wait_for(lambda: len(srv._audio) == 1)
+        arrivals = []
+        stop = threading.Event()
+
+        def reader():
+            st.s.settimeout(0.2)
+            buf = b""
+            while not stop.is_set():
+                try:
+                    b = st.s.recv(65536)
+                except OSError:
+                    continue
+                if not b:
+                    return
+                buf += b
+                while b"\n\n" in buf:
+                    block, buf = buf.split(b"\n\n", 1)
+                    m = re.search(rb"event: (\w+)", block)
+                    if m:
+                        arrivals.append((time.monotonic(), m.group(1).decode()))
+        threading.Thread(target=reader, daemon=True).start()
+        sink = RemoteSink(eng.sink_file)
+        chunk = np.zeros(12000, np.float32) + 0.1          # 0.5 s
+        t0 = time.monotonic()
+        for _ in range(8):                                  # 4 s of speech in one burst
+            sink.send(chunk)
+        sink.end()
+        wait_for(lambda: any(k == "end" for _, k in arrivals), 10)
+        ul = [a for a, k in arrivals if k == "ulaw"]
+        spread = ul[-1] - t0 if ul else 0
+        check("speech made in a burst is paced: sent at most the lead ahead of playback",
+              len(ul) == 8 and 3.0 < spread < 4.2, f"8 chunks over {spread:.2f} s")
+        check("... and the first chunk goes out at once", ul and ul[0] - t0 < 0.3)
+
+        arrivals.clear()
+        t1 = time.monotonic()
+        for _ in range(16):                                 # 8 s more, then the user interrupts
+            sink.send(chunk)
+        time.sleep(0.3)
+        sink.stop()
+        wait_for(lambda: any(k == "stop" for _, k in arrivals), 5)
+        ts = [a for a, k in arrivals if k == "stop"]
+        after = [k for a, k in arrivals if ts and a > ts[0]]
+        check("stop reaches the phone at once and drops the queued speech",
+              ts and ts[0] - t1 < 1.0 and "ulaw" not in after and len([1 for _, k in arrivals if k == "ulaw"]) < 6,
+              f"stop after {ts[0] - t1:.2f} s; {len(arrivals)} items" if ts else arrivals)
+        stop.set()
+        sink.close()
+        st.close()
+    finally:
+        web_server.AUDIO_LEAD_S = old
+        srv.stop()
+
+
+GROUPS = {"logging": t_logging, "tailscale": t_tailscale, "halfopen": t_halfopen, "replay": t_replay,
+          "audio": t_audio}
 
 
 def main():

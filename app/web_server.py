@@ -53,6 +53,23 @@ KEEPALIVE_S = 10.0          # an idle stream gets an `event: ping` this often (t
 HEARTBEAT_DEAD_S = 30.0     # a page that sent no heartbeat (POST /alive, every 10 s) for this long is gone
 WRITE_STALL_S = 30.0
 RING_EVENTS, RING_BYTES = 2000, 4 * 1024 * 1024   # recent events kept for phones that reconnect
+AUDIO_LEAD_S = 2.0          # speech is sent at most this far ahead of the phone's playback
+MU = 255.0
+
+
+def ulaw_encode(a: np.ndarray) -> bytes:
+    """float32 [-1, 1] -> 8-bit mu-law (continuous companding, mu = 255): half the bytes of int16
+    for speech that sounds the same on a phone. phone_bridge.js decodes it with a 256-entry table."""
+    x = np.clip(np.asarray(a, dtype=np.float32), -1.0, 1.0)
+    y = np.sign(x) * np.log1p(MU * np.abs(x)) / np.log1p(MU)
+    return np.round((y + 1.0) * 127.5).astype(np.uint8).tobytes()
+
+
+def ulaw_decode(b: bytes) -> np.ndarray:
+    y = np.frombuffer(b, dtype=np.uint8).astype(np.float32) / 127.5 - 1.0
+    return (np.sign(y) * (np.power(1.0 + MU, np.abs(y)) - 1.0) / MU).astype(np.float32)
+
+
 RESYNC = "event: resync\ndata: {}\n\n"            # "you missed too much: reload the state"        # ... and so is a stream whose writes are stuck this long without heartbeats
 BACKLOG_WARN = 200          # log when a phone's stream queue grows past this (slow or dead link)
 
@@ -326,10 +343,16 @@ class PhoneServer:
     # ------------------------------------------------------------ fan-out (any thread)
 
     @staticmethod
-    def _put(st, item):
+    def _put(st, item, flush=False):
         q = st.q
 
         def put():
+            if flush:          # "stop": drop the speech still queued for this phone
+                keep = [x for x in (q.get_nowait() for _ in range(q.qsize())) if not isinstance(x, tuple)]
+                for x in keep:
+                    q.put_nowait(x)
+                if None in keep:
+                    return
             n = q.qsize()
             if n == BACKLOG_WARN:
                 _log(f"{st.kind} stream from {st.peer} has {n} items queued (slow or dead link)")
@@ -382,14 +405,13 @@ class PhoneServer:
             clients = list(self._audio)
         if not clients:
             return
-        if kind == "pcm":
+        if kind == "pcm":    # (data, seconds): the stream paces it (see sse())
             a = np.frombuffer(pcm[: len(pcm) // 4 * 4], dtype="<f4")
-            i16 = (np.clip(a, -1.0, 1.0) * 32767).astype("<i2").tobytes()
-            msg = "event: pcm\ndata: " + base64.b64encode(i16).decode() + "\n\n"
+            msg = ("event: ulaw\ndata: " + base64.b64encode(ulaw_encode(a)).decode() + "\n\n", len(a) / TTS_SR)
         else:
             msg = f"event: {kind}\ndata: {{}}\n\n"
         for st in clients:
-            self._put(st, msg)
+            self._put(st, msg, flush=kind == "stop")
 
     # ------------------------------------------------------------ TTS sink (local TCP)
 
@@ -611,6 +633,7 @@ class PhoneServer:
                     (b"x-accel-buffering", b"no")]})
                 await write(b"retry: 2000\n: connected\n\n")
                 last_check = time.monotonic()
+                play_until = 0.0        # audio: when the phone will have played what it was sent
                 while True:
                     try:
                         item = await asyncio.wait_for(st.q.get(), server.KEEPALIVE)
@@ -619,6 +642,17 @@ class PhoneServer:
                     if item is None:
                         st.why = st.why or "server closed it"
                         break
+                    if isinstance(item, tuple):
+                        # Speech is made faster than real time. Sent in a burst, it fills the phone's link
+                        # (and every buffer on the way), and events and requests queue behind it: the
+                        # "lag after the first message". Keep at most AUDIO_LEAD_S ahead of playback.
+                        item, dur = item
+                        ahead = play_until - time.monotonic()
+                        if ahead > AUDIO_LEAD_S:
+                            await asyncio.sleep(ahead - AUDIO_LEAD_S)
+                        play_until = max(play_until, time.monotonic() + 0.15) + dur
+                    elif isinstance(item, str) and item.startswith("event: stop"):
+                        play_until = 0.0
                     now = time.monotonic()
                     if now - last_check >= server.KEEPALIVE:
                         last_check = now

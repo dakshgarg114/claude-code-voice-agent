@@ -273,7 +273,7 @@ async def one_turn(base, phones, text, timeout=60):
     out = []
     for ev, au in phones:
         td = [t for t, e in ev.events() if e.get("type") == "turn_done" and t >= t0]
-        pcm = [(t, d) for t, kind, d in (au.items if au else []) if kind == "pcm" and t >= t0]
+        pcm = [(t, d) for t, kind, d in (au.items if au else []) if kind in ("pcm", "ulaw") and t >= t0]
         ends = [t for t, kind, d in (au.items if au else []) if kind == "end" and t >= t0]
         out.append({"done": done, "turn_done_s": round(td[0] - t0, 2) if td else None,
                     "lat": latencies(ev, t0), "audio_kb": round(sum(len(d) for _t, d in pcm) / 1024),

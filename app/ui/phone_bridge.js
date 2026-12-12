@@ -125,7 +125,15 @@
     sources.forEach((s) => { try { s.stop(); } catch (e) {} });
     sources = []; nextTime = 0;
   }
-  function playPcm(b64) {
+  const ULAW = new Float32Array(256);   // 8-bit mu-law (mu = 255) -> float; see web_server.ulaw_encode
+  for (let b = 0; b < 256; b++) { const y = b / 127.5 - 1; ULAW[b] = Math.sign(y) * (Math.pow(256, Math.abs(y)) - 1) / 255; }
+  function playUlaw(b64) {
+    const bin = atob(b64), n = bin.length;
+    const c = audioContext(), buf = c.createBuffer(1, n, 24000), ch = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) ch[i] = ULAW[bin.charCodeAt(i)];
+    schedule(c, buf);
+  }
+  function playPcm(b64) {   // int16 (older Mac app versions)
     const bin = atob(b64), n = bin.length >> 1;
     const c = audioContext(), buf = c.createBuffer(1, n, 24000), ch = buf.getChannelData(0);
     for (let i = 0; i < n; i++) {
@@ -133,6 +141,9 @@
       if (v >= 32768) v -= 65536;
       ch[i] = v / 32768;
     }
+    schedule(c, buf);
+  }
+  function schedule(c, buf) {
     const src = c.createBufferSource();
     src.buffer = buf; src.connect(c.destination);
     if (nextTime < c.currentTime + 0.02) nextTime = c.currentTime + JITTER;   // (re)start: jitter buffer
@@ -148,6 +159,7 @@
     const seen = () => { audioSeen = Date.now(); };
     es.onopen = seen;
     es.addEventListener("ping", seen);
+    es.addEventListener("ulaw", (m) => { seen(); playUlaw(m.data); });
     es.addEventListener("pcm", (m) => { seen(); playPcm(m.data); });
     es.addEventListener("stop", () => { seen(); stopPlayback(); });
     es.addEventListener("end", seen);
