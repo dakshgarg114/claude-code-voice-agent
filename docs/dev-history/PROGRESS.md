@@ -728,13 +728,85 @@ WebKit (`tests/phone_webkit_test.py`, Playwright WebKit 26.4, iPhone 15 emulatio
 | `phone_ui_test.py` / `ui_smoke_test.py` | 76/76 + 4/4 / UI SMOKE OK |
 | `round6_test.py` / `chats_test.py` / `round8_test.py` | 118/118 / 41/41 / 44/44 |
 
+## Redesign: CVA just streams to a small page (second pass, same day)
+The user then asked for a simpler design instead of patching the old one ("CVA mainly streams to the web
+page"), and for a properly mobile-friendly page. The fixes above stay in (logging, Tailscale address, login
+message, keep-alive, gzip, half-open detection). The transport and the page are new (commit 2e5e758; harness b9b9db6):
+
+| | Before (the 1.7.0 design) | Now |
+|---|---|---|
+| Page | the whole desktop app (index.html + 7 scripts, ~250 KB) through `phone_bridge.js` | `app/ui/phone.html`: one file, ~30 KB, no framework, chat only |
+| Mac -> phone | `/events` SSE of raw engine events (incl. full chats and settings) + a second SSE of speech | ONE SSE stream of compact chat events with ids; a snapshot (last 60 messages, chat list, prompts) for a new page or a too-old gap; Last-Event-ID replays only what was missed |
+| Phone -> Mac | `POST /rpc` to ~40 allowlisted Api methods (incl. settings), waiting for each result; mic streamed every 200 ms | `POST /send /stop /chat /answer /voice /audio /alive`, each 202 at once, work on one worker thread, request ids against double runs; voice = record, then upload one clip (transcribed on the Mac) |
+| Speech | raw PCM pushed down an SSE stream | short AAC clips (1.2 s, then 4 s) the page fetches by URL and plays in order; text only (speech on the Mac) when the phone's speaker button is off |
+
+**Decision and why.** One stream and fire-and-forget POSTs leave nothing to get out of step: a reconnect is
+just "events after id N", and nothing on the phone waits for the Mac to finish work. Speech as files keeps big
+audio off the event stream, so text can't queue behind it (the original lag after the first message), and AAC
+is ~12x smaller than PCM. The phone can no longer change settings, agents, schedules or the workspace: that
+also shrinks what the token can do. Small departures from the brief, on purpose: the heartbeat is
+`event: ping` every 15 s, not a comment, because comments are invisible to the page's JavaScript and its
+watchdog needs to see them; the page also POSTs `/alive` every 15 s so the Mac can tell a vanished phone (no
+FIN) and move speech back to its speakers; the snapshot travels inside the stream (no separate state request),
+so a page is drawn from its first event.
+
+**Given up on the phone** (still on the Mac): settings, agents/schedules/library panels, image attachments,
+hands-free listening (voice is now record-then-send), the Models/Usage/Feedback tabs. `__PHONE` checks left
+in the desktop scripts are now inert. Engine.feed_remote_audio stays (engine_soak and unload_test use it to feed audio).
+
+**Mobile page** (checked in Playwright WebKit with iPhone 15 emulation, always muted): single column up to
+760 px, `viewport-fit=cover` and safe-area insets, the composer pinned to the bottom and kept above the keyboard
+with visualViewport, 16 px input (no zoom on focus), every control >= 44 px (checked), no horizontal scroll
+(checked, portrait and landscape), code blocks scroll inside their box (checked), auto-scroll that follows the
+end only while you're at the end, with a "New messages ↓" pill otherwise (checked: reading back isn't
+yanked down, a burst of replies keeps following), light/dark from the system (checked), home-screen meta,
+icon and theme-color, and a connection dot that stays green through short blips: "Reconnecting…" after 2.5 s,
+"Offline" after 20 s or when the phone reports it (checked: still Connected 5 s into an outage, Reconnecting at 40 s).
+Screenshots (in `build/phone-test/`, not in git): `01-portrait-light`, `02-new-messages-pill`, `03-code-block`,
+`04-permission-prompt`, `05-chats-sheet`, `06-reconnecting`, `07-landscape`, `08-portrait-dark`.
+
+**Sound:** the first WebKit runs played the stub's test tone through the Mac's speakers (headless WebKit has
+real audio output). Since commit 015a796 every test page is muted (init script: every AudioContext goes
+through a zero gain, checked by the test; `?mute=1` in the page), and the stub's speech is inaudible by default.
+
+### Numbers: original -> patched -> redesign
+Soak (`tests/phone_soak.py`; slow link = 800 kbit/s, 80 ms, random 1.5 s stalls):
+
+| Measure | Original 1.7.0 | Patched (first pass) | Redesign |
+|---|---|---|---|
+| Slow link: page + state | 14.5 s | 0.9 s | 1.8 s (the snapshot isn't gzipped: it travels in the stream; 64 KB for the 700 KB test chat) |
+| Slow link: event latency during the first reply, p50 / max | 3475 / 5174 ms | 197 / 452 ms | 94 / 252 ms |
+| Slow link: turn_done on the phone | 7.1 s | 2.1 s | 2.05 s |
+| Slow link: first speech clip on the phone | (streamed) | (streamed) | 0.73 s |
+| Speech for a 12 s reply | 750 KB | 375 KB | 49 KB (AAC) |
+| Page on the wire | 256 KB (+750 KB state) | 75 KB (+8 KB gzipped state) | 10 KB (+64 KB snapshot) |
+| Half-open phone dropped | never (> 90 s) | 30 s | 45 s (15 s heartbeat x 3) |
+| Expired login: messages | 1 raw / 4 | 1 clear | 1 clear |
+| Fast link: event latency p50, 1 or 5 phones | 5-10 ms | 6-9 ms | 5-9 ms |
+| Voice message (5 s, 160 KB) | (streamed mic) | (streamed mic) | POST 9 ms, text back 0.08 s (fake STT) |
+| Checks | 52/58 | 58/58 | 53/53 (3 addresses: 127.0.0.1, 192.168.1.78, 100.77.127.121) |
+| 10-minute stream | not run | held | held (10.2 min, 19 turns, max silence 15 s = the ping) |
+
+WebKit (`tests/phone_webkit_test.py`, fast / 800 kbit/s): load to a drawn chat 0.3 / 1.3 s; first reply 2.0 /
+2.1 s; reply after a link reset 3.0 / 3.1 s; reply the Mac finished during a 40 s outage shows 0.1 / 0.3 s after
+the network is back; Mac app restart -> current state 2.2 / 3.1 s; 23/23 checks both times, 0 JS errors.
+(The original design: 5/9, stuck after a reset, an outage or a restart.)
+
 ## How to test on the iPhone (for you)
 1. **Fix the double Tailscale first.** Keep Tailscale.app and stop Homebrew's daemon: `sudo brew services stop tailscale` (it runs as `sh.brew.tailscale`). Optionally remove the extra node `daksh-macbook-air-m1` (100.94.20.40) in the Tailscale admin console. Then `ifconfig | grep "inet 100."` should show one address.
-2. Install a build with these fixes (or run CVA Dev with CVA quit, since both use port 8765), open Settings > Phone: there should be no "Two Tailscale clients" note, and the link/QR should use the address `tailscale ip -4` prints. Re-add the home-screen app if it was saved with the old address.
-3. Run `claude auth login` on the Mac (the login has expired). Before that, sending a message should show one clear "run `claude auth login`" message on the phone, not a hang.
-4. On the phone: open the link, send a message, and let the spoken reply play: the screen should keep updating while it speaks.
-5. Lock the phone for a minute mid-reply, unlock: a "Reconnecting to the Mac…" pill may show briefly, then the rest of the reply appears without a reload. Same after switching Wi-Fi <-> cellular (over Tailscale) and after quitting and reopening CVA on the Mac.
-6. If something still goes wrong, `grep "phone:" ~/Library/Logs/CVA.log | tail -30` shows every connect/disconnect with its reason, slow requests and refused requests.
+2. Run `claude auth login` on the Mac (the login has expired). Before that, a message from the phone should get one clear "run `claude auth login`" message, not a hang.
+3. Install a build with these changes (or run CVA Dev with CVA quit: both use port 8765). In Settings > Phone there should be no "Two Tailscale clients" note. Open the link or QR on the phone; re-add the home-screen icon if it was saved with the old address. The page is new: a simple chat.
+4. Send a message: the reply appears as it's written and the spoken reply plays on the phone (🔊 at the top right; tap it for text only, then speech plays on the Mac). With the ring/silent switch on, speech should still play.
+5. Tap 🎤, say something, tap ■: your words appear as a message (needs the https address; over plain http the page says so). ✕ cancels.
+6. Ask Claude to do something that needs permission: Allow / Deny cards appear on the phone. ☰ (or the title) switches chats or starts a new one. Stop appears while Claude works.
+7. Scroll up while a reply comes in: the view stays put and "New messages ↓" appears. Rotate to landscape. Switch the phone to dark mode.
+8. Lock the phone for a minute mid-reply, unlock: the dot may turn amber ("Reconnecting…") and then green, and the rest of the reply appears without a reload. Same after Wi-Fi <-> cellular (over Tailscale) and after quitting and reopening CVA on the Mac.
+9. If something goes wrong: `grep "phone:" ~/Library/Logs/CVA.log | tail -30` shows every connect/disconnect with its reason, replays/snapshots, slow or failed work and refused requests.
 
 ## Phone connectivity spoken summary
-The phone problems had three main causes. Your Mac runs two copies of Tailscale, and CVA was listening on the one the phone can't get answers from. Claude's first spoken reply was sent in one big burst that clogged slow connections. And after any drop the page lost the messages it missed and never caught up. The server now picks the reachable Tailscale address and warns about the duplicate, speech is half the size and paced, missed messages are replayed after a reconnect, dead phones are dropped after 30 seconds, and an expired Claude login shows one clear message. On a slow link the lag during a reply went from about three and a half seconds to a fifth of a second. To fix your setup, stop Homebrew's Tailscale and log in to Claude again.
+The phone was flaky for three reasons: your Mac runs two copies of Tailscale and CVA picked the address the
+phone can't get answers from, the first spoken reply clogged slow connections, and after any drop the page
+lost what it missed. CVA now picks the reachable address and warns about the duplicate. As you asked, the
+phone side is now much simpler: a small chat page that the Mac streams to, quick taps that never wait, and
+spoken replies as small audio files. After a drop it fills in only what it missed. It works on iPhone in both
+orientations and in dark mode. To fix your setup, stop Homebrew's Tailscale and log in to Claude again.
