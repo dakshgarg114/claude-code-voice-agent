@@ -9,6 +9,7 @@ import re
 import sys
 import time
 from pathlib import Path
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from phone_test import SSE, TOKEN, FakeApi, FakeEngine, req  # noqa: E402
@@ -434,7 +435,20 @@ def t_mic():
         srv.stop()
 
 
-GROUPS = {"mic": t_mic, "retry": t_retry, "gzip": t_gzip, "logging": t_logging, "tailscale": t_tailscale, "halfopen": t_halfopen, "replay": t_replay,
+def t_auth():
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))    # voice_agent.py
+    import engine
+    for text in ["Claude Code returned an error result: Failed to authenticate: this login reached its time limit and "
+                 "cannot be renewed. Run `claude auth login` to sign in again",
+                 "Invalid API key · Please run /login", "OAuth token has expired"]:
+        check(f"login error recognised: {text[:40]}…", engine.is_auth_error(text))
+    for text in ["Claude AI usage limit reached|1764000000", "You've hit your limit · resets 7pm",
+                 "Command failed with exit code 1", "API Error: 529 overloaded", ""]:
+        check(f"not a login error: {text[:40] or '(empty)'}", not engine.is_auth_error(text))
+    check("the message says what to do", "claude auth login" in engine.AUTH_HELP)
+
+
+GROUPS = {"auth": t_auth, "mic": t_mic, "retry": t_retry, "gzip": t_gzip, "logging": t_logging, "tailscale": t_tailscale, "halfopen": t_halfopen, "replay": t_replay,
           "audio": t_audio}
 
 

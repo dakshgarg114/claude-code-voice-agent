@@ -489,12 +489,18 @@ async def t_throttle(base, tag, server, kbps=800, delay_ms=80, stall=0.1):
 
 
 async def t_authfail(base, tag, server):
+    for word in ("authfail", "authraw"):        # result + exit (the real CLI), and the exit alone
+        await one_authfail(base, f"{tag}.{word}", server, word)
+
+
+async def one_authfail(base, tag, server, word):
     p = await open_phone(base, audio=False)
     t0 = time.time()
-    await rpc(base, "send_text", "authfail hello")
+    await rpc(base, "send_text", f"{word} hello")
     ok = await wait_until(lambda: any(e.get("type") == "message" and (e.get("message") or {}).get("kind") == "error"
                                       for t, e in p[0].events() if t >= t0), 30)
     await wait_until(lambda: not server.stats()["busy"], 30)
+    await asyncio.sleep(3)                     # any retries would show up by now
     errs = [(round(t - t0, 1), (e["message"].get("text") or "")[:160]) for t, e in p[0].events()
             if t >= t0 and e.get("type") == "message" and e["message"].get("kind") in ("error", "note")]
     num(f"{tag}.authfail.first_error_s", errs[0][0] if errs else None, "s")

@@ -109,8 +109,12 @@ class FakeClient:
     async def _respond(self, text):
         low = text.lower()
         try:
-            if "authfail" in low:
+            if "authfail" in low or "authraw" in low:
                 await asyncio.sleep(0.3)
+                if "authfail" in low:    # like the real CLI: an error result first, then the exit
+                    await self.q.put(ResultMessage(subtype="success", duration_ms=5, duration_api_ms=5, is_error=True,
+                                                   num_turns=1, session_id=f"sess-{id(self)}", total_cost_usd=0.0,
+                                                   usage={}, result=AUTH_MSG.split(": ", 1)[1]))
                 await self.q.put(ResultError(AUTH_MSG, exit_code=1))
                 return
             if "big" in low:

@@ -8,6 +8,7 @@ import asyncio
 import contextvars
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -108,6 +109,16 @@ DEFAULT_SETTINGS = {
 }
 
 MAX_CHAT_RETRIES = 3     # 8.6
+# Claude Code's login expired or is missing: restarting it can't help, and the raw error is long
+AUTH_RE = re.compile(r"failed to authenticat|authentication_error|claude auth login|not logged in|please run /login"
+                     r"|invalid api key|oauth token (?:has )?expired|login (?:has )?expired|login reached its time limit",
+                     re.I)
+AUTH_HELP = ("Claude Code isn't signed in on this Mac (the login expired). On the Mac, open Terminal and run "
+             "`claude auth login`, then send your message again.")
+
+
+def is_auth_error(text) -> bool:
+    return bool(text) and bool(AUTH_RE.search(str(text)))
 
 
 async def _disconnect_quietly(client):
@@ -1552,7 +1563,7 @@ class Engine:
             await client.connect()
         except Exception as e:
             traceback.print_exc()
-            self.emit({"type": "error", "text": f"Could not start Claude Code: {e}"})
+            self.emit({"type": "error", "text": AUTH_HELP if is_auth_error(e) else f"Could not start Claude Code: {e}"})
             raise
         self.client, self.client_key = client, key
         for name in ("kokoro-tts", "app"):   # 7.2: an in-process server that stops is restarted, not lost
@@ -2004,6 +2015,16 @@ class Engine:
         self._push_state(force=True)
         self.chat_activity(sess)
 
+    def _auth_error(self):
+        """One clear message (on the Mac and the phone) when Claude Code's login expired; the CLI often
+        reports it twice (an error result, then the process exit), so a repeat within 30 s is dropped."""
+        print("Claude Code login expired or missing: asked the user to run `claude auth login`",
+              file=sys.stderr, flush=True)
+        last = self.chat["messages"][-1] if self.chat.get("messages") else {}
+        if last.get("text") == AUTH_HELP and time.time() - float(last.get("t") or 0) < 30:
+            return
+        self._add_message({"role": "assistant", "kind": "error", "text": AUTH_HELP})
+
     async def _read(self, client):
         """The one long-lived reader: every message goes to the UI the moment it arrives, whether
         or not a user turn is in progress."""
@@ -2026,7 +2047,10 @@ class Engine:
                 asyncio.get_running_loop().create_task(_disconnect_quietly(client))
                 # 8.6: a turn that died (e.g. a message over the SDK's buffer) is resumed in the same session
                 # (the next turn reconnects with --resume), up to MAX_CHAT_RETRIES times in a row
-                if was_busy and sess.crash_retries < MAX_CHAT_RETRIES:
+                if is_auth_error(e):          # an expired login: retrying only repeats the failure
+                    sess.failed = True
+                    self._auth_error()
+                elif was_busy and sess.crash_retries < MAX_CHAT_RETRIES:
                     sess.crash_retries += 1
                     n = sess.crash_retries
                     self.note(f"Claude Code stopped ({str(e)[:160]}). Restarting it and carrying on "
@@ -2081,6 +2105,9 @@ class Engine:
                 self._orchestrator_paused(limit)
             elif interrupted and self.busy and self.turn_mode != "background":   # 5.7: a small notice
                 self._add_message({"role": "app", "kind": "interrupted", "text": "Interrupted"})
+            elif msg.is_error and is_auth_error(msg.result) and not interrupted:
+                self._cur().failed = True
+                self._auth_error()
             elif msg.is_error and msg.subtype != "success" and not interrupted:
                 self._cur().failed = True
                 self._add_message({"role": "assistant", "kind": "error",
