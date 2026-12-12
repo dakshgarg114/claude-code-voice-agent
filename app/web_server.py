@@ -46,6 +46,18 @@ STOP_LEN, END_LEN = 0, 0xFFFFFFFF
 MAX_FRAME = 8 * 1024 * 1024
 MAX_MIC_POST = 1024 * 1024
 TTS_SR = 24000
+SLOW_REQUEST_S = 1.0        # log requests slower than this
+BACKLOG_WARN = 200          # log when a phone's stream queue grows past this (slow or dead link)
+
+
+def _log(msg: str):
+    """One concise line in CVA.log (stderr), prefixed "phone:"."""
+    print(f"phone: {msg}", file=sys.stderr, flush=True)
+
+
+def _peer(scope) -> str:
+    c = scope.get("client")
+    return c[0] if c else "?"
 
 # Api methods the phone may call. Never Mac dialogs (choose_folder).
 ALLOWED = {
@@ -124,6 +136,7 @@ class PhoneServer:
         self._lock = threading.Lock()
         self._sink_sock = None
         self.sink_port = None
+        self._auth_logged: dict = {}  # ip -> last time a refused request was logged (one line a minute)
 
     # ------------------------------------------------------------ lifecycle
 
@@ -260,8 +273,13 @@ class PhoneServer:
     @staticmethod
     def _put(q, loop, item):
         def put():
-            if item is None or q.qsize() < 2000:   # a stalled client drops events, never blocks
+            n = q.qsize()
+            if n == BACKLOG_WARN:
+                _log(f"a phone stream has {n} events queued (slow or dead link)")
+            if item is None or n < 2000:   # a stalled client drops events, never blocks
                 q.put_nowait(item)
+            elif n == 2000:
+                _log("a phone stream is 2000 events behind: dropping events for it")
         try:
             loop.call_soon_threadsafe(put)
         except RuntimeError:   # loop closed
@@ -431,22 +449,31 @@ class PhoneServer:
             if method == "update_settings":
                 changes = args[0] if args and isinstance(args[0], dict) else {}
                 args = [{k: v for k, v in changes.items() if not k.startswith(PROTECTED_KEYS)}]
+            t0 = time.monotonic()
             try:
                 result = await run_in_threadpool(fn, *args)
             except Exception as e:
+                _log(f"rpc {method} failed: {type(e).__name__}: {e}")
                 return JSONResponse({"error": str(e)}, status_code=500)
+            took = time.monotonic() - t0
+            if took > SLOW_REQUEST_S:
+                _log(f"rpc {method} took {took:.1f} s on the Mac")
             return JSONResponse({"result": result})
 
         def stream(kind: str):
-            async def handler(_request):
+            async def handler(request):
                 q: asyncio.Queue = asyncio.Queue()
                 entry = (q, asyncio.get_running_loop())
                 with server._lock:
                     (server._audio if kind == "audio" else server._events).append(entry)
+                    n_open = len(server._events) + len(server._audio)
                 if kind == "audio":
                     server._update_sink_file()
+                peer, t_open = _peer(request.scope), time.monotonic()
+                _log(f"+ {kind} stream from {peer} ({n_open} open)")
 
                 async def gen():
+                    why = "client closed"
                     try:
                         yield ": connected\n\n"
                         while True:
@@ -456,8 +483,12 @@ class PhoneServer:
                                 yield ": keepalive\n\n"
                                 continue
                             if item is None:
+                                why = "server closed it"
                                 return
                             yield item
+                    except BaseException as e:
+                        why = "client went away" if isinstance(e, asyncio.CancelledError) else type(e).__name__
+                        raise
                     finally:
                         with server._lock:
                             lst = server._audio if kind == "audio" else server._events
@@ -465,6 +496,7 @@ class PhoneServer:
                                 lst.remove(entry)
                         if kind == "audio":
                             server._update_sink_file()
+                        _log(f"- {kind} stream from {peer} after {time.monotonic() - t_open:.0f} s ({why})")
 
                 return StreamingResponse(gen(), media_type="text/event-stream", headers=sse_headers)
             return handler
@@ -501,11 +533,30 @@ class PhoneServer:
                 if origin and origin.split("://", 1)[-1] != host:
                     ok = False
             if not ok:
+                peer, now = _peer(scope), time.monotonic()
+                if now - server._auth_logged.get(peer, -1e9) > 60:
+                    server._auth_logged[peer] = now
+                    _log(f"refused {scope.get('method')} {scope.get('path')} from {peer} (missing or wrong token)")
                 await Response("Forbidden: open the link with ?token=… from the Mac app's settings.",
                                status_code=403)(scope, receive, send)
                 return
-            if not from_query:
+            path = scope.get("path", "")
+            if path in ("/events", "/audio/out"):
+                return await inner(scope, receive, send) if not from_query else await _with_cookie(scope, receive, send)
+            t0 = time.monotonic()
+            try:
+                if from_query:
+                    return await _with_cookie(scope, receive, send)
                 return await inner(scope, receive, send)
+            except Exception as e:
+                _log(f"{scope.get('method')} {path} from {_peer(scope)} failed: {type(e).__name__}: {e}")
+                raise
+            finally:
+                took = time.monotonic() - t0
+                if took > SLOW_REQUEST_S:
+                    _log(f"slow request: {scope.get('method')} {path} from {_peer(scope)} took {took:.1f} s")
+
+        async def _with_cookie(scope, receive, send):
             tok = server.settings.get("phone_token")
             cookie = (f"{COOKIE}={tok}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict").encode()
 
