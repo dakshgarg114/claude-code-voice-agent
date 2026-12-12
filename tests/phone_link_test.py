@@ -4,6 +4,7 @@ retries. Fast, offline, no phone/mic/speakers (CI-safe). The long measurements a
   .venv/bin/python tests/phone_link_test.py [group ...]
 """
 
+import os
 import sys
 import time
 from pathlib import Path
@@ -108,7 +109,99 @@ def t_tailscale():
     check("no warning with one", "Two Tailscale" not in (srv.info()["note"] or ""))
 
 
-GROUPS = {"logging": t_logging, "tailscale": t_tailscale}
+class RawStream:
+    """A GET on a stream that reads only when told to (a phone that stopped reading)."""
+
+    def __init__(self, port, path, rcvbuf=None):
+        import socket
+        self.s = socket.socket()
+        if rcvbuf:
+            self.s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+        self.s.connect(("127.0.0.1", port))
+        self.s.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: {COOKIE}\r\n\r\n".encode())
+
+    def read_some(self, t=1.0):
+        self.s.settimeout(t)
+        buf = b""
+        try:
+            while True:
+                b = self.s.recv(65536)
+                if not b:
+                    break
+                buf += b
+        except OSError:
+            pass
+        return buf
+
+    def close(self):
+        self.s.close()
+
+
+def t_halfopen():
+    import threading
+    eng, srv = start()
+    old = web_server.HEARTBEAT_DEAD_S, web_server.WRITE_STALL_S
+    web_server.HEARTBEAT_DEAD_S, web_server.WRITE_STALL_S = 2.0, 2.0
+    srv.KEEPALIVE = 0.5
+    port = srv.port
+    try:
+        a = SSE(port, "/events?cid=pageA", COOKIE)
+        check("stream with a page id opens", wait_for(lambda: len(srv._events) == 1))
+        b = SSE(port, "/events?cid=pageA", COOKIE)
+        check("a newer stream from the same page replaces the old one at once",
+              wait_for(lambda: len(srv._events) == 1 and logs("(replaces a stale one)")), LOG[-2:])
+        check("the replaced stream is closed", wait_for(lambda: logs("replaced by a newer stream")))
+        check("idle streams get ping events", bool(b.wait(lambda i: i[0] == "ping", 3)))
+        a.close()
+        b.close()
+        wait_for(lambda: not srv._events)
+
+        # a phone that vanished: it stops reading and sends no heartbeats
+        LOG.clear()
+        ev = RawStream(port, "/events?cid=gone")
+        au = RawStream(port, "/audio/out?cid=gone")
+        check("its streams open (speech goes to the phone)",
+              wait_for(lambda: len(srv._events) == 1 and len(srv._audio) == 1) and os.path.exists(eng.sink_file))
+        t0 = time.monotonic()
+        dropped = wait_for(lambda: not srv._events and not srv._audio, 10)
+        check("streams of a page without heartbeats are dropped", dropped,
+              f"{time.monotonic() - t0:.1f} s; {LOG[-3:]}")
+        check("... and logged with the reason", bool(logs("no heartbeat for")), LOG[-3:])
+        check("... and speech goes back to the Mac", wait_for(lambda: not os.path.exists(eng.sink_file)))
+        ev.close()
+        au.close()
+
+        # a page that keeps sending heartbeats keeps its streams, even when idle
+        live = SSE(port, "/events?cid=live", COOKIE)
+        stop = threading.Event()
+
+        def beat():
+            while not stop.is_set():
+                req(port, "POST", "/alive", "", {"Cookie": COOKIE, "X-CVA-Client": "live"})
+                time.sleep(0.3)
+        threading.Thread(target=beat, daemon=True).start()
+        time.sleep(4)
+        check("a page that sends heartbeats keeps its stream", len(srv._events) == 1)
+        stop.set()
+        live.close()
+        wait_for(lambda: not srv._events)
+
+        # an old page (no id) that stops reading while big events pile up: writes stall -> dropped
+        LOG.clear()
+        st = RawStream(port, "/events", rcvbuf=4096)
+        wait_for(lambda: len(srv._events) == 1)
+        for _ in range(60):
+            srv.broadcast({"type": "message", "text": "x" * 100_000})
+        check("a stream whose writes are stuck is dropped",
+              wait_for(lambda: not srv._events, 20), LOG[-3:])
+        check("... with the reason in the log", bool(logs("writes stuck")), LOG[-3:])
+        st.close()
+    finally:
+        web_server.HEARTBEAT_DEAD_S, web_server.WRITE_STALL_S = old
+        srv.stop()
+
+
+GROUPS = {"logging": t_logging, "tailscale": t_tailscale, "halfopen": t_halfopen}
 
 
 def main():

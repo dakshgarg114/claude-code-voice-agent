@@ -6,12 +6,21 @@
   "use strict";
   window.__PHONE = true;
   let micOn = false;
+  // This page's id: the server replaces an older stream from the same page at once and drops the
+  // streams of a page that stopped sending heartbeats (a phone that vanished without closing them).
+  const CID = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+  const HB_MS = 10000;
+  const HDR = { "X-CVA-Client": CID };
+  function heartbeat() {
+    fetch("/alive", { method: "POST", credentials: "same-origin", headers: HDR, keepalive: true }).catch(() => {});
+  }
+  setInterval(heartbeat, HB_MS);
 
   async function call(method, args) {
     if (method === "set_listening") return setPhoneMic(!!args[0]);
     const r = await fetch("/rpc", {
       method: "POST", credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...HDR },
       body: JSON.stringify({ method, args }),
     });
     const j = await r.json().catch(() => ({}));
@@ -30,7 +39,7 @@
     if (ev.type === "level" && micOn) return;   // the phone shows its own mic level
     if (window.__engine) window.__engine(ev);
   }
-  const events = new EventSource("/events");
+  const events = new EventSource("/events?cid=" + CID);
   events.onmessage = (m) => { try { deliver(JSON.parse(m.data)); } catch (e) { console.error(e); } };
 
   // ------------------------------------------------------------ Claude's voice on the phone
@@ -64,7 +73,7 @@
   function startSpeaker() {   // needs a user gesture first (browsers block autoplay)
     if (audioOut) return;
     audioContext();
-    audioOut = new EventSource("/audio/out");
+    audioOut = new EventSource("/audio/out?cid=" + CID);
     audioOut.addEventListener("pcm", (m) => playPcm(m.data));
     audioOut.addEventListener("stop", stopPlayback);
   }
@@ -96,7 +105,7 @@
     pending = []; pendingLen = 0;
     sending = sending.then(() => fetch("/audio/in", {   // one at a time keeps the order
       method: "POST", credentials: "same-origin",
-      headers: { "Content-Type": "application/octet-stream" }, body: out.buffer,
+      headers: { "Content-Type": "application/octet-stream", ...HDR }, body: out.buffer,
     })).catch(() => {});
   }
   const WORKLET = "registerProcessor('va-mic', class extends AudioWorkletProcessor {" +

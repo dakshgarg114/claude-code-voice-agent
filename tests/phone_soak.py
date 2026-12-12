@@ -315,9 +315,22 @@ async def t_load(base, tag):
     check(f"[{tag}] scripts load", all(s == 200 for _, s in res), res)
 
 
+async def heartbeat(base, cid):
+    """What the page does every 10 s (POST /alive); older servers answer 404, which is fine."""
+    async with httpx.AsyncClient(timeout=10) as c:
+        while True:
+            try:
+                await c.post(base + "/alive", headers={**COOKIE, "X-CVA-Client": cid})
+            except httpx.HTTPError:
+                pass
+            await asyncio.sleep(10)
+
+
 async def open_phone(base, audio=True):
-    ev = SSE(base, "/events")
-    au = SSE(base, "/audio/out") if audio else None
+    cid = f"soak{random.randrange(1 << 30):x}"
+    ev = SSE(base, f"/events?cid={cid}")
+    au = SSE(base, f"/audio/out?cid={cid}") if audio else None
+    ev.hb = asyncio.get_running_loop().create_task(heartbeat(base, cid))
     await asyncio.wait_for(ev.connected.wait(), 10)
     if au:
         await asyncio.wait_for(au.connected.wait(), 10)
@@ -325,6 +338,8 @@ async def open_phone(base, audio=True):
 
 
 async def close_phone(p):
+    if getattr(p[0], "hb", None):
+        p[0].hb.cancel()
     for s in p:
         if s:
             await s.close()

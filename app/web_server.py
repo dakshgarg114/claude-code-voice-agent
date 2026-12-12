@@ -26,6 +26,7 @@ import asyncio
 import base64
 import hmac
 import json
+import logging
 import os
 import secrets
 import socket
@@ -47,12 +48,36 @@ MAX_FRAME = 8 * 1024 * 1024
 MAX_MIC_POST = 1024 * 1024
 TTS_SR = 24000
 SLOW_REQUEST_S = 1.0        # log requests slower than this
+KEEPALIVE_S = 10.0          # an idle stream gets an `event: ping` this often (the page's watchdog sees it)
+HEARTBEAT_DEAD_S = 30.0     # a page that sent no heartbeat (POST /alive, every 10 s) for this long is gone
+WRITE_STALL_S = 30.0        # ... and so is a stream whose writes are stuck this long without heartbeats
 BACKLOG_WARN = 200          # log when a phone's stream queue grows past this (slow or dead link)
 
 
 def _log(msg: str):
     """One concise line in CVA.log (stderr), prefixed "phone:"."""
     print(f"phone: {msg}", file=sys.stderr, flush=True)
+
+
+class _Stream:
+    """One open /events or /audio/out response. `cid` is the page's id (?cid=), None for old pages."""
+
+    def __init__(self, kind, cid, peer, loop):
+        self.kind, self.cid, self.peer, self.loop = kind, cid, peer, loop
+        self.q: asyncio.Queue = asyncio.Queue()
+        self.t_open = time.monotonic()
+        self.why = None           # why the server ended it
+
+
+class _QuietStalled(logging.Filter):
+    """uvicorn logs an error when an app returns mid-response; the SSE handler does that on purpose to
+    drop a dead phone's connection (and logs its own line)."""
+
+    def filter(self, record):
+        return "returned without completing response" not in str(record.msg)
+
+
+logging.getLogger("uvicorn.error").addFilter(_QuietStalled())
 
 
 def _peer(scope) -> str:
@@ -120,6 +145,8 @@ def _recv_exact(conn: socket.socket, n: int) -> bytes | None:
 
 
 class PhoneServer:
+    KEEPALIVE = KEEPALIVE_S
+
     def __init__(self, api, engine):
         self.api = api
         self.engine = engine
@@ -131,8 +158,9 @@ class PhoneServer:
         self.ts_ip = None
         import tailscale
         self.tailscale_ip = tailscale.ip4      # 6.5: injectable (tests use a fake)
-        self._events: list = []     # [(asyncio.Queue, loop)] one per /events stream
-        self._audio: list = []      # [(asyncio.Queue, loop)] one per /audio/out stream
+        self._events: list = []     # [_Stream] one per /events stream
+        self._audio: list = []      # [_Stream] one per /audio/out stream
+        self._alive: dict = {}      # page id (cid) -> time.monotonic() of its last request or heartbeat
         self._lock = threading.Lock()
         self._sink_sock = None
         self.sink_port = None
@@ -235,8 +263,9 @@ class PhoneServer:
         with self._lock:
             clients = self._events + self._audio
             self._events, self._audio = [], []
-        for q, loop in clients:
-            self._put(q, loop, None)
+        for st in clients:
+            st.why = "server stopping"
+            self._put(st, None)
         self._update_sink_file()
         if self.server:
             self.server.should_exit = True
@@ -288,17 +317,19 @@ class PhoneServer:
     # ------------------------------------------------------------ fan-out (any thread)
 
     @staticmethod
-    def _put(q, loop, item):
+    def _put(st, item):
+        q = st.q
+
         def put():
             n = q.qsize()
             if n == BACKLOG_WARN:
-                _log(f"a phone stream has {n} events queued (slow or dead link)")
+                _log(f"{st.kind} stream from {st.peer} has {n} items queued (slow or dead link)")
             if item is None or n < 2000:   # a stalled client drops events, never blocks
                 q.put_nowait(item)
             elif n == 2000:
-                _log("a phone stream is 2000 events behind: dropping events for it")
+                _log(f"{st.kind} stream from {st.peer} is 2000 items behind: dropping for it")
         try:
-            loop.call_soon_threadsafe(put)
+            st.loop.call_soon_threadsafe(put)
         except RuntimeError:   # loop closed
             pass
 
@@ -309,8 +340,8 @@ class PhoneServer:
         data = "data: " + json.dumps(ev) + "\n\n"
         with self._lock:
             clients = list(self._events)
-        for q, loop in clients:
-            self._put(q, loop, data)
+        for st in clients:
+            self._put(st, data)
 
     def _audio_out(self, kind: str, pcm: bytes = b""):
         with self._lock:
@@ -323,8 +354,8 @@ class PhoneServer:
             msg = "event: pcm\ndata: " + base64.b64encode(i16).decode() + "\n\n"
         else:
             msg = f"event: {kind}\ndata: {{}}\n\n"
-        for q, loop in clients:
-            self._put(q, loop, msg)
+        for st in clients:
+            self._put(st, msg)
 
     # ------------------------------------------------------------ TTS sink (local TCP)
 
@@ -403,12 +434,10 @@ class PhoneServer:
     def app(self):
         from starlette.applications import Starlette
         from starlette.concurrency import run_in_threadpool
-        from starlette.responses import (FileResponse, HTMLResponse, JSONResponse, Response,
-                                         StreamingResponse)
+        from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
         from starlette.routing import Route
 
         server = self
-        sse_headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 
         async def index(_request):
             html = (UI_DIR / "index.html").read_text()
@@ -477,46 +506,98 @@ class PhoneServer:
                 _log(f"rpc {method} took {took:.1f} s on the Mac")
             return JSONResponse({"result": result})
 
-        def stream(kind: str):
-            async def handler(request):
-                q: asyncio.Queue = asyncio.Queue()
-                entry = (q, asyncio.get_running_loop())
+        async def alive(_request):
+            return Response(status_code=204)   # the guard already noted the page's id (X-CVA-Client)
+
+        async def sse(scope, receive, send, kind):
+            """/events and /audio/out. Written as a bare ASGI app (not StreamingResponse) so it can tell
+            a phone that vanished (no FIN: screen locked, Wi-Fi -> cellular, Tailscale path change) from
+            a slow one: such a stream is closed after HEARTBEAT_DEAD_S without heartbeats, and a newer
+            stream from the same page (same cid) replaces the old one at once."""
+            qs = parse_qs(scope.get("query_string", b"").decode("latin-1"))
+            cid = (qs.get("cid") or [""])[0][:64] or None
+            loop = asyncio.get_running_loop()
+            st = _Stream(kind, cid, _peer(scope), loop)
+            with server._lock:
+                lst = server._audio if kind == "audio" else server._events
+                old = [o for o in lst if cid and o.cid == cid]
+                for o in old:
+                    lst.remove(o)
+                    o.why = "replaced by a newer stream from the same page"
+                lst.append(st)
+                n_open = len(server._events) + len(server._audio)
+            for o in old:
+                server._put(o, None)
+            if cid:
+                server._alive[cid] = time.monotonic()
+                if len(server._alive) > 200:        # forget pages not seen for an hour
+                    for k in [k for k, t in server._alive.items() if time.monotonic() - t > 3600]:
+                        server._alive.pop(k, None)
+            if kind == "audio":
+                server._update_sink_file()
+            _log(f"+ {kind} stream from {st.peer}{' (replaces a stale one)' if old else ''} ({n_open} open)")
+
+            async def listen():
+                while (await receive())["type"] != "http.disconnect":
+                    pass
+                st.why = st.why or "client went away"
+                st.q.put_nowait(None)
+            listener = loop.create_task(listen())
+
+            def stale():
+                return not cid or time.monotonic() - server._alive.get(cid, 0) > HEARTBEAT_DEAD_S
+
+            async def write(body: bytes):
+                msg = {"type": "http.response.body", "body": body, "more_body": True}
+                t0 = time.monotonic()
+                while True:
+                    try:
+                        return await asyncio.wait_for(send(msg), 5)
+                    except asyncio.TimeoutError:      # the phone isn't reading: slow, or gone?
+                        if st.why or (stale() and time.monotonic() - t0 > WRITE_STALL_S):
+                            st.why = st.why or f"writes stuck for {time.monotonic() - t0:.0f} s, no heartbeat"
+                            raise
+
+            stalled = False
+            try:
+                await send({"type": "http.response.start", "status": 200, "headers": [
+                    (b"content-type", b"text/event-stream"), (b"cache-control", b"no-cache"),
+                    (b"x-accel-buffering", b"no")]})
+                await write(b"retry: 2000\n: connected\n\n")
+                last_check = time.monotonic()
+                while True:
+                    try:
+                        item = await asyncio.wait_for(st.q.get(), server.KEEPALIVE)
+                    except asyncio.TimeoutError:
+                        item = b"event: ping\ndata: {}\n\n"
+                    if item is None:
+                        st.why = st.why or "server closed it"
+                        break
+                    now = time.monotonic()
+                    if now - last_check >= server.KEEPALIVE:
+                        last_check = now
+                        if cid and stale():
+                            st.why = f"no heartbeat for {HEARTBEAT_DEAD_S:.0f} s (phone gone)"
+                            break
+                    await write(item if isinstance(item, bytes) else item.encode())
+            except asyncio.TimeoutError:
+                stalled = True
+            except OSError:
+                st.why = st.why or "connection error"
+            finally:
+                listener.cancel()
                 with server._lock:
-                    (server._audio if kind == "audio" else server._events).append(entry)
-                    n_open = len(server._events) + len(server._audio)
+                    lst = server._audio if kind == "audio" else server._events
+                    if st in lst:
+                        lst.remove(st)
                 if kind == "audio":
                     server._update_sink_file()
-                peer, t_open = _peer(request.scope), time.monotonic()
-                _log(f"+ {kind} stream from {peer} ({n_open} open)")
-
-                async def gen():
-                    why = "client closed"
-                    try:
-                        yield ": connected\n\n"
-                        while True:
-                            try:
-                                item = await asyncio.wait_for(q.get(), 15)
-                            except asyncio.TimeoutError:
-                                yield ": keepalive\n\n"
-                                continue
-                            if item is None:
-                                why = "server closed it"
-                                return
-                            yield item
-                    except BaseException as e:
-                        why = "client went away" if isinstance(e, asyncio.CancelledError) else type(e).__name__
-                        raise
-                    finally:
-                        with server._lock:
-                            lst = server._audio if kind == "audio" else server._events
-                            if entry in lst:
-                                lst.remove(entry)
-                        if kind == "audio":
-                            server._update_sink_file()
-                        _log(f"- {kind} stream from {peer} after {time.monotonic() - t_open:.0f} s ({why})")
-
-                return StreamingResponse(gen(), media_type="text/event-stream", headers=sse_headers)
-            return handler
+                _log(f"- {kind} stream from {st.peer} after {time.monotonic() - st.t_open:.0f} s ({st.why})")
+            if not stalled and st.why != "client went away":
+                try:   # end the response properly; a stuck one is dropped (uvicorn closes the socket)
+                    await asyncio.wait_for(send({"type": "http.response.body", "body": b"", "more_body": False}), 2)
+                except (asyncio.TimeoutError, OSError):
+                    pass
 
         async def audio_in(request):
             body = await request.body()
@@ -531,8 +612,7 @@ class PhoneServer:
             Route("/", index),
             Route("/manifest.webmanifest", manifest),
             Route("/rpc", rpc, methods=["POST"]),
-            Route("/events", stream("events")),
-            Route("/audio/out", stream("audio")),
+            Route("/alive", alive, methods=["POST"]),
             Route("/audio/in", audio_in, methods=["POST"]),
             Route("/{name:path}", static),
         ]
@@ -558,8 +638,11 @@ class PhoneServer:
                                status_code=403)(scope, receive, send)
                 return
             path = scope.get("path", "")
+            for k, v in scope.get("headers", []):
+                if k == b"x-cva-client":           # the page's id: any request counts as a heartbeat
+                    server._alive[v.decode("latin-1")[:64]] = time.monotonic()
             if path in ("/events", "/audio/out"):
-                return await inner(scope, receive, send) if not from_query else await _with_cookie(scope, receive, send)
+                return await sse(scope, receive, send, "audio" if path == "/audio/out" else "events")
             t0 = time.monotonic()
             try:
                 if from_query:
