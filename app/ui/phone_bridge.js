@@ -1,7 +1,7 @@
 // Item 15: phone bridge. Loaded only when app/web_server.py serves the page to a phone browser.
 // It stands in for pywebview: window.pywebview.api.<name>(...) becomes POST /rpc, engine events
 // arrive over Server-Sent Events (/events), the mic button streams the PHONE's microphone to the Mac
-// (/audio/in, float32 16 kHz), and Claude's voice plays on the phone (/audio/out, int16 24 kHz).
+// (/audio/in, int16 16 kHz), and Claude's voice plays on the phone (/audio/out, 8-bit mu-law 24 kHz).
 (function () {
   "use strict";
   window.__PHONE = true;
@@ -48,7 +48,7 @@
   window.pywebview = { api };
 
   function deliver(ev) {
-    if (ev.type === "state") {
+    if (ev.type === "status") {   // the Mac reports ITS mic; on the phone it's the phone's mic that counts
       ev.listening = micOn;
       if (micOn && ev.state === "idle") ev.state = "listening";
     }
@@ -191,7 +191,9 @@
 
   // ------------------------------------------------------------ the phone's microphone
   let stream = null, node = null, srcNode = null, pending = [], pendingLen = 0, sending = Promise.resolve();
+  let queued = 0;
   const OUT_SR = 16000, SEND_EVERY = 3200;   // 200 ms per POST
+  const MAX_QUEUED = 10;                     // 2 s of mic audio waiting: older speech is useless, drop new
 
   function downsample(input, inRate) {
     if (inRate === OUT_SR) return Float32Array.from(input);
@@ -212,10 +214,14 @@
     const out = new Float32Array(pendingLen); let o = 0;
     pending.forEach((p) => { out.set(p, o); o += p.length; });
     pending = []; pendingLen = 0;
-    sending = sending.then(() => fetch("/audio/in", {   // one at a time keeps the order
+    if (queued >= MAX_QUEUED) return;        // the link is stuck: don't pile up stale audio
+    const i16 = new Int16Array(out.length);  // half the bytes of float32
+    for (let i = 0; i < out.length; i++) i16[i] = Math.max(-32768, Math.min(32767, Math.round(out[i] * 32767)));
+    queued++;
+    sending = sending.then(() => fetchT("/audio/in?fmt=i16", {   // one at a time keeps the order
       method: "POST", credentials: "same-origin",
-      headers: { "Content-Type": "application/octet-stream", ...HDR }, body: out.buffer,
-    })).catch(() => {});
+      headers: { "Content-Type": "application/octet-stream", ...HDR }, body: i16.buffer,
+    }, 8000)).catch(() => {}).finally(() => { queued--; });
   }
   const WORKLET = "registerProcessor('va-mic', class extends AudioWorkletProcessor {" +
     "process(inputs) { const c = inputs[0] && inputs[0][0]; if (c) this.port.postMessage(c.slice(0)); return true; } });";

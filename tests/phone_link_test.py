@@ -417,7 +417,24 @@ def t_retry():
         srv.stop()
 
 
-GROUPS = {"retry": t_retry, "gzip": t_gzip, "logging": t_logging, "tailscale": t_tailscale, "halfopen": t_halfopen, "replay": t_replay,
+def t_mic():
+    import numpy as np
+    eng, srv = start()
+    try:
+        x = (np.sin(np.arange(3200) / 7) * 0.4).astype(np.float32)
+        i16 = (x * 32767).astype("<i2").tobytes()
+        r, _ = req(srv.port, "POST", "/audio/in?fmt=i16", i16, {"Cookie": COOKIE})
+        check("phone mic as int16 (half the bytes) reaches the engine",
+              r.status == 200 and len(eng.fed) == 1 and np.allclose(eng.fed[0], x, atol=1e-3))
+        r, _ = req(srv.port, "POST", "/audio/in?fmt=i16", i16[:-1], {"Cookie": COOKIE})
+        check("an odd-sized int16 body is refused", r.status == 400)
+        r, _ = req(srv.port, "POST", "/audio/in", x.tobytes(), {"Cookie": COOKIE})
+        check("float32 (older pages) still works", r.status == 200 and len(eng.fed) == 2)
+    finally:
+        srv.stop()
+
+
+GROUPS = {"mic": t_mic, "retry": t_retry, "gzip": t_gzip, "logging": t_logging, "tailscale": t_tailscale, "halfopen": t_halfopen, "replay": t_replay,
           "audio": t_audio}
 
 

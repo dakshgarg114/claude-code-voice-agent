@@ -10,12 +10,18 @@ cookie. The token is required on localhost too. Anyone with it controls this Mac
 Transport is plain HTTP (no WebSocket library is installed in .venv, and uvicorn needs one for
 WebSockets), which also passes cleanly through `tailscale serve`:
   POST /rpc        {"method", "args"} -> {"result"} | {"error"}   (allowlisted Api methods only)
-  GET  /events     Server-Sent Events: one `data: <engine event JSON>` per engine event
-  POST /audio/in   raw float32 mono 16 kHz PCM from the phone mic -> engine.feed_remote_audio()
-  GET  /audio/out  Server-Sent Events with the TTS audio: `event: pcm` (base64 int16 mono 24 kHz),
-                   `event: stop` (clear the queue), `event: end` (utterance finished). While at least
-                   one /audio/out stream is open, engine.sink_file names the local TTS sink below, so
-                   the kokoro-tts server sends speech to the phone instead of the Mac speakers.
+  GET  /events     Server-Sent Events: one `id: <boot>-<seq>` + `data: <engine event JSON>` per engine
+                   event; `event: ping` every 10 s when idle; `event: resync` when a reconnecting page
+                   (Last-Event-ID or ?last=) missed more than the replay ring holds. ?cid=<page id>.
+  POST /alive      the page's heartbeat (X-CVA-Client: <page id>, every 10 s); streams of a page that
+                   went quiet for 30 s are closed (a phone that vanished without closing them)
+  POST /audio/in   raw mono 16 kHz PCM from the phone mic (?fmt=i16: int16, else float32)
+                   -> engine.feed_remote_audio()
+  GET  /audio/out  Server-Sent Events with the TTS audio: `event: ulaw` (base64 8-bit mu-law mono
+                   24 kHz, paced to <= 2 s ahead of playback), `event: stop` (clear the queue),
+                   `event: end` (utterance finished). While at least one /audio/out stream is open,
+                   engine.sink_file names the local TTS sink below, so the kokoro-tts server sends
+                   speech to the phone instead of the Mac speakers.
 
 TTS sink (local only): a TCP listener on 127.0.0.1:<random port>. Frames are a 4-byte little-endian
 unsigned length followed by that many bytes of float32 mono 24 kHz PCM. Length 0 = stop (drop what is
@@ -707,10 +713,12 @@ class PhoneServer:
 
         async def audio_in(request):
             body = await request.body()
-            if len(body) > MAX_MIC_POST or len(body) % 4:
+            i16 = request.query_params.get("fmt") == "i16"     # the page sends int16 (half the bytes)
+            if len(body) > MAX_MIC_POST or len(body) % (2 if i16 else 4):
                 return JSONResponse({"error": "bad audio"}, status_code=400)
             if body:
-                a = np.frombuffer(body, dtype="<f4").astype(np.float32)
+                a = (np.frombuffer(body, dtype="<i2").astype(np.float32) / 32768.0 if i16
+                     else np.frombuffer(body, dtype="<f4").astype(np.float32))
                 await run_in_threadpool(server.engine.feed_remote_audio, a)
             return JSONResponse({"ok": True})
 
