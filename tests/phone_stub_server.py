@@ -216,7 +216,9 @@ class FakeVoice:
         for i in range(n):
             if self.cancel.is_set() or not self.sink.active():
                 return
-            a = (0.2 * np.sin(2 * np.pi * (220 + 20 * i) * t)).astype(np.float32)
+            # inaudible on purpose (1e-4 amplitude): the bytes still flow, nothing can be heard if a
+            # test page ever plays it
+            a = (1e-4 * np.sin(2 * np.pi * (220 + 20 * i) * t)).astype(np.float32)
             if not self.sink.send(a):
                 return
             time.sleep(chunk / sr / ARGS.tts_speed)

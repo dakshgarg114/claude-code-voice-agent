@@ -29,6 +29,20 @@ sys.path.insert(0, str(HERE))
 from phone_soak import Proxy  # noqa: E402
 
 TOKEN = "soak-token"
+# Headless WebKit plays audio through the Mac's speakers: silence every way the page can make sound.
+MUTE = """
+(() => {
+  const silent = (C) => C && class extends C {
+    constructor(...a) { super(...a); const g = super.createGain(); g.gain.value = 0; g.connect(super.destination);
+      Object.defineProperty(this, "destination", { get: () => g }); }
+  };
+  if (window.AudioContext) window.AudioContext = silent(window.AudioContext);
+  if (window.webkitAudioContext) window.webkitAudioContext = silent(window.webkitAudioContext);
+  HTMLMediaElement.prototype.play = function () { this.muted = true; return Promise.resolve(); };
+  Object.defineProperty(HTMLMediaElement.prototype, "muted", { get: () => true, set: () => {} });
+  window.speechSynthesis && (window.speechSynthesis.speak = () => {});
+})();
+"""
 RESULTS, NUMBERS = [], {}
 
 
@@ -91,6 +105,7 @@ async def main():
             ctx = await browser.new_context(**pw.devices["iPhone 15"])
             page = await ctx.new_page()
             page.on("pageerror", lambda e: errors.append(str(e)))
+            await page.add_init_script(MUTE)    # never any sound from the test page
             await page.add_init_script("""
               window.__pcm = 0; window.__ends = 0;
               const ES = window.EventSource;
