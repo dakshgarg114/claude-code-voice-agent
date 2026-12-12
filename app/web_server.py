@@ -535,9 +535,10 @@ class PhoneServer:
             if name == "bridge.js":
                 path = UI_DIR / "phone_bridge.js"
             elif name == "sw.js":
+                # no fetch handler: an empty one makes every request (rpc, streams, mic) wait for the
+                # worker to start first, which on iOS can take a while after the phone was idle
                 return Response("self.addEventListener('install', () => self.skipWaiting());\n"
-                                "self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));\n"
-                                "self.addEventListener('fetch', () => {});\n",
+                                "self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));\n",
                                 media_type="text/javascript", headers={"Cache-Control": "no-store"})
             elif name == "icon.png":
                 path = ICON

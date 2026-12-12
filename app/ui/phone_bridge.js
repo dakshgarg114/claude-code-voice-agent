@@ -124,7 +124,11 @@
   }
   setInterval(() => checkLink(false), 3000);
   // back from the background / a locked screen / bfcache, or the network came back: check right away
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) { heartbeat(); checkLink(true); } });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    heartbeat(); checkLink(true);
+    if (ctx && ctx.state !== "running") ctx.resume().catch(() => {});
+  });
   window.addEventListener("pageshow", (e) => { if (e.persisted) { heartbeat(); checkLink(true); } });
   window.addEventListener("online", () => { heartbeat(); checkLink(true); });
   openEvents();
@@ -134,7 +138,8 @@
   const JITTER = 0.15;
   function audioContext() {
     if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
-    if (ctx.state === "suspended") ctx.resume();
+    // iOS leaves it "interrupted" after a call, Siri or the app going to the background
+    if (ctx.state !== "running") ctx.resume().catch(() => {});
     return ctx;
   }
   function stopPlayback() {

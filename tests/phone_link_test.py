@@ -448,7 +448,21 @@ def t_auth():
     check("the message says what to do", "claude auth login" in engine.AUTH_HELP)
 
 
-GROUPS = {"auth": t_auth, "mic": t_mic, "retry": t_retry, "gzip": t_gzip, "logging": t_logging, "tailscale": t_tailscale, "halfopen": t_halfopen, "replay": t_replay,
+def t_page():
+    eng, srv = start()
+    try:
+        r, body = req(srv.port, "GET", "/sw.js", headers={"Cookie": COOKIE})
+        check("service worker has no fetch handler (requests don't wait for it)",
+              r.status == 200 and b"'fetch'" not in body and b"install" in body)
+    finally:
+        srv.stop()
+    js = (Path(web_server.UI_DIR) / "phone_bridge.js").read_text()
+    check("bridge resumes an interrupted AudioContext", 'ctx.state !== "running"' in js)
+    check("bridge watches visibility, bfcache and 'online'",
+          all(k in js for k in ('"visibilitychange"', '"pageshow"', '"online"')))
+
+
+GROUPS = {"page": t_page, "auth": t_auth, "mic": t_mic, "retry": t_retry, "gzip": t_gzip, "logging": t_logging, "tailscale": t_tailscale, "halfopen": t_halfopen, "replay": t_replay,
           "audio": t_audio}
 
 
