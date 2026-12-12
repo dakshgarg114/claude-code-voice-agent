@@ -25,6 +25,7 @@ LIGHT = [
     ["workspace_change_test.py"],
     ["release_paths_test.py"],
     ["phone_test.py"],
+    ["phone_link_test.py"],
     ["aec_test.py"],
     ["echo_test.py", "--unit"],
     ["tts_crash_test.py"],
@@ -46,6 +47,7 @@ LOCAL_ONLY = {   # test -> why CI skips it
     "*_live_test.py, engine_test.py, popup_test.py, mode_test.py, app_info_test.py, app_control_test.py, "
     "orchestrator_test.py, replay_test.py, voice_input_test.py": "live Claude requests (needs a Claude login)",
     "release_check.py": "a release build (several GB)",
+    "phone_soak.py, phone_webkit_test.py": "long network soaks; the WebKit one needs Playwright (not installed)",
 }
 
 
