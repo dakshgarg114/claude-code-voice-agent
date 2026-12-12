@@ -270,6 +270,9 @@ class PhoneServer:
         self._start_sink()
         config = uvicorn.Config(self.app(), host=self.hosts[0], port=self.port, log_level="warning",
                                 lifespan="off", ws="none", timeout_graceful_shutdown=1,
+                                # Safari reuses idle connections for longer than uvicorn's 5 s default; a POST
+                                # sent just as the server closes one fails ("network connection was lost")
+                                timeout_keep_alive=75,
                                 access_log=False)
         self.server = uvicorn.Server(config)
         self.thread = threading.Thread(target=self.server.run, kwargs={"sockets": socks}, daemon=True,
@@ -696,7 +699,10 @@ class PhoneServer:
             Route("/audio/in", audio_in, methods=["POST"]),
             Route("/{name:path}", static),
         ]
-        inner = Starlette(routes=routes)
+        from starlette.middleware.gzip import GZipMiddleware
+        # get_state carries the whole open chat (750 KB for a long one) and the page + scripts are
+        # ~250 KB: gzip makes them 5-10x smaller on a phone link. The SSE streams don't go through it.
+        inner = GZipMiddleware(Starlette(routes=routes), minimum_size=1024, compresslevel=5)
 
         async def guarded(scope, receive, send):
             if scope["type"] != "http":

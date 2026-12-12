@@ -355,7 +355,37 @@ def t_audio():
         srv.stop()
 
 
-GROUPS = {"logging": t_logging, "tailscale": t_tailscale, "halfopen": t_halfopen, "replay": t_replay,
+def t_gzip():
+    import gzip
+    import http.client
+    import json as _json
+    eng, srv = start()
+    big = {"chat": {"messages": [{"text": "hello world " * 50} for _ in range(500)]}}
+    srv.api.get_state = lambda: big
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=5)
+        body = '{"method": "get_state", "args": []}'
+        c.request("POST", "/rpc", body, {"Content-Type": "application/json", "Cookie": COOKIE, "Accept-Encoding": "gzip"})
+        r = c.getresponse()
+        raw = r.read()
+        ok = r.getheader("Content-Encoding") == "gzip" and _json.loads(gzip.decompress(raw))["result"] == big
+        check("rpc answers are gzipped", ok, f"{len(raw)} bytes on the wire")
+        c.request("GET", "/bridge.js", headers={"Cookie": COOKIE, "Accept-Encoding": "gzip"})
+        r = c.getresponse()
+        r.read()
+        check("scripts are gzipped", r.getheader("Content-Encoding") == "gzip")
+        c.close()
+        ev = RawStream(srv.port, "/events")
+        head = ev.read_some(0.5)
+        check("event streams are not gzipped (they must flush every event)", b"Content-Encoding" not in head
+              and b"text/event-stream" in head)
+        ev.close()
+        check("keep-alive lasts longer than Safari's idle reuse (75 s)", srv.server.config.timeout_keep_alive == 75)
+    finally:
+        srv.stop()
+
+
+GROUPS = {"gzip": t_gzip, "logging": t_logging, "tailscale": t_tailscale, "halfopen": t_halfopen, "replay": t_replay,
           "audio": t_audio}
 
 
