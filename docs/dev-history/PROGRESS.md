@@ -658,3 +658,83 @@ Install `build/release-1.7.0/CVA.dmg` (or the zip) when you're ready; the orches
 
 ## Round 10 spoken summary
 Round ten is done: a Models tab to pick, download, test and switch speech models, including Whisper; Custom Words as chips instead of the old pairs; filler words removed; a notch widget for Macs with a notch; a Feedback tab; and the About tab now shows the real icon and your new text. Version 1.7.0 is built and tested but not installed or published.
+
+# Phone connectivity (2026-12-12)
+
+Report: the phone page (iPhone Safari and Chrome, both WebKit), over LAN and Tailscale, lags, hangs, sometimes doesn't load and keeps disconnecting, starting right after the first message. Settings: phone_network=tailscale, port 8765, token. Everything below was tested against a separate server on test ports (8775-8825); the installed CVA and its port 8765 were not touched. Not pushed, tagged or installed. `dist/CVA Dev.app` was rebuilt and not launched (its own settings also say phone_port 8765, so it can't serve the phone while CVA does).
+
+## Root causes found
+1. **Two Tailscale clients on this Mac (environment, the likely cause of "doesn't load" over Tailscale).** Tailscale.app (node `daksh-macbook-air-m1-1`, 100.77.127.121, utun5) and Homebrew's `tailscaled` (launchd `sh.brew.tailscale`, node `daksh-macbook-air-m1`, 100.94.20.40, utun0) both run. The kernel sends every reply to the iPhone through utun5 (`route get 100.66.106.112` -> utun5), so 100.94.20.40 accepts the phone's connection but its answers are dropped: `ping -S 100.94.20.40 <iPhone>` 3/3 lost, `ping -S 100.77.127.121 <iPhone>` 0 lost. The installed CVA is listening on 100.94.20.40 right now, and earlier launches picked 100.77.127.121 (CVA.log has both): it depends on which daemon answered first at launch.
+2. **The first spoken reply floods the link (the "lag right after the first message").** The page opens /audio/out on the first tap, and the TTS makes speech several times faster than real time; the server forwarded it at once as base64 int16 (~64 KB per second of speech). On a slow link (Tailscale relay, weak Wi-Fi) the burst fills every buffer and events and requests queue behind it.
+3. **Missed events were lost and the page never recovered.** No event ids, so anything sent while a phone reconnects is gone (the UI can stay on "thinking" forever), and an EventSource that WebKit closes after an error was never reopened. In WebKit, one link reset left the page stuck: the next reply never appeared.
+4. **Half-open phones were never dropped.** A phone that loses its network without closing (screen locked, Wi-Fi <-> cellular, Tailscale path change) stayed registered for minutes (>90 s in the soak, never seen to end), and the TTS kept sending Claude's voice to the dead phone, so the Mac stayed silent.
+5. **No compression.** get_state carries the whole open chat (750 KB for the test chat; the user's real chats are up to 684 KB) on every load, plus 256 KB of page and scripts.
+6. **Smaller ones:** uvicorn's 5 s keep-alive (Safari reuses connections longer: a POST sent as the server closes one fails); RPC fetches with no time limit and no retry; the mic upload chain could stall forever and pile up (float32, 64 KB/s); the bridge checked `ev.type === "state"` but the engine sends `"status"`, so the phone's own mic showed as off; an empty service-worker `fetch` handler made every request wait for the worker; an iOS AudioContext left "interrupted" was never resumed.
+7. **Expired Claude login** (the current CVA.log): the warm-up fails every few minutes (harmless), and a turn either showed the raw "Claude Code stopped: Claude Code returned an error result: Failed to authenticate: …" text or, when the process just exited, was restarted 3 times by the 8.6 crash retry (4 messages).
+
+Not reproduced: the server never blocked its event loop (STT/TTS/agent work runs in other threads; no slow request was logged in any run), multiple phones, big replies/images, a 20 s SIGSTOP (Mac sleep) and 60 reconnects all worked before the fixes too. I couldn't test from the real iPhone or over the real tailnet path (from the Mac, the LAN and Tailscale addresses are local), so cause 1 is shown by routing and pings, not by a phone session.
+
+## Fixes (one commit each)
+| Commit | Fix |
+|---|---|
+| 43f50b1 | Logging (`phone:` lines in CVA.log): stream open/close with duration and reason, refused requests (once a minute per address), slow requests > 1 s, rpc exceptions, send-queue backlog |
+| 3c7aae7 | `tests/phone_stub_server.py` + `tests/phone_soak.py` |
+| 7c80f3c | Listen on the address the Mac routes tailnet traffic through (`tailscale.routed_ip()`, the route to 100.100.100.100); Settings > Phone warns when two Tailscale clients run and names both addresses; re-binds if the routed address changes |
+| 021a7b8 | `/events` and `/audio/out` are a bare ASGI SSE handler: page id (`?cid=`), heartbeat `POST /alive` every 10 s; a page silent for 30 s (or with writes stuck 30 s and no heartbeat) is dropped; a new stream from the same page replaces the old one at once; `event: ping` every 10 s; `retry: 2000` |
+| 347ba96 | Event ids `<boot>-<seq>`, a ring of the last 2000 events / 4 MB (kept even with no phone connected); a reconnect (Last-Event-ID or `?last=`) gets exactly what it missed, or `event: resync` -> the page reloads its state (`applySnapshot`, `window.__resync`). Page watchdog: reopens a stream silent for 25 s (12 s when the page becomes visible again, on bfcache `pageshow`, on `online`), reopens a CLOSED EventSource with backoff (1 s doubling to 15 s), "Reconnecting to the Mac…" pill after 2.5 s down |
+| 02e2ab1 | 8-bit mu-law instead of int16 (half the bytes; 38 dB SNR on a test tone), each phone's speech paced to at most 2 s ahead of playback, `stop` drops the queued speech |
+| d71dbdf | Page, scripts and RPC answers gzipped (SSE excluded); keep-alive 75 s |
+| 91f62a4 | Time limits, 3 retries on network errors/timeouts/502-504, request ids so a retried call runs once on the Mac (no double-sent messages) |
+| 7215d98 | int16 uploads (`/audio/in?fmt=i16`), 8 s per POST, at most 2 s queued; `"status"` fix so the phone's own mic state shows |
+| eca26a3 | `engine.is_auth_error()`: no crash retries for a login error; one message on the Mac and the phone: "Claude Code isn't signed in on this Mac (the login expired). On the Mac, open Terminal and run `claude auth login`, then send your message again." |
+| 5869eb9 | No empty service-worker fetch handler; resume an "interrupted" AudioContext on taps and when visible |
+
+## Before / after
+Soak (`tests/phone_soak.py`, real Engine/Api/PhoneServer, fake Claude, 700 KB chat, 12 s of speech at 6x real time per reply; before = the original commit 19e565b in a temporary worktree, same harness):
+
+| Measure | Before | After |
+|---|---|---|
+| Slow link (800 kbit/s, 80 ms, random 1.5 s stalls): page + state | 14.5 s | 0.9 s |
+| Slow link: event latency during the first reply, p50 / max | 3475 / 5174 ms | 197 / 452 ms |
+| Slow link: turn_done reaches the phone | 7.1 s | 2.1 s |
+| Page + scripts on the wire | 256 KB | 75 KB |
+| get_state on the wire (test chat; real chats gzip 3.6-3.9x) | 750-1199 KB | 8-14 KB |
+| Speech per 12 s reply | 750 KB | 375 KB |
+| Half-open phone dropped (local / LAN / Tailscale address) | never (> 90 s) | 29.7 / 29.8 / 29.8 s |
+| Expired login, exit only: messages | 4 (3 restarts) | 1 |
+| Checks passed (3 addresses: 127.0.0.1, 192.168.1.78, 100.77.127.121) | 52/58 | 58/58 |
+| Fast link (loopback/LAN/Tailscale address): event latency p50, 1 or 5 phones | 5-10 ms | 6-9 ms (unchanged) |
+| 60 reconnect cycles, 20 s SIGSTOP/SIGCONT, 300 KB reply, 4 x 1.5 MB images | pass | pass |
+| `long` (10.4 min, 18 turns) | not run | stayed open, max silence 10 s (pings), 12 threads, 21 fds |
+
+WebKit (`tests/phone_webkit_test.py`, Playwright WebKit 26.4, iPhone 15 emulation, through a proxy):
+
+| Step | Before | After (fast link / 800 kbit/s) |
+|---|---|---|
+| Load to rendered chat | 0.5 s (6.4 s at 800 kbit/s) | 0.5 / 1.4 s |
+| First reply | 2.1 s (4.4 s at 800 kbit/s; speech never finished within 60 s there) | 2.1 / 2.2 s |
+| Next reply after a link reset | never (60 s timeout) | 3.0 / 3.1 s |
+| Reply the Mac finished during a 40 s network loss | never | 0.1 / 0.4 s after the network is back |
+| Mac app restart: page shows the current state | never | 2.3 / 2.5 s |
+| Checks / JS errors | 5/9, 0 | 9/9, 0 |
+
+## Tests
+| Test | Result |
+|---|---|
+| `phone_link_test.py` (page 3, auth 9, mic 3, retry 3, gzip 4, logging 5, tailscale 5, halfopen 11, replay 7, audio 5) | 55/55 (also under `ci_guard.py`); added to `run_ci.py` |
+| `phone_test.py` (audio check now decodes mu-law) | ALL PASS |
+| `phone_soak.py` (8 tests x 3 addresses) / `long --long-min 10` | 58/58 / 3/3 |
+| `phone_webkit_test.py` (fast and 800 kbit/s) | 9/9, 9/9 |
+| `phone_ui_test.py` / `ui_smoke_test.py` | 76/76 + 4/4 / UI SMOKE OK |
+| `round6_test.py` / `chats_test.py` / `round8_test.py` | 118/118 / 41/41 / 44/44 |
+
+## How to test on the iPhone (for you)
+1. **Fix the double Tailscale first.** Keep Tailscale.app and stop Homebrew's daemon: `sudo brew services stop tailscale` (it runs as `sh.brew.tailscale`). Optionally remove the extra node `daksh-macbook-air-m1` (100.94.20.40) in the Tailscale admin console. Then `ifconfig | grep "inet 100."` should show one address.
+2. Install a build with these fixes (or run CVA Dev with CVA quit, since both use port 8765), open Settings > Phone: there should be no "Two Tailscale clients" note, and the link/QR should use the address `tailscale ip -4` prints. Re-add the home-screen app if it was saved with the old address.
+3. Run `claude auth login` on the Mac (the login has expired). Before that, sending a message should show one clear "run `claude auth login`" message on the phone, not a hang.
+4. On the phone: open the link, send a message, and let the spoken reply play: the screen should keep updating while it speaks.
+5. Lock the phone for a minute mid-reply, unlock: a "Reconnecting to the Mac…" pill may show briefly, then the rest of the reply appears without a reload. Same after switching Wi-Fi <-> cellular (over Tailscale) and after quitting and reopening CVA on the Mac.
+6. If something still goes wrong, `grep "phone:" ~/Library/Logs/CVA.log | tail -30` shows every connect/disconnect with its reason, slow requests and refused requests.
+
+## Phone connectivity spoken summary
+The phone problems had three main causes. Your Mac runs two copies of Tailscale, and CVA was listening on the one the phone can't get answers from. Claude's first spoken reply was sent in one big burst that clogged slow connections. And after any drop the page lost the messages it missed and never caught up. The server now picks the reachable Tailscale address and warns about the duplicate, speech is half the size and paced, missed messages are replayed after a reconnect, dead phones are dropped after 30 seconds, and an expired Claude login shows one clear message. On a slow link the lag during a reply went from about three and a half seconds to a fifth of a second. To fix your setup, stop Homebrew's Tailscale and log in to Claude again.
