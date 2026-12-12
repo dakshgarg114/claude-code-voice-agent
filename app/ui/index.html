@@ -2378,10 +2378,9 @@ document.querySelectorAll(".tool-toggle").forEach((b) => b.onclick = () => {
 
 // ---------------------------------------------------------------- boot
 $("greeting").textContent = greeting();
-function applySnapshot(snap, resync) {
+function applySnapshot(snap) {
   Object.assign(S, snap);
-  if (resync) S.state = !snap.models_ready ? "loading" : snap.busy ? "thinking" : (snap.listening ? "listening" : "idle");
-  else if (!S.state || S.state === "loading") S.state = snap.models_ready ? (snap.listening ? "listening" : "idle") : "loading";
+  if (!S.state || S.state === "loading") S.state = snap.models_ready ? (snap.listening ? "listening" : "idle") : "loading";
   PROMPTS = snap.prompts || [];
   USAGE = snap.usage || {}; REMOTE = snap.remote || {}; UWIN = snap.usage_window || {}; SCHED = snap.schedules || [];
   CLI = snap.cli_info || CLI; CHAT_MODEL = snap.chat_model || CHAT_MODEL; renderModelChip();   // 5.6
@@ -2393,8 +2392,6 @@ function applySnapshot(snap, resync) {
   if (window.onUpdateEvent && snap.update) onUpdateEvent(snap.update);   // 7.3
   renderChat(); renderChats(); renderState(); renderPrompts();
 }
-// the phone missed events it can't replay (a long disconnect, or the Mac app restarted): reload the state
-window.__resync = async () => { try { applySnapshot(await api.get_state(), true); } catch (e) { console.error(e); } };
 async function boot() {
   api = window.pywebview.api;
   applySnapshot(await api.get_state());

@@ -140,8 +140,8 @@ def settings():
           setup_wizard.RECOMMENDED.get("auto_approve_helpers") is False
           and "auto_approve_helpers" in setup_wizard.FINISH_KEYS)
     import web_server
-    check("4.1 the phone can't change auto_approve_helpers",
-          "auto_approve_helpers".startswith(web_server.PROTECTED_KEYS))
+    check("4.1 the phone can't change auto_approve_helpers (it has chat actions only, no settings)",
+          set(web_server.PHONE_ACTIONS) == {"/send", "/stop", "/chat", "/answer", "/voice", "/audio", "/alive"})
 
 
 class HubEngine:
@@ -495,8 +495,8 @@ def schedules():
     time.sleep(0.3)
     check("4.7 answered Run: the missed task runs", spawned2 == ["sweeper"])
     import web_server
-    check("4.7 the phone may list, pause, edit and delete schedules",
-          {"sched_list", "sched_pause", "sched_update", "sched_delete"} <= web_server.ALLOWED)
+    check("4.7 schedules are managed on the Mac (2026-12: the phone page has chat actions only)",
+          set(web_server.PHONE_ACTIONS) == {"/send", "/stop", "/chat", "/answer", "/voice", "/audio", "/alive"})
 
 
 # ---------------------------------------------------------------- 4.8 phone PWA
@@ -517,10 +517,11 @@ def pwa():
           m["display"] == "standalone" and m["start_url"] == "/?token=tok123" and m["theme_color"]
           and any(i["sizes"] == "512x512" for i in m["icons"]) and any(i["sizes"] == "192x192" for i in m["icons"]), m)
     html = page.text
-    check("4.8 the phone page links the manifest, icon, bridge and is home-screen capable",
-          page.status_code == 200 and 'rel="manifest"' in html and "apple-touch-icon" in html and "/bridge.js" in html
+    check("4.8 the phone page links the manifest and icon and is home-screen capable",
+          page.status_code == 200 and 'rel="manifest"' in html and "apple-touch-icon" in html
           and "apple-mobile-web-app-capable" in html and "viewport-fit=cover" in html)
-    check("4.8 the service worker is served", c.get("/sw.js").status_code == 200)
+    check("4.8 (2026-12) no service worker: an old one unregisters itself on the 404",
+          c.get("/sw.js").status_code == 404)
     ui = (ROOT / "app" / "ui" / "index.html").read_text()
     check("4.8 phone layout is scoped to html.phone (desktop rules untouched)", "html.phone" in ui and "window.__PHONE" in ui)
 

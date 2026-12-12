@@ -342,8 +342,8 @@ def group_words():
           all(f'"{n}"' in src for n in ("add_custom_word", "remove_custom_word", "list_custom_words"))
           and "add_vocabulary" not in src and "list_vocabulary" not in src)
     import web_server
-    check("10.4 the phone can read and edit custom words", {"get_custom_words", "add_custom_word", "remove_custom_word"}
-          <= set(web_server.ALLOWED) and "get_vocabulary" not in web_server.ALLOWED)
+    check("10.4 custom words are edited on the Mac (2026-12: the phone page has chat actions only)",
+          set(web_server.PHONE_ACTIONS) == {"/send", "/stop", "/chat", "/answer", "/voice", "/audio", "/alive"})
     ui = (ROOT / "app" / "ui" / "index.html").read_text()
     check("10.4 Settings > Audio: text box, Add, chips with ✕; old Edit… button gone", 'id="cw-input"' in ui
           and 'id="cw-add"' in ui and "cw-chip" in ui and "✕" in ui and "set-vocab-btn" not in ui)

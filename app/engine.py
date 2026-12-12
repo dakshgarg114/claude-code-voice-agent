@@ -1434,7 +1434,7 @@ class Engine:
         if hook is not None:        # R6: the setup wizard's voice test
             hook(text)
             self._push_state(force=True)
-            return
+            return text
         rel = None
         if text and self.settings.get("record_voice", True):
             try:
@@ -1450,6 +1450,18 @@ class Engine:
             self.send_text(text, via="voice", audio=rel)
         else:
             self._push_state(force=True)
+        return text
+
+    def voice_clip(self, audio: np.ndarray) -> str:
+        """A voice message recorded on the phone (16 kHz mono float32): transcribed here and sent like
+        speech (custom words, filler removal, recordings). Returns the text ("" = nothing heard)."""
+        audio = np.asarray(audio, dtype=np.float32).reshape(-1)
+        if not self.models_ready or self.stt is None:
+            self.emit({"type": "error", "text": "Speech recognition isn't loaded on the Mac yet. Try again in a moment."})
+            return ""
+        if len(audio) < 1600 or float(np.max(np.abs(audio))) < 1e-3:
+            return ""
+        return self._on_utterance(audio) or ""
 
     async def _watch_state(self):
         """Push speaking / listening state and the mic level to the UI ~12 times a second."""

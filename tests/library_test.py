@@ -282,10 +282,7 @@ def test_app_tools():
 
 def test_phone_cannot_write():
     import web_server
-    assert {"lib_list", "lib_read"} <= web_server.ALLOWED
-    for m in ("lib_save", "lib_create", "lib_duplicate", "lib_set_enabled", "lib_delete", "lib_start_agent",
-              "ws_write", "ws_new"):
-        assert m not in web_server.ALLOWED, m
+    assert set(web_server.PHONE_ACTIONS) == {"/send", "/stop", "/chat", "/answer", "/voice", "/audio", "/alive"}     # 2026-12: chat actions only
 
 
 if __name__ == "__main__":

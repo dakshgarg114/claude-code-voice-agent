@@ -274,8 +274,10 @@ tree) and **Schedules**.
 
 ## Phone access with Tailscale
 
-Settings > Permissions & Security > **Phone access** serves the same app to your phone's browser, with a phone
-layout and a big mic button. It's off by default, and a random token protects every request.
+Settings > Permissions & Security > **Phone access** serves a light chat page to your phone's browser: the
+open chat streams to it, you type or record voice messages, answer Claude's questions, switch chats, and hear the
+spoken replies (or turn speech off on the phone). Settings stay on the Mac. It's off by default, and a random
+token protects every request.
 
 1. Install [Tailscale](https://tailscale.com) on the Mac and the phone, signed in to the same account.
 2. Turn on **Phone access** (Who can connect: **Tailscale only**, the default).

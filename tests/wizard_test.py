@@ -272,8 +272,7 @@ def test_wizard_init_and_finish():
 
 def test_phone_cannot_reach_the_wizard():
     import web_server
-    assert not any(m.startswith("wizard_") for m in web_server.ALLOWED)
-    assert "setup_completed".startswith(web_server.PROTECTED_KEYS)
+    assert set(web_server.PHONE_ACTIONS) == {"/send", "/stop", "/chat", "/answer", "/voice", "/audio", "/alive"}     # 2026-12: chat actions only
     tree = ast.parse((ROOT / "app" / "main.py").read_text())
     api = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Api")
     names = {f.name for f in api.body if isinstance(f, ast.FunctionDef)}

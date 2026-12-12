@@ -209,7 +209,7 @@ def group_about():
     ui = (ROOT / "app" / "ui" / "index.html").read_text()
     check("9.3 About tab in Settings, links open in the browser, phone may read it",
           'data-stab="about"' in ui and "api.open_url(url)" in ui
-          and '"about_info"' in (ROOT / "app" / "web_server.py").read_text())
+          and "about_info" not in (ROOT / "app" / "web_server.py").read_text())
 
 
 # ------------------------------------------------------------------ 9.4 first-run setup
@@ -369,7 +369,8 @@ def group_images():
     check("9.5 composer: paste, drop, attach button, 2000 px downscale, thumbnails, lightbox",
           all(w in ui for w in ('addEventListener("paste"', '"drop"', 'id="attach-btn"', "IMG_MAX_SIDE = 2000",
                                 'id="attach-strip"', 'id="img-view"', "api.chat_image")))
-    check("9.5 the phone can send images and load them", '"chat_image"' in (ROOT / "app" / "web_server.py").read_text())
+    check("9.5 images are sent from the Mac (2026-12: the phone page sends text and voice)",
+          "chat_image" not in (ROOT / "app" / "web_server.py").read_text())
 
 
 GROUPS = {"mcp": group_mcp, "safeio": group_safeio, "slim": group_slim, "about": group_about, "setup": group_setup,

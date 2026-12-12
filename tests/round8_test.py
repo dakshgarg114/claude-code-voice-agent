@@ -79,7 +79,7 @@ def group_context():
           and "data-ctx-save" in ui and "data-ctx-reset" in ui and "new chats" in ui)
     main_py = (ROOT / "app" / "main.py").read_text()
     web = (ROOT / "app" / "web_server.py").read_text()
-    check("8.1 context_info API (desktop + phone)", "def context_info" in main_py and '"context_info"' in web)
+    check("8.1 context_info API (desktop)", "def context_info" in main_py and "context_info" not in web)
 
 
 # ------------------------------------------------------------------ 8.2 no claude.ai connectors

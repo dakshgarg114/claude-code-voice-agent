@@ -425,7 +425,7 @@ def screen_control():
     names_on = set(app_tools_for(on))
     tools8 = {"screenshot", "list_windows", "focus_app", "click", "move", "scroll", "type_text", "press_keys"}
     check("6.8 the screen tools exist only while it's on", not (tools8 & names_off) and tools8 <= names_on, sorted(tools8 - names_on))
-    check("6.8 the phone can't turn it on", any("screen_control".startswith(k) for k in web_server.PROTECTED_KEYS))
+    check("6.8 the phone can't turn it on (chat actions only)", set(web_server.PHONE_ACTIONS) == {"/send", "/stop", "/chat", "/answer", "/voice", "/audio", "/alive"})
 
     fake = FakeScreen()
     eng = SettingsEngine()

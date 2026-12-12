@@ -357,10 +357,10 @@ def test_arbitration():
     eng.aec_sink_port = 6000
     ps._update_sink_file()
     b = Path(path).read_text()
-    ps._audio = [("q", "loop")]           # a phone is listening
+    ps._audio_pages = lambda: True      # a phone with audio on is connected
     ps._update_sink_file()
     c = Path(path).read_text()
-    ps._audio = []                        # the phone left: back to the AEC sink
+    ps._audio_pages = lambda: False     # the phone left: back to the AEC sink
     ps._update_sink_file()
     d = Path(path).read_text()
     eng.aec_sink_port = None
@@ -370,10 +370,10 @@ def test_arbitration():
           (a, b, c, d, e) == (False, "127.0.0.1:6000", "127.0.0.1:5000", "127.0.0.1:6000", False), (a, b, c, d, e))
     old = SimpleNamespace(sink_file=path, settings={})   # an engine without the attribute
     ps2 = PhoneServer(None, old)
-    ps2.sink_port, ps2._audio = 5000, [1]
+    ps2.sink_port, ps2._audio_pages = 5000, (lambda: True)
     ps2._update_sink_file()
     ok = Path(path).read_text() == "127.0.0.1:5000"
-    ps2._audio = []
+    ps2._audio_pages = lambda: False
     ps2._update_sink_file()
     check("PhoneServer still works with an engine lacking aec_sink_port", ok and not os.path.exists(path))
 
@@ -385,10 +385,10 @@ def test_arbitration():
     check("Engine._on_aec_sink writes/removes the sink file (no phone server)",
           a == "127.0.0.1:7000" and not os.path.exists(path) and fake.aec_sink_port is None)
     fake.phone = PhoneServer(None, fake)
-    fake.phone.sink_port, fake.phone._audio = 5000, [1]
+    fake.phone.sink_port, fake.phone._audio_pages = 5000, (lambda: True)
     Engine._on_aec_sink(fake, 7000)
     check("Engine._on_aec_sink defers to the phone while one listens", Path(path).read_text() == "127.0.0.1:5000")
-    fake.phone._audio = []
+    fake.phone._audio_pages = lambda: False
     Engine._on_aec_sink(fake, None)
 
 

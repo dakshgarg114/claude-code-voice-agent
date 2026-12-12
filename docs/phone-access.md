@@ -1,9 +1,17 @@
 # Phone access: Tailscale only, HTTPS, and a custom domain
 
-CVA can serve its own UI to your phone's browser: your phone streams its microphone to the Mac, the
-Mac runs speech recognition and Claude, and the spoken replies stream back to the phone. Every request
-needs the secret token in the link, even on the Mac itself. Anyone who has the link can control Claude
-on your Mac, so keep it private.
+CVA can serve a small chat page to your phone's browser. The open chat streams to it as it happens; you
+type, or record a voice message (the Mac transcribes it), answer Claude's questions, stop a reply and switch
+chats. Spoken replies come to the phone as short audio clips (the speaker button turns that off: then they play
+on the Mac). Settings, agents and the rest stay on the Mac. The page reconnects by itself after a drop and fills
+in what it missed; the dot at the top shows Connected / Reconnecting / Offline.
+
+Every request needs the secret token in the link, even on the Mac itself. Anyone who has the link can chat with
+Claude on your Mac, so keep it private.
+
+If the Mac runs two Tailscale clients at once (the Tailscale app and Homebrew's `tailscaled`), only one of their
+addresses can answer the phone. CVA uses the right one and Settings shows a warning; quit the other one
+(`sudo brew services stop tailscale`).
 
 Settings > Permissions & Security:
 
