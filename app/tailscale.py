@@ -72,8 +72,50 @@ def interface_ip(ifconfig_text: str | None = None, runner=None) -> str | None:
     return None
 
 
+def all_ips(ifconfig_text: str | None = None, runner=None) -> list:
+    """Every 100.64/10 IPv4 address on the Mac's interfaces (more than one = two Tailscale clients)."""
+    if ifconfig_text is None:
+        try:
+            r = (runner or subprocess.run)(["/sbin/ifconfig"], capture_output=True, text=True, timeout=5)
+            ifconfig_text = r.stdout or ""
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+    out = []
+    for m in re.finditer(r"\binet (\d+\.\d+\.\d+\.\d+)", ifconfig_text):
+        if is_tailscale_ip(m.group(1)) and m.group(1) not in out:
+            out.append(m.group(1))
+    return out
+
+
+def routed_ip(route_text: str | None = None, ifconfig_text: str | None = None) -> str | None:
+    """The Tailscale address on the interface the Mac sends tailnet traffic through (the route to
+    100.100.100.100, Tailscale's own service address). When two Tailscale clients run at once (e.g.
+    Tailscale.app and Homebrew's tailscaled), each has its own utun address, but replies to the phone
+    all leave through ONE tunnel: the other address accepts connections whose answers are then dropped
+    (seen 2026-12: pings to the iPhone from that address were 100% lost). So that's the one to use."""
+    try:
+        if route_text is None:
+            route_text = subprocess.run(["/sbin/route", "-n", "get", "100.100.100.100"], capture_output=True,
+                                        text=True, timeout=3).stdout or ""
+        m = re.search(r"interface:\s*(\S+)", route_text)
+        if not m:
+            return None
+        if ifconfig_text is None:
+            ifconfig_text = subprocess.run(["/sbin/ifconfig", m.group(1)], capture_output=True, text=True,
+                                           timeout=3).stdout or ""
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    ips = all_ips(ifconfig_text)
+    return ips[0] if ips else None
+
+
 def ip4(runner=None, cli=None) -> str | None:
-    """The Mac's Tailscale IPv4 address (100.x.y.z), or None when Tailscale isn't up."""
+    """The Mac's Tailscale IPv4 address (100.x.y.z), or None when Tailscale isn't up. The routed one
+    (routed_ip) wins when it can be found: with two Tailscale clients the CLI may name the other one."""
+    if runner is None:
+        r = routed_ip()
+        if r:
+            return r
     code, out = _run(["ip", "-4"], runner, timeout=5, cli=cli)
     if code == 0:
         for line in out.split():

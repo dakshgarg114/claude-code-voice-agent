@@ -136,6 +136,7 @@ class PhoneServer:
         self._lock = threading.Lock()
         self._sink_sock = None
         self.sink_port = None
+        self._ts_all: list = []      # every Tailscale address on the Mac (2+ = two Tailscale clients)
         self._auth_logged: dict = {}  # ip -> last time a refused request was logged (one line a minute)
 
     # ------------------------------------------------------------ lifecycle
@@ -168,6 +169,12 @@ class PhoneServer:
             except Exception:
                 ts = None
         self.ts_ip = ts
+        if mode == "tailscale":
+            import tailscale
+            self._ts_all = tailscale.all_ips()
+            if len(self._ts_all) > 1:
+                _log(f"two Tailscale clients are running ({', '.join(self._ts_all)}); using {ts}, the one "
+                     "the Mac routes tailnet traffic through")
         return bind_hosts(mode, ts)
 
     def apply_settings(self):
@@ -251,11 +258,21 @@ class PhoneServer:
         ip = _lan_ip() if lan else None
         if self.running() and mode == "tailscale" and not self.ts_ip:
             self.apply_settings()           # Tailscale came up since the server started: listen there too
+        import tailscale
+        if self.running() and mode == "tailscale" and self.ts_ip and self.tailscale_ip is tailscale.ip4:
+            routed = tailscale.routed_ip()
+            if routed and routed != self.ts_ip:       # the tailnet now goes through another address
+                _log(f"Tailscale address changed from {self.ts_ip} to {routed}: listening there instead")
+                self.apply_settings()
         https = self.settings.get("phone_https_url") or None
         ts_url = f"http://{self.ts_ip}:{port}/?token={tok}" if (mode == "tailscale" and self.ts_ip) else None
         note = None
         if mode == "tailscale" and not self.ts_ip:
             note = "Tailscale isn't connected on this Mac, so only this Mac can reach the server right now."
+        elif mode == "tailscale" and len(self._ts_all) > 1:
+            note = (f"Two Tailscale clients are running on this Mac ({', '.join(self._ts_all)}). Your phone can "
+                    f"only reach {self.ts_ip}; the other address drops connections. Quit one of them (for "
+                    "Homebrew's: sudo brew services stop tailscale) and keep the Tailscale app.")
         elif mode == "lan":
             note = "LAN: anyone on your Wi-Fi network who has the link can control Claude on this Mac."
         return {

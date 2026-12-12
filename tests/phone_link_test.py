@@ -87,7 +87,28 @@ def t_logging():
         srv.stop()
 
 
-GROUPS = {"logging": t_logging}
+def t_tailscale():
+    import tailscale
+    route = "   route to: 100.100.100.100\ndestination: 100.64.0.0\n  interface: utun5\n      flags: <UP,DONE>\n"
+    utun5 = "utun5: flags=8051<UP,POINTOPOINT,RUNNING> mtu 1280\n\tinet 100.77.127.121 --> 100.77.127.121 netmask 0xffffffff\n"
+    check("routed_ip: the address on the interface tailnet traffic leaves through",
+          tailscale.routed_ip(route, utun5) == "100.77.127.121")
+    check("routed_ip: None when the route isn't through Tailscale",
+          tailscale.routed_ip("  interface: en0\n", "en0: flags\n\tinet 192.168.1.78 netmask\n") is None)
+    both = ("utun0: flags\n\tinet 100.94.20.40 --> 100.94.20.40\nen0: flags\n\tinet 192.168.1.78\n" + utun5)
+    check("all_ips lists every Tailscale address", tailscale.all_ips(both) == ["100.94.20.40", "100.77.127.121"])
+    eng = FakeEngine()
+    eng.settings["phone_network"] = "tailscale"
+    srv = PhoneServer(FakeApi(eng), eng)
+    srv.ts_ip, srv._ts_all = "100.77.127.121", ["100.94.20.40", "100.77.127.121"]
+    note = srv.info()["note"] or ""
+    check("Settings warns when two Tailscale clients run", "Two Tailscale clients" in note and "100.77.127.121" in note,
+          note)
+    srv._ts_all = ["100.77.127.121"]
+    check("no warning with one", "Two Tailscale" not in (srv.info()["note"] or ""))
+
+
+GROUPS = {"logging": t_logging, "tailscale": t_tailscale}
 
 
 def main():
