@@ -9,6 +9,7 @@ Prints one PASS/FAIL line per check and exits non-zero on any failure.
 import asyncio
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -384,6 +385,42 @@ def warmup():
     from engine import DEFAULT_SETTINGS, WARMUP_MODEL
     check("4.5 off by default; cheapest model", DEFAULT_SETTINGS["usage_warmup"] is False and "haiku" in WARMUP_MODEL)
     check("4.5 snapshot carries the window", "usage_window" in eng.snapshot())
+
+    # 11.1b: a failing warm-up logs one line (no traceback), backs off, and says "sign in" for a login error
+    import contextlib
+    import io
+    eng.settings["usage_warmup"] = True
+    eng.usage_window.state["reset"] = time.time() - 100
+    eng._warmup_tried = 0
+
+    async def failing():
+        calls.append(time.time())
+        raise RuntimeError("Failed to authenticate: this login reached its time limit. Run `claude auth login`")
+    eng._warmup_query = failing
+    events.clear()
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        on_loop(eng, eng._usage_tick)
+    out = err.getvalue()
+    check("11.1b failed warm-up: one timestamped line, no traceback",
+          out.count("\n") == 1 and "usage warm-up failed (Claude login expired)" in out and "Traceback" not in out
+          and re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d ", out), out)
+    check("11.1b login error: the UI gets warm_error=signin",
+          any(e.get("type") == "usage_window" and e["window"].get("warm_error") == "signin" for e in events))
+    n = len(calls)
+    eng._warmup_tried = time.time() - 700
+    on_loop(eng, eng._usage_tick)
+    check("11.1b after 1 failure the next try comes 10 min later", len(calls) == n + 1)
+    eng._warmup_tried = time.time() - 700
+    with contextlib.redirect_stderr(io.StringIO()):
+        on_loop(eng, eng._usage_tick)
+    check("11.1b after 2 failures the wait is 20 min (11 min later: no try)", len(calls) == n + 1 and eng._warmup_wait == 1200)
+    eng._warmup_query = fake_query
+    eng._warmup_tried = 0
+    on_loop(eng, eng._usage_tick)
+    check("11.1b a success clears the sign-in note and the back-off",
+          "warm_error" not in eng.usage_window.state and eng._warmup_wait == 600
+          and eng.usage_window.public().get("warm_error") is None)
 
 
 # ---------------------------------------------------------------- 4.7 schedules

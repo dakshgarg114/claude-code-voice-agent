@@ -2419,7 +2419,7 @@ class Engine:
         last = self.usage_window.state.get("reset")
         if last and now < float(last) + WARMUP_DELAY:         # just after the reset, not on the dot
             return
-        if now - getattr(self, "_warmup_tried", 0) < WARMUP_RETRY:
+        if now - getattr(self, "_warmup_tried", 0) < getattr(self, "_warmup_wait", WARMUP_RETRY):
             return
         self._warmup_tried = now
         await self.warmup()
@@ -2430,8 +2430,10 @@ class Engine:
         try:
             info = await self._warmup_query()
         except Exception as e:
-            traceback.print_exc()
-            return {"ok": False, "error": str(e)}
+            return self._warmup_failed(e)
+        self._warmup_fails, self._warmup_wait = 0, WARMUP_RETRY
+        if self.usage_window.state.pop("warm_error", None):
+            self.usage_window.save()
         t = time.time()
         if info.get("resets_at"):
             self.usage_window.on_rate_limit({**info, "status": info.get("status") or "allowed"})
@@ -2442,6 +2444,26 @@ class Engine:
         print(f"usage warm-up sent; window resets at {self.usage_window.state.get('reset')}", flush=True)
         self.emit({"type": "usage_window", "window": self.usage_window.public()})
         return {"ok": True, "reset": self.usage_window.state.get("reset")}
+
+    def _warmup_failed(self, e: Exception) -> dict:
+        """11.1b: one timestamped line (no traceback), the next try backs off (10 min doubling to 4 h, back
+        to 10 min after a success), and an expired login shows "Sign in to Claude again" in the UI."""
+        n = self._warmup_fails = getattr(self, "_warmup_fails", 0) + 1
+        self._warmup_wait = min(WARMUP_RETRY * 2 ** (n - 1), WARMUP_MAX_WAIT)
+        text = " ".join(str(e).split())[:200] or type(e).__name__
+        auth = is_auth_error(text)
+        print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} usage warm-up failed"
+              f"{' (Claude login expired)' if auth else ''}: {text}; next try in "
+              f"{round(self._warmup_wait / 60)} min", file=sys.stderr, flush=True)
+        want = "signin" if auth else None
+        if self.usage_window.state.get("warm_error") != want:
+            if want:
+                self.usage_window.state["warm_error"] = want
+            else:
+                self.usage_window.state.pop("warm_error", None)
+            self.usage_window.save()
+            self.emit({"type": "usage_window", "window": self.usage_window.public()})
+        return {"ok": False, "error": text, "auth": auth}
 
     async def _warmup_query(self) -> dict:
         from claude_agent_sdk import ClaudeAgentOptions, RateLimitEvent, query
@@ -2456,6 +2478,8 @@ class Engine:
                 i = msg.rate_limit_info
                 if (i.rate_limit_type or "five_hour") == "five_hour":
                     info = {"status": i.status, "resets_at": i.resets_at, "rate_limit_type": "five_hour"}
+            elif getattr(msg, "is_error", False) and isinstance(getattr(msg, "result", None), str):
+                raise RuntimeError(msg.result)      # 11.1b: e.g. "Failed to authenticate: ..." (expired login)
         return info
 
     async def _ask_resume(self, kind: str, key: str, name: str):
@@ -2840,6 +2864,7 @@ MCP_PENDING_RETRY = (2, 4, 8, 15)   # 6.7: ask again while any server is still "
 USAGE_RESUME_DELAY = usage.RESUME_DELAY   # 4.4/8.3: seconds after the reset before resuming (or asking)
 WARMUP_DELAY = 30            # 4.5: seconds after a reset before the warm-up "hi"
 WARMUP_RETRY = 600           # 4.5: at most one warm-up try per 10 minutes
+WARMUP_MAX_WAIT = 4 * 3600   # 11.1b: failed tries back off (10 min doubling) up to this
 WARMUP_MODEL = "claude-haiku-5-5"   # the cheapest model
 MODEL_IDS = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5",
              "fable": "claude-fable-5-2"}       # 5.6: the picker's models (the CLI's own list wins when known)

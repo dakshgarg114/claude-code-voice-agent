@@ -152,4 +152,5 @@ class UsageWindow:
         return {"active": active, "start": s.get("start") if active else None,
                 "reset": s.get("reset") if active else None, "source": s.get("source"),
                 "warmed_at": s.get("warmed_at"), "last_reset": s.get("reset") if not active else None,
-                "utilization": s.get("utilization") if active and s.get("util_reset") == s.get("reset") else None}
+                "utilization": s.get("utilization") if active and s.get("util_reset") == s.get("reset") else None,
+                "warm_error": s.get("warm_error")}     # 11.1b: "signin" = the warm-up failed: login expired

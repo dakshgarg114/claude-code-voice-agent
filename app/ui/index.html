@@ -494,6 +494,7 @@ input[type=range] { accent-color: var(--accent); width: 130px; }
 .ubar { height: 8px; border-radius: 99px; background: var(--surface-2); overflow: hidden; margin: 6px 0 4px; border: 1px solid var(--border); }
 .ubar i { display: block; height: 100%; background: var(--accent); border-radius: 99px; }
 .usmall { font-size: 12px; color: var(--text-3); }
+.usmall.warn-text { color: var(--warn); margin-top: 4px; }
 .rc-btn { width: 100%; padding: 10px; border-radius: 12px; border: 1px solid var(--border); font-weight: 500; margin-top: 6px; }
 .rc-btn.on { background: var(--accent); color: var(--accent-text); border-color: transparent; }
 .rc-btn:disabled { opacity: .5; cursor: not-allowed; }
@@ -1498,7 +1499,9 @@ function windowHtml() {
   const rows = w.active
     ? `<div class="urow"><span>Started</span><b>${clock(w.start)}</b></div><div class="urow"><span>Next reset</span><b>${clock(w.reset)}</b></div>`
     : `<div class="urow"><span>Window</span><b>none active</b></div>${w.last_reset ? `<div class="urow"><span>Last reset</span><b>${clock(w.last_reset)}</b></div>` : ""}`;
-  return rows + `<div class="usmall">${esc(src)}${src ? " · " : ""}Warm-up ${warm ? "on" : "off"}${w.warmed_at ? ` · last warm-up ${clock(w.warmed_at)}` : ""}</div>`;
+  const signin = warm && w.warm_error === "signin"   // 11.1b: the warm-up failed because the Claude login expired
+    ? `<div class="usmall warn-text">Sign in to Claude again: on the Mac, run <code>claude auth login</code> in Terminal.</div>` : "";
+  return rows + `<div class="usmall">${esc(src)}${src ? " · " : ""}Warm-up ${warm ? "on" : "off"}${w.warmed_at ? ` · last warm-up ${clock(w.warmed_at)}` : ""}</div>` + signin;
 }
 function renderRemote() {
   const r = REMOTE || {};
