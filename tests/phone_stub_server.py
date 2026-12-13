@@ -34,7 +34,9 @@ from types import SimpleNamespace
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA = Path(tempfile.mkdtemp(prefix="cva-phone-stub-"))
+DATA = Path(next((sys.argv[i + 1] for i, a in enumerate(sys.argv[:-1]) if a == "--data"), "") or
+            tempfile.mkdtemp(prefix="cva-phone-stub-"))
+DATA.mkdir(parents=True, exist_ok=True)
 os.environ["VOICE_AGENT_DATA_DIR"] = str(DATA)
 os.environ["VOICE_AGENT_TEST_MUTE"] = "1"
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
@@ -54,6 +56,12 @@ ap.add_argument("--amplitude", type=float, default=1e-4,
                      "plays anything) raises it, so clip sizes are realistic; browser tests keep the default")
 ap.add_argument("--keepalive", type=float, default=None, help="override the SSE keep-alive interval (s)")
 ap.add_argument("--level", action="store_true", help="emit mic-level events ~12/s (listening on the Mac)")
+ap.add_argument("--real-voice", action="store_true",
+                help="11.1a end-to-end: the real Listener (VAD, smart end of turn) and speech recognition (Parakeet, "
+                     "from the local cache); the Mac mic is a FAKE stream of silence that records when it opens/closes")
+ap.add_argument("--schedule", action="store_true", help="start with one reminder (for the Schedules panel)")
+ap.add_argument("--auto-listen", action="store_true", help="the Mac mic is on at start (with --real-voice)")
+ap.add_argument("--data", default=None, help="data dir to use (default: a new temp dir)")
 ARGS = ap.parse_args()
 
 import claude_agent_sdk as sdk  # noqa: E402
@@ -76,6 +84,9 @@ AUTH_MSG = ("Claude Code returned an error result: Failed to authenticate: this 
 LOREM = ("The quick brown fox jumps over the lazy dog while the build runs and the tests pass one by one. ")
 
 
+RECEIVED = []          # images the fake Claude got (11.1a e2e)
+
+
 class FakeClient:
     def __init__(self, options=None):
         self.options = options
@@ -95,12 +106,17 @@ class FakeClient:
         pass
 
     async def query(self, text):
+        self.images = 0
         if not isinstance(text, str):            # a message with images: an async generator of SDK dicts
             parts = []
             async for m in text:
                 for b in (m.get("message") or {}).get("content") or []:
                     if isinstance(b, dict) and b.get("type") == "text":
                         parts.append(b.get("text") or "")
+                    elif isinstance(b, dict) and b.get("type") == "image":
+                        self.images += 1
+                        RECEIVED.append({"media_type": (b.get("source") or {}).get("media_type"),
+                                         "bytes": len((b.get("source") or {}).get("data") or "") * 3 // 4})
             text = " ".join(parts)
         self.task = asyncio.get_running_loop().create_task(self._respond(text))
 
@@ -137,6 +153,11 @@ class FakeClient:
                 await self.q.put(AssistantMessage(content=[TextBlock(text=(LOREM * 4000)[:300_000])], model="fake"))
                 await self._result()
                 return
+            if self.images:                  # 11.1a e2e: the photo reached the agent
+                await self.q.put(AssistantMessage(content=[TextBlock(text=f"Done: I got {self.images} image(s).")],
+                                                  model="fake"))
+                await self._result()
+                return
             if "quiet" not in low:
                 speak = self.options.mcp_servers["kokoro-tts"]["tools"]["speak"]
                 await speak({"text": "Here is a long spoken answer. " * 6})
@@ -150,7 +171,8 @@ class FakeClient:
                 await self.q.put(UserMessage(content=[ToolResultBlock(tool_use_id=tid, content="file\n" * 200,
                                                                       is_error=False)]))
                 await self.q.put(AssistantMessage(content=[TextBlock(text=f"Step {i}: " + LOREM * 8)], model="fake"))
-            await self.q.put(AssistantMessage(content=[TextBlock(text=f"Done: {text[:80]}")], model="fake"))
+            last = (text.strip().splitlines() or [""])[-1]       # (after an app note, e.g. a mode switch)
+            await self.q.put(AssistantMessage(content=[TextBlock(text=f"Done: {last[:80]}")], model="fake"))
             await self._result()
         except asyncio.CancelledError:
             await self._result(True, "error_during_execution")
@@ -195,12 +217,20 @@ class FakeSTT:
         pass
 
 
+REMOTE_AUDIO = [0]     # samples of phone mic audio that reached the speech path (voice chat)
+
+
 class FakeListener:
     def __init__(self, *a, **k):
+        import queue
         self.vad, self.stream, self.hearing, self.last_frame = object(), None, False, time.monotonic()
-        self.frames = None
+        self.frames = queue.Queue()
         self._thread = None
         self.level = 0.0
+
+    def _run(self):
+        while True:
+            REMOTE_AUDIO[0] += len(self.frames.get())
 
     def start(self):
         pass
@@ -212,8 +242,47 @@ class FakeListener:
         return False
 
 
-va.Transcriber = FakeSTT
-va.Listener = FakeListener
+MAC_MIC = {"open": False, "opens": 0, "closes": 0, "log": []}
+
+
+class FakeMacMic:
+    """11.1a e2e: stands in for the Mac's microphone (never the real one): feeds silence in real time
+    while open and records every open/close, so the test can see the Mac mic pause and resume."""
+
+    def __init__(self, kind, callback):
+        self.kind, self.callback, self.run = kind, callback, False
+        self.sink_port = None
+
+    def start(self):
+        self.run = True
+        MAC_MIC.update(open=True, opens=MAC_MIC["opens"] + 1)
+        MAC_MIC["log"].append(["open", round(time.time(), 2)])
+        threading.Thread(target=self._feed, daemon=True).start()
+
+    def _feed(self):
+        block = np.zeros((va.FRAME, 1), dtype=np.float32)
+        while self.run:
+            try:
+                self.callback(block, va.FRAME, None, None)
+            except Exception:
+                pass
+            time.sleep(va.FRAME / va.SR)
+
+    def stop(self):
+        if self.run:
+            self.run = False
+            MAC_MIC.update(open=False, closes=MAC_MIC["closes"] + 1)
+            MAC_MIC["log"].append(["close", round(time.time(), 2)])
+
+    def close(self):
+        self.stop()
+
+
+if ARGS.real_voice:
+    va._default_stream_factory = lambda kind, cb: FakeMacMic(kind, cb)
+else:
+    va.Transcriber = FakeSTT
+    va.Listener = FakeListener
 
 
 class FakeVoice:
@@ -271,9 +340,9 @@ def wait_for(cond, timeout=15.0):
 
 def main():
     ws = DATA / "workspace"
-    shutil.copytree(ROOT / "workspace-template", ws)
+    shutil.copytree(ROOT / "workspace-template", ws, dirs_exist_ok=True)
     (DATA / "settings.json").write_text(json.dumps({
-        "cwd": str(ws), "mute": False, "auto_listen": False, "setup_completed": True, "mode": "voice",
+        "cwd": str(ws), "mute": False, "auto_listen": bool(ARGS.auto_listen), "setup_completed": True, "mode": "voice",
         "unload_models_min": 0, "phone_enabled": True, "phone_network": "local", "phone_port": ARGS.port,
         "phone_token": ARGS.token}))
     import main as appmain
@@ -298,13 +367,16 @@ def main():
     phone._wanted_hosts = lambda: hosts
     api._phone = holder["phone"] = phone
     eng.start()
-    wait_for(lambda: eng.models_ready)
+    wait_for(lambda: eng.models_ready, 120 if ARGS.real_voice else 15)
     if ARGS.chat_kb:
         msgs = []
         while sum(len(m["text"]) for m in msgs) < ARGS.chat_kb * 1024:
             msgs.append({"role": "user", "kind": "text", "text": "question " + LOREM, "t": time.time()})
             msgs.append({"role": "assistant", "kind": "text", "text": LOREM * 20, "t": time.time()})
         eng.chat["messages"].extend(msgs)
+    if ARGS.schedule and not eng.schedules.items:
+        eng.schedules.add("reminder", "Phone e2e reminder: stretch", in_minutes=90, name="stretch")
+        eng.schedules_changed()
     if not phone.start(ARGS.port):
         print("FAILED to start", flush=True)
         sys.exit(1)
@@ -329,14 +401,40 @@ def main():
                 "threads": threading.active_count(), "fds": len(os.listdir("/dev/fd")),
                 "rss_mb": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6, 1),
                 "busy": eng.busy, "messages": len(eng.chat["messages"]),
-                "last": [{"role": m.get("role"), "kind": m.get("kind"), "text": (m.get("text") or "")[:200]}
+                "last": [{"role": m.get("role"), "kind": m.get("kind"), "text": (m.get("text") or "")[:200],
+                          "via": m.get("via"), "images": len(m.get("images") or [])}
                          for m in eng.chat["messages"][-3:]],
-            }).encode()
+                # 11.1a e2e: the Mac side, read straight from the engine (and its settings file)
+                "settings": eng.settings, "settings_file": json.loads((DATA / "settings.json").read_text()),
+                "listening": eng.listening, "phone_mic": eng.phone_mic, "mac_mic": MAC_MIC,
+                "mic_owner": phone._mic_owner, "hearing": bool(getattr(eng.listener, "hearing", False)),
+                "level": round(float(getattr(eng.listener, "level", 0.0)), 4), "state": eng._state, "remote_audio_s": REMOTE_AUDIO[0] / 16000, "received_images": RECEIVED, "chat_id": eng.chat.get("id"),
+                "chats": len(eng.list_chats()), "prompts": len(eng.prompts), "phone_running": phone.running(),
+                "port": phone.port, "agents": len(eng.hub.agents),
+                "schedule_items": [{"id": i.get("id"), "paused": bool(i.get("paused")), "text": i.get("text")}
+                                   for i in eng.schedules.items],
+            }, default=str).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def do_POST(self):     # 11.1a e2e: act as the Mac window (settings, its mic button)
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            if self.path == "/mac/settings":
+                out = api.update_settings(body)
+                out = {"ok": True, "phone_running": phone.running(), "phone_enabled": out.get("phone_enabled")}
+            elif self.path == "/mac/listen":
+                out = {"listening": api.set_listening(bool(body.get("on")))}
+            else:
+                out = {"error": "unknown"}
+            data = json.dumps(out, default=str).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
 
         def log_message(self, *a):
             pass

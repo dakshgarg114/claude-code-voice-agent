@@ -395,7 +395,7 @@
   }
 
   async function open(again) {
-    if (window.__PHONE) return;        // setup is Mac-only
+    if (window.__PHONE && !again) return;   // the first-run setup opens on the Mac; "Run setup again" works from the phone too
     if (!el) build();
     rerun = !!again;
     step = 0; wsMsg = ""; wsErr = false; headphones = null; claudeWaiting = false; voiceMsg = ""; partial = "";

@@ -7,9 +7,13 @@ and measures the phone protocol the way the page uses it. No Claude calls, no so
   .venv/bin/python tests/phone_soak.py long --long-min 10
   .venv/bin/python tests/phone_soak.py --label before --json build/phone-soak/before.json
 
-Tests: load (page + first snapshot), turn (first message: event latency, speech clips), multi (5 phones
+11.1a: the phone runs the Mac window's UI; this client does what phone_bridge.js does: one /events
+stream (the engine's own events; big ones fetched from /big/<id>), /rpc calls, speech clips by URL,
+hands-free voice chat (/mic + 200 ms /audio/in chunks).
+
+Tests: load (page + scripts + get_state), turn (first message: event latency, speech clips), multi (5 phones
 at once), reconnect (60 open/close cycles + half-open connections like a phone that lost its network),
-big (300 KB reply, a 5 s voice message), pause (SIGSTOP/SIGCONT the server like a Mac sleeping), throttle
+big (300 KB reply by URL, 5 s of voice chat in 200 ms chunks), pause (SIGSTOP/SIGCONT the server like a Mac sleeping), throttle
 (a slow, laggy link with stalls, through a local TCP proxy), authfail (an expired Claude login), long
 (a socket held for --long-min minutes with a turn every 30 s). Every test runs once per --hosts address.
 Prints one line per number and PASS/FAIL checks; exit code 1 on any FAIL.
@@ -241,14 +245,16 @@ class SSE:
 _rid = [0]
 
 
-async def post(base, path, body, timeout=30):
+async def rpc(base, method, *args, timeout=60):
+    """What api.<method>(...) does on the phone: POST /rpc with a request id. Returns (status, result)."""
     _rid[0] += 1
-    async with httpx.AsyncClient(timeout=timeout) as c:
-        if isinstance(body, (bytes, bytearray)):
-            r = await c.post(f"{base}{path}?rid=soak-{_rid[0]}", content=body, headers=COOKIE)
-        else:
-            r = await c.post(base + path, json={**body, "rid": f"soak-{_rid[0]}"}, headers=COOKIE)
-        return r.status_code
+    async with httpx.AsyncClient(timeout=timeout, headers={"Accept-Encoding": "gzip"}) as c:
+        r = await c.post(base + "/rpc", json={"method": method, "args": list(args), "rid": f"soak-{_rid[0]}"},
+                         headers=COOKIE)
+        try:
+            return r.status_code, r.json().get("result"), int(r.headers.get("content-length") or len(r.content))
+        except ValueError:
+            return r.status_code, None, 0
 
 
 async def wait_until(cond, timeout):
@@ -269,9 +275,35 @@ class Phone:
         self.ev = SSE(base, f"/events?cid={self.cid}&audio={int(audio)}")
         self.clips, self.clip_bytes = [], 0         # (fetched time, bytes)
         self.fetched = set()
+        self.bigs = {}                               # url -> (fetched time, event)
         loop = asyncio.get_running_loop()
         self.hb = loop.create_task(self._heartbeat())
         self.fetcher = loop.create_task(self._fetch_clips()) if audio else None
+        self.big_fetcher = loop.create_task(self._fetch_bigs())
+
+    async def _fetch_bigs(self):      # {"type": "_big", "url"}: the bridge fetches it (gzipped) and delivers it
+        async with httpx.AsyncClient(timeout=60, headers={"Accept-Encoding": "gzip"}) as c:
+            while True:
+                for _t, e in self.ev.events():
+                    if e.get("type") == "_big" and e["url"] not in self.bigs:
+                        try:
+                            r = await c.get(self.base + e["url"], headers=COOKIE)
+                            self.bigs[e["url"]] = (time.time(), r.json() if r.status_code == 200 else None)
+                        except (httpx.HTTPError, ValueError):
+                            pass
+                await asyncio.sleep(0.05)
+
+    def events(self, since=0.0):
+        """The events as the page's UI gets them (big ones replaced by what was fetched)."""
+        out = []
+        for t, e in self.ev.events(since):
+            if e.get("type") == "_big":
+                got = self.bigs.get(e["url"])
+                if got and got[1]:
+                    out.append(got)
+            else:
+                out.append((t, e))
+        return out
 
     async def _heartbeat(self):
         async with httpx.AsyncClient(timeout=10) as c:
@@ -304,7 +336,7 @@ class Phone:
         return self.ev.closed
 
     async def close(self):
-        for t in (self.hb, self.fetcher):
+        for t in (self.hb, self.fetcher, self.big_fetcher):
             if t:
                 t.cancel()
         await self.ev.close()
@@ -319,17 +351,17 @@ async def open_phone(base, audio=True):
 async def one_turn(base, phones, text, timeout=60):
     """Sends `text` from the first phone; waits for turn_done (and the end of the speech) on every one."""
     t0 = time.time()
-    await post(base, "/send", {"text": text})
-    done = await wait_until(lambda: all(any(e.get("type") == "turn_done" for _t, e in p.ev.events(t0))
+    await rpc(base, "send_text", text)
+    done = await wait_until(lambda: all(any(e.get("type") == "turn_done" for _t, e in p.events(t0))
                                         for p in phones), timeout)
     spoken = "quiet" not in text and "big" not in text
     if spoken:
-        await wait_until(lambda: all(any(e.get("type") == "speech_end" for _t, e in p.ev.events(t0))
+        await wait_until(lambda: all(any(e.get("type") == "speech_end" for _t, e in p.events(t0))
                                      for p in phones if p.fetcher), timeout)
         await asyncio.sleep(0.5)          # the last clip's fetch
     out = []
     for p in phones:
-        evs = p.ev.events(t0)
+        evs = p.events(t0)
         td = [t for t, e in evs if e.get("type") == "turn_done"]
         se = [t for t, e in evs if e.get("type") == "speech_end"]
         clips = [(t, n) for t, n in p.clips if t >= t0]
@@ -344,22 +376,28 @@ async def one_turn(base, phones, text, timeout=60):
 # ---------------------------------------------------------------- tests
 
 async def t_load(base, tag):
+    """What opening the page costs: the page, its scripts, the stream's first event and get_state."""
     async with httpx.AsyncClient(timeout=30, headers={"Accept-Encoding": "gzip"}) as c:
         t0 = time.time()
         r = await c.get(base + f"/?token={TOKEN}")
         html_ms = (time.time() - t0) * 1000
         wire = int(r.headers.get("content-length") or len(r.content))
-    check(f"[{tag}] page loads", r.status_code == 200, r.status_code)
+        scripts = re.findall(r'<script src="([^"]+)"', r.text)
+        rs = await asyncio.gather(*[c.get(base + "/" + n, headers=COOKIE) for n in scripts])
+        wire += sum(int(x.headers.get("content-length") or len(x.content)) for x in rs)
+    check(f"[{tag}] page and its {len(scripts)} scripts load", r.status_code == 200 and all(x.status_code == 200 for x in rs),
+          [x.status_code for x in rs])
     p = Phone(base, audio=False)
     await p.ready()
-    snap_ms = (time.time() - t0) * 1000
-    snap = p.ev.items[0][2] if p.ev.items else ""
+    st, state, state_wire = await rpc(base, "get_state")
+    ready_ms = (time.time() - t0) * 1000
     await p.close()
     num(f"{tag}.load.html_ms", round(html_ms, 1), "ms")
-    num(f"{tag}.load.page_kb_on_wire", round(wire / 1024, 1), "KB")
-    num(f"{tag}.load.page_and_state_ms", round(snap_ms, 1), "ms")
-    num(f"{tag}.load.state_kb_on_wire", round(len(snap) / 1024, 1), "KB")
-    check(f"[{tag}] the first event is a snapshot", '"type":"snapshot"' in snap)
+    num(f"{tag}.load.page_kb_on_wire", round(wire / 1024, 1), "KB (page + scripts, gzipped)")
+    num(f"{tag}.load.page_and_state_ms", round(ready_ms, 1), "ms")
+    num(f"{tag}.load.state_kb_on_wire", round(state_wire / 1024, 1), "KB (get_state, gzipped)")
+    check(f"[{tag}] the stream starts with 'hello' and get_state has the open chat",
+          p.ev.items and p.ev.items[0][1] == "hello" and st == 200 and (state or {}).get("chat", {}).get("messages"))
 
 
 async def t_turn(base, tag, server, nclients=1):
@@ -422,18 +460,33 @@ async def t_reconnect(base, tag, server, cycles=60):
 async def t_big(base, tag, server):
     p = await open_phone(base, audio=False)
     r = await one_turn(base, [p], "big reply please")
-    big = [(t, e) for t, e in p.ev.events() if e.get("type") == "message" and len((e.get("m") or {}).get("text") or "") > 90_000]
+    big = [(t, e) for t, e in p.events() if e.get("type") == "message"
+           and len((e.get("message") or {}).get("text") or "") > 250_000]
     num(f"{tag}.big.reply_delivery_ms", round((big[0][0] - big[0][1]["_t"]) * 1000, 1) if big else None, "ms")
-    check(f"[{tag}] a 300 KB reply arrives (cut to 100 KB on the phone)", bool(big) and r[0]["done"])
-    t1 = time.time()
-    clip = (np.sin(np.arange(16000 * 5) / 7) * 8000).astype("<i2").tobytes()
-    code = await post(base, "/voice", clip)
-    num(f"{tag}.big.voice_post_ms", round((time.time() - t1) * 1000, 1), "ms (5 s clip, 160 KB)")
-    ok = await wait_until(lambda: any(e.get("type") == "voice" for _t, e in p.ev.events(t1)), 20)
-    heard = [e for _t, e in p.ev.events(t1) if e.get("type") == "voice"]
-    num(f"{tag}.big.voice_to_text_s", round(next((t for t, e in p.ev.events(t1) if e.get("type") == "voice"), t1) - t1, 2), "s")
-    check(f"[{tag}] a voice message goes through (202 at once, the text comes back)",
-          code == 202 and ok and heard and heard[0]["text"] == "hello", heard)
+    check(f"[{tag}] a 300 KB reply arrives whole (by URL, gzipped)", bool(big) and r[0]["done"])
+    # hands-free voice chat: 5 s of the phone's mic in 200 ms int16 chunks, one POST at a time
+    cid = "soakvoice"
+    async with httpx.AsyncClient(timeout=10) as c:
+        h = {**COOKIE, "X-CVA-Client": cid}
+        on = (await c.post(base + "/mic", json={"on": True}, headers=h)).json()
+        st0 = server.stats()
+        chunk = (np.sin(np.arange(3200) / 7) * 8000).astype("<i2").tobytes()
+        lat, codes = [], []
+        for _ in range(25):
+            t1 = time.time()
+            rr = await c.post(base + "/audio/in?fmt=i16", content=chunk, headers=h)
+            lat.append((time.time() - t1) * 1000)
+            codes.append(rr.status_code)
+        await asyncio.sleep(0.5)
+        st1 = server.stats()
+        off = (await c.post(base + "/mic", json={"on": False}, headers=h)).json()
+        st2 = server.stats()
+    num(f"{tag}.big.voice_chunk_post_p50_ms", pct(lat, 50), "ms (200 ms of audio, 6.4 KB)")
+    num(f"{tag}.big.voice_chunk_post_max_ms", round(max(lat), 1), "ms")
+    check(f"[{tag}] voice chat: on, 25 chunks accepted, the Mac's speech path got 5 s, off",
+          on.get("on") is True and st0["phone_mic"] and codes == [204] * 25
+          and abs(st1.get("remote_audio_s", 0) - st0.get("remote_audio_s", 0) - 5.0) < 0.01
+          and off.get("on") is False and not st2["phone_mic"], (on, codes[:3], st1.get("remote_audio_s"), off))
     await p.close()
 
 
@@ -470,8 +523,10 @@ async def t_throttle(base, tag, server, kbps=800, delay_ms=80, stall=0.1):
     try:
         t0 = time.time()
         async with httpx.AsyncClient(timeout=120, headers={"Accept-Encoding": "gzip", **COOKIE}) as c:
-            await c.get(pbase + "/")
+            r = await c.get(pbase + "/")
+            await asyncio.gather(*[c.get(pbase + "/" + n) for n in re.findall(r'<script src="([^"]+)"', r.text)])
         p = await open_phone(pbase)
+        await rpc(pbase, "get_state", timeout=120)
         num(f"{tag}.throttle.page_plus_state_s", round(time.time() - t0, 2), f"s ({kbps} kbit/s, {delay_ms} ms)")
         r = await one_turn(pbase, [p], "hello over a slow link", timeout=120)
         lat = r[0]["lat"]
@@ -491,13 +546,13 @@ async def t_authfail(base, tag, server):
     for word in ("authfail", "authraw"):        # result + exit (the real CLI), and the exit alone
         p = await open_phone(base, audio=False)
         t0 = time.time()
-        await post(base, "/send", {"text": f"{word} hello"})
-        await wait_until(lambda: any(e.get("type") == "message" and (e.get("m") or {}).get("kind") == "error"
-                                     for _t, e in p.ev.events(t0)), 30)
+        await rpc(base, "send_text", f"{word} hello")
+        await wait_until(lambda: any(e.get("type") == "message" and (e.get("message") or {}).get("kind") == "error"
+                                     for _t, e in p.events(t0)), 30)
         await wait_until(lambda: not server.stats()["busy"], 30)
         await asyncio.sleep(3)
-        errs = [(round(t - t0, 1), (e["m"].get("text") or "")) for t, e in p.ev.events(t0)
-                if e.get("type") == "message" and e["m"].get("kind") in ("error", "note")]
+        errs = [(round(t - t0, 1), (e["message"].get("text") or "")) for t, e in p.events(t0)
+                if e.get("type") == "message" and e["message"].get("kind") in ("error", "note")]
         num(f"{tag}.{word}.first_error_s", errs[0][0] if errs else None, "s")
         num(f"{tag}.{word}.error_messages", len(errs))
         check(f"[{tag}.{word}] expired login: one clear error on the phone",

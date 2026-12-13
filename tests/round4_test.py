@@ -141,8 +141,9 @@ def settings():
           setup_wizard.RECOMMENDED.get("auto_approve_helpers") is False
           and "auto_approve_helpers" in setup_wizard.FINISH_KEYS)
     import web_server
-    check("4.1 the phone can't change auto_approve_helpers (it has chat actions only, no settings)",
-          set(web_server.PHONE_ACTIONS) == {"/send", "/stop", "/chat", "/answer", "/voice", "/audio", "/alive"})
+    check("4.1 the phone may change every setting, auto_approve_helpers too (11.1a, the user's decision)",
+          "/rpc" in web_server.PHONE_ROUTES and "update_settings" not in web_server.RPC_DENY
+          and not hasattr(web_server, "PROTECTED_KEYS"))
 
 
 class HubEngine:
@@ -532,8 +533,8 @@ def schedules():
     time.sleep(0.3)
     check("4.7 answered Run: the missed task runs", spawned2 == ["sweeper"])
     import web_server
-    check("4.7 schedules are managed on the Mac (2026-12: the phone page has chat actions only)",
-          set(web_server.PHONE_ACTIONS) == {"/send", "/stop", "/chat", "/answer", "/voice", "/audio", "/alive"})
+    check("4.7 schedules can be managed from the phone too (11.1a)",
+          not {"sched_list", "sched_pause", "sched_update", "sched_delete"} & web_server.RPC_DENY)
 
 
 # ---------------------------------------------------------------- 4.8 phone PWA
@@ -557,8 +558,9 @@ def pwa():
     check("4.8 the phone page links the manifest and icon and is home-screen capable",
           page.status_code == 200 and 'rel="manifest"' in html and "apple-touch-icon" in html
           and "apple-mobile-web-app-capable" in html and "viewport-fit=cover" in html)
-    check("4.8 (2026-12) no service worker: an old one unregisters itself on the 404",
-          c.get("/sw.js").status_code == 404)
+    sw = c.get("/sw.js")
+    check("4.8 (2026-12) no service worker: an old one is replaced by one that unregisters itself",
+          sw.status_code == 200 and "unregister()" in sw.text and "fetch" not in sw.text)
     ui = (ROOT / "app" / "ui" / "index.html").read_text()
     check("4.8 phone layout is scoped to html.phone (desktop rules untouched)", "html.phone" in ui and "window.__PHONE" in ui)
 

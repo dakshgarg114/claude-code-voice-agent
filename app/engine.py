@@ -280,6 +280,9 @@ class Engine:
 
         self.loop = asyncio.new_event_loop()
         self.listening = False
+        self.phone_mic = False               # 11.1a: hands-free voice chat from the phone (set_phone_mic)
+        self._mac_mic_resume = False         # ... and whether the Mac mic was on (it comes back afterwards)
+        self._phone_mic_lock = threading.RLock()
         self.models_ready = False
         self.stt = None
         self.listener = None
@@ -458,6 +461,7 @@ class Engine:
             "chat": self.chat,
             "models_ready": self.models_ready,
             "listening": self.listening,
+            "phone_mic": self.phone_mic,
             "busy": self._shown_busy(),
             "prompts": [p["data"] for p in self.prompts.values()],
             "usage": self.chat.get("usage") or {},
@@ -595,9 +599,18 @@ class Engine:
         self.ui_playing = bool(on)
         self.echo_ref.untracked = self.ui_playing    # 6.3: a recording isn't in the echo reference
 
-    def set_listening(self, on: bool) -> bool:
+    def set_listening(self, on: bool, take_over: bool = False) -> bool:
+        """The Mac mic. 11.1a: while the phone is in voice chat the Mac mic stays paused: a request to turn
+        it on/off is remembered for when the phone stops (take_over=True: the Mac window's own mic button
+        ends the phone's voice chat instead)."""
         if not self.models_ready:
             return False
+        with self._phone_mic_lock:
+            if self.phone_mic:
+                if not (on and take_over):
+                    self._mac_mic_resume = bool(on)
+                    return False
+                self.set_phone_mic(False, why="the Mac's mic button", resume=False)
         if on:
             self.listener.start()
         else:
@@ -605,6 +618,48 @@ class Engine:
         self.listening = on
         self._push_state()
         return self.listening
+
+    def set_phone_mic(self, on: bool, why: str = "", resume: bool = True) -> bool:
+        """11.1a: hands-free voice chat on the phone. On: the Mac mic pauses (remembered), and the phone's
+        mic audio (phone_audio) goes through the same VAD / smart end of turn / speech recognition as the
+        Mac mic. Off (the phone stopped, vanished, or the server stopped): the Mac mic comes back if it
+        was on. Returns the new state."""
+        with self._phone_mic_lock:
+            on = bool(on)
+            if on == self.phone_mic:
+                return self.phone_mic
+            if on:
+                if not self.models_ready or self.listener is None:
+                    return False
+                self._mac_mic_resume = self.listening
+                if self.listening:
+                    self.listener.stop()
+                    self.listening = False
+                self.phone_mic = True
+                self.listener.stop()        # drop any half-heard Mac turn (reset before the phone's audio)
+                print(f"phone voice chat on{': ' + why if why else ''}; Mac mic "
+                      f"{'paused' if self._mac_mic_resume else 'was off'}", file=sys.stderr, flush=True)
+            else:
+                self.phone_mic = False
+                if self.listener is not None:
+                    self.listener.stop()    # drop a half-heard phone turn
+                back = resume and self._mac_mic_resume and not self.typing()
+                self._mac_mic_resume = False
+                print(f"phone voice chat off{': ' + why if why else ''}"
+                      f"{'; Mac mic back on' if back else ''}", file=sys.stderr, flush=True)
+                if back:
+                    self.set_listening(True)
+        self.emit({"type": "phone_mic", "on": self.phone_mic, "why": why})
+        self._push_state(force=True)
+        return self.phone_mic
+
+    def phone_audio(self, audio: np.ndarray) -> bool:
+        """11.1a: a chunk of the phone's mic (16 kHz mono float32) during its voice chat. False = the
+        phone isn't in voice chat (any more): the page turns its mic off."""
+        if not self.phone_mic:
+            return False
+        self.feed_remote_audio(audio)
+        return True
 
     def feed_remote_audio(self, audio: np.ndarray):
         """Item 15: 16 kHz mono float32 from the phone's mic. Goes through the same VAD/STT path as
@@ -615,7 +670,10 @@ class Engine:
         lst = self.listener
         if lst.stream is not None:
             # the user is talking through the phone: close the Mac mic so the two streams never mix
-            self.set_listening(False)
+            if self.phone_mic:
+                lst.stop()
+            else:
+                self.set_listening(False)
         if lst._thread is None:
             lst._thread = threading.Thread(target=lst._run, daemon=True, name="vad")
             lst._thread.start()
@@ -1467,7 +1525,7 @@ class Engine:
         """Push speaking / listening state and the mic level to the UI ~12 times a second."""
         while True:
             self._push_state()
-            if self.listening and self.listener:
+            if (self.listening or self.phone_mic) and self.listener:
                 self.emit({"type": "level", "value": round(self.listener.level, 3)})
             await asyncio.sleep(0.08)
 
@@ -1484,9 +1542,9 @@ class Engine:
             state = "loading"
         elif self.transcribing:
             state = "transcribing"
-        elif self.listening and self.listener and self.listener.hearing:
+        elif (self.listening or self.phone_mic) and self.listener and self.listener.hearing:
             state = "hearing"
-        elif self.listening:
+        elif self.listening or self.phone_mic:
             state = "listening"
         else:
             state = "idle"
@@ -1497,9 +1555,11 @@ class Engine:
         if state in ("hearing", "transcribing", "loading") and not detail:
             detail = {"hearing": "Hearing you…", "transcribing": "Transcribing…",
                       "loading": "Loading…"}[state]
+        if state == "listening" and self.phone_mic and not detail:
+            detail = "Listening on the phone"          # 11.1a: the Mac mic is paused meanwhile
         self._state = state
         self.emit({"type": "status", "state": state, "detail": detail,
-                   "listening": self.listening, "busy": self._shown_busy()})
+                   "listening": self.listening, "phone_mic": self.phone_mic, "busy": self._shown_busy()})
 
     # ------------------------------------------------------------ Claude
 
@@ -1523,6 +1583,8 @@ class Engine:
         self.update_settings({"mode": mode})
         if mode == "typing":
             self.stop_speech()
+            if self.phone_mic:                 # 11.1a: typing mode ends the phone's voice chat too
+                self.set_phone_mic(False, why="typing mode", resume=False)
             if self.listening:
                 self.set_listening(False)
         elif self.settings.get("auto_listen") and self.settings.get("setup_completed") and \

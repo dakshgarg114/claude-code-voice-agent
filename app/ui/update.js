@@ -9,7 +9,7 @@
                  checking: "Checking the app", installing: "Installing: CVA quits and opens again" };
   const el = (id) => document.getElementById(id);
   const A = () => (typeof api !== "undefined" && api) || (window.pywebview && window.pywebview.api);
-  const phone = () => !!window.__PHONE;
+  const phone = () => false;   // 11.1a: the phone can start an update too (CVA restarts; the page reconnects)
 
   function ago(t) {
     if (!t) return "never";

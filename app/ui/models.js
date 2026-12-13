@@ -161,7 +161,6 @@
   let pending = null;
   window.renderModels = async function (container) {
     if (container) M.container = container;
-    if (window.__PHONE) { M.container.innerHTML = '<div class="mdl-msg">Speech models are managed on the Mac (Settings > Models).</div>'; return; }
     if (pending) return;
     pending = (async () => {
       await load();

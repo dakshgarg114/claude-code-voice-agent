@@ -75,7 +75,7 @@ curl -fsSL https://raw.githubusercontent.com/dakshgarg114/claude-code-voice-agen
 - Screen control (optional, off by default): Claude can take screenshots and click, scroll and type.
 
 **Anywhere**
-- Phone web app over Tailscale, with an HTTPS address and a pairing QR code.
+- The whole app on your phone over Tailscale (hands-free voice chat included), with an HTTPS address and a pairing QR code.
 - Claude Remote Control: continue a chat from claude.ai or the Claude app (needs a claude.ai login).
 
 **Housekeeping**
@@ -274,15 +274,15 @@ tree) and **Schedules**.
 
 ## Phone access with Tailscale
 
-Settings > Permissions & Security > **Phone access** serves a light chat page to your phone's browser: the
-open chat streams to it, you type or record voice messages, answer Claude's questions, switch chats, and hear the
-spoken replies (or turn speech off on the phone). Settings stay on the Mac. It's off by default, and a random
-token protects every request.
+Settings > Permissions & Security > **Phone access** serves the whole CVA window to your phone's browser, laid
+out for a phone: chats, every Settings tab, Agents & Skills, helper agents, schedules, usage, popups, photos
+(camera or library) and hands-free voice chat (you talk to the phone, Claude answers out loud on the phone, and
+the Mac's mic pauses meanwhile). It's off by default, and a random token protects every request.
 
 1. Install [Tailscale](https://tailscale.com) on the Mac and the phone, signed in to the same account.
 2. Turn on **Phone access** (Who can connect: **Tailscale only**, the default).
-3. Click **Set up secure address (Tailscale)** to get an `https://….ts.net` address. Phone browsers only allow
-   the microphone on HTTPS.
+3. Click **Set up secure address (Tailscale)** to get an `https://….ts.net` address. iPhone browsers (Safari and
+   Chrome) only allow the microphone on HTTPS, so voice chat needs this address.
 4. Click **Pairing QR…** and scan it with the phone's camera. Add it to the home screen to use it like an app.
 
 Details, the other network options and using your own domain: [docs/phone-access.md](docs/phone-access.md).
@@ -295,8 +295,8 @@ Details, the other network options and using your own domain: [docs/phone-access
   check asks GitHub's public API for the latest release (no account, no data about you); turn it off in
   Settings > General. Remote Control and Tailscale, when you turn them on, go through claude.ai and your
   tailnet.
-- **The phone token:** anyone with the phone link (it includes the token) or the QR code can control Claude on
-  your Mac. Keep it to yourself; **Tailscale only** limits access to your own devices, and **LAN** opens it to
+- **The phone token:** anyone with the phone link (it includes the token) or the QR code can do everything the
+  CVA window can on your Mac, settings included. Keep it to yourself; **Tailscale only** limits access to your own devices, and **LAN** opens it to
   your whole Wi-Fi (with a warning).
 - **Full access** lets Claude and its helpers use every tool (edit files, run commands) without asking. Leave it
   off unless you trust the task; with it off, anything outside the allowed tools asks with a popup, and a popup

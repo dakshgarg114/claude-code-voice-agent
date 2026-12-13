@@ -47,7 +47,9 @@ class Api:
         return self._engine.image_data_url(str(rel or ""))
 
     def set_listening(self, on):
-        return self._engine.set_listening(bool(on))
+        # the Mac window's mic button: turning it on ends a phone voice chat (11.1a); the phone's own
+        # mic button goes to PhoneServer (POST /mic), never here
+        return self._engine.set_listening(bool(on), take_over=True)
 
     def set_mode(self, mode):
         """R8: "voice" or "typing"."""
@@ -182,8 +184,9 @@ class Api:
         d = app_info.diagnostics()
         return {**d, "text": app_info.diagnostics_text(d)}
 
-    def feedback_send(self, via, kind, text, include_diag=False):
-        """Open a pre-filled GitHub issue in the browser, or the mail app. Nothing is sent by CVA itself."""
+    def feedback_send(self, via, kind, text, include_diag=False, open_on_mac=True):
+        """Open a pre-filled GitHub issue in the browser, or the mail app. Nothing is sent by CVA itself.
+        11.1a: open_on_mac=False (the phone) only returns the link; the phone opens it itself."""
         import subprocess
         import app_info
         if not str(text or "").strip():
@@ -196,12 +199,14 @@ class Api:
         else:
             url = app_info.feedback_github_url(str(kind), str(text), diag)
         opener = getattr(self, "_feedback_opener", None)    # tests replace this (nothing opens)
-        if opener:
+        if not open_on_mac:
+            pass
+        elif opener:
             opener(url)
         else:
             subprocess.Popen(["open", url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL)
-        return {"ok": True, "via": "email" if via == "email" else "github", "length": len(url)}
+        return {"ok": True, "via": "email" if via == "email" else "github", "length": len(url), "url": url}
 
     # 7.3: updates
     def update_status(self):

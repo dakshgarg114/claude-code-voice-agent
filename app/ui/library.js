@@ -64,7 +64,7 @@
     const open = L.sel === HELPER;
     const body = open ? `<div class="lib-body">
         <div class="lib-desc" style="-webkit-line-clamp:unset">Added to every new helper agent's system prompt. About ${Math.ceil(L.content.length / 4)} tokens.</div>
-        <textarea class="lib-area lib-editor" id="lib-editor" spellcheck="false" ${window.__PHONE ? "readonly" : ""}>${esc(L.content)}</textarea>
+        <textarea class="lib-area lib-editor" id="lib-editor" spellcheck="false">${esc(L.content)}</textarea>
         <div class="lib-row"><button class="btn primary" data-act="hsave" id="lib-save" ${L.dirty ? "" : "disabled"}>Save</button>
           <button class="btn" data-act="hreset" ${h.custom ? "" : "disabled"}>Reset to default</button></div></div>` : "";
     return `<div class="lib-item helper" data-id="${HELPER}"><div class="lib-head"><span class="lib-name">Helper agent</span>

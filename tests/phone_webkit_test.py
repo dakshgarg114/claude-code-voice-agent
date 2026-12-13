@@ -1,4 +1,4 @@
-"""The real phone page (app/ui/phone.html) in WebKit (Safari's engine; Chrome on iOS uses it too) with
+"""The real phone page (11.1a: the Mac window's UI, app/ui/index.html + phone_bridge.js) in WebKit (Safari's engine; Chrome on iOS uses it too) with
 iPhone emulation, against tests/phone_stub_server.py (fake Claude, inaudible synthetic speech) through a
 local TCP proxy that can throttle, reset or black-hole the link. Headless, and ALWAYS SILENT: the page
 runs with ?mute=1 and an init script routes every AudioContext through a zero gain.
@@ -12,6 +12,7 @@ Steps: load (time to a rendered chat), mobile checks (no horizontal scroll, 44 p
 code blocks scroll in their box, light/dark, landscape), first message (reply + speech clips fetched), a
 permission popup answered on the phone, a link reset, a 40 s black hole while the Mac finishes a reply
 (shown afterwards without a reload?), the Mac app restarting. Screenshots go to --shots.
+Feature parity (settings, sidebar, chats, images, voice chat, ...) is tests/phone_e2e_test.py.
 """
 
 import argparse
@@ -47,19 +48,27 @@ MUTE = """
 """
 AUDIT = """
 (() => {
-  const W = innerWidth, bad = [];
-  for (const el of document.querySelectorAll("button, textarea, a")) {
+  const W = innerWidth, H = innerHeight, bad = [];
+  const app = document.getElementById("app"), dlg = document.getElementById("settings");
+  for (const el of document.querySelectorAll("button, textarea, a, select, input")) {
     const st = getComputedStyle(el), r = el.getBoundingClientRect();
-    if (st.display === "none" || st.visibility === "hidden" || r.width === 0 || el.closest("#sheet:not(.on)")) continue;
+    if (st.display === "none" || st.visibility === "hidden" || r.width === 0 || r.height === 0) continue;
+    if (el.closest(".sidebar") && !app.classList.contains("chats-open")) continue;     // a closed sheet
+    if (el.closest(".rightbar") && !app.classList.contains("right-open")) continue;
+    if (el.closest("dialog") && !el.closest("dialog").open) continue;
+    if (el.closest(".rpanel:not(.on)") || el.closest(".off-tab")) continue;
+    if (el.tagName === "INPUT" && (el.type === "checkbox" || el.type === "file" || el.type === "hidden")) continue;
+    if (el.closest("pre, .written, .bubble")) continue;                                   // links in text
     if (el.tagName !== "A" && (r.width < 43.5 || r.height < 43.5)) bad.push(`${el.id || el.className || el.tagName} ${Math.round(r.width)}x${Math.round(r.height)}`);
-    if (r.right > W + 1 || r.left < -1) bad.push(`${el.id || el.tagName} outside the screen`);
+    if (r.right > W + 1 || r.left < -1) bad.push(`${el.id || el.className || el.tagName} outside the screen`);
   }
-  const pre = [...document.querySelectorAll("pre")].map((p) => ({ fits: p.getBoundingClientRect().right <= W + 1,
-    scrolls: getComputedStyle(p).overflowX === "auto" && p.scrollWidth > p.clientWidth }));
-  const log = document.getElementById("log");
-  return { hscroll: document.scrollingElement.scrollWidth > W + 1 || log.scrollWidth > log.clientWidth + 1,
+  const pre = [...document.querySelectorAll("#messages .written pre")].map((p) => ({ fits: p.getBoundingClientRect().right <= W + 1,
+    scrolls: ["auto", "scroll"].includes(getComputedStyle(p).overflowX) && p.scrollWidth > p.clientWidth }));
+  const sc = document.getElementById("scroll");
+  const comp = document.querySelector(".composer-wrap").getBoundingClientRect();
+  return { hscroll: document.scrollingElement.scrollWidth > W + 1 || sc.scrollWidth > sc.clientWidth + 1,
     small: bad, inputFont: parseFloat(getComputedStyle(document.getElementById("input")).fontSize), pre,
-    composerVisible: document.querySelector("footer").getBoundingClientRect().bottom <= innerHeight + 1,
+    composerVisible: comp.bottom <= H + 1 && comp.top >= 0,
     bg: getComputedStyle(document.body).backgroundColor };
 })()
 """
@@ -93,7 +102,7 @@ def start_server(py, root, port):
 async def wait_text(page, text, timeout):
     t0 = time.monotonic()
     try:
-        await page.wait_for_function("(t) => document.getElementById('msgs').innerText.includes(t)", arg=text,
+        await page.wait_for_function("(t) => document.getElementById('messages').innerText.includes(t)", arg=text,
                                      timeout=timeout * 1000, polling=100)
         return round(time.monotonic() - t0, 2)
     except Exception:
@@ -106,7 +115,7 @@ async def send(page, text):
 
 
 async def link(page):
-    return await page.evaluate("JSON.stringify({link: __cva.link, opens: __cva.opens, lastId: __cva.lastId, clips: __cva.clips})")
+    return await page.evaluate("JSON.stringify(window.__phoneLink())")
 
 
 async def main():
@@ -142,9 +151,9 @@ async def main():
 
             t0 = time.monotonic()
             await page.goto(url, wait_until="domcontentloaded", timeout=120000)
-            await page.wait_for_function("document.querySelectorAll('#msgs .row').length > 5", timeout=120000, polling=100)
+            await page.wait_for_function("document.querySelectorAll('#messages > *').length > 5", timeout=120000, polling=100)
             num("webkit.load_to_rendered_chat_s", round(time.monotonic() - t0, 2), "s")
-            await page.wait_for_function("__cva.link === 'connected'", timeout=20000)
+            await page.wait_for_function("window.__phoneLink && __phoneLink().up", timeout=20000)
             check("the page says Connected", True)
             muted = await page.evaluate("(() => { const c = new AudioContext(); const d = c.destination; c.close(); "
                                         "return d instanceof GainNode && d.gain.value === 0; })()")
@@ -161,21 +170,20 @@ async def main():
             got = await wait_text(page, "Done: hello first message", 60)
             num("webkit.first_reply_s", round(time.monotonic() - t1, 2) if got is not None else None, "s")
             check("first message: the reply shows", got is not None)
-            ok = await page.wait_for_function("__cva.clips >= 2", timeout=60000) is not None
-            num("webkit.first_message_clips", await page.evaluate("__cva.clips"))
+            ok = await page.wait_for_function("__phoneLink().clips >= 2", timeout=60000) is not None
+            num("webkit.first_message_clips", await page.evaluate("__phoneLink().clips"))
             check("first message: speech clips fetched and decoded (muted)", ok)
             await asyncio.sleep(1.2)                                                 # (auto-scroll settles)
-            await page.evaluate("document.getElementById('log').dispatchEvent(new Event('touchstart')); "
-                                "document.getElementById('log').scrollTo(0, 0)")     # read back up, while ...
+            await page.evaluate("document.getElementById('scroll').scrollTo(0, 0)")      # read back up, while ...
             async with httpx.AsyncClient(timeout=10) as c:                           # ... the Mac sends something
-                await c.post(f"http://127.0.0.1:{args.port}/send", json={"text": "code"},
+                await c.post(f"http://127.0.0.1:{args.port}/rpc", json={"method": "send_text", "args": ["code"]},
                              headers={"Cookie": f"va_phone={TOKEN}"})
             await wait_text(page, "Done: code", 30)
             await asyncio.sleep(0.3)
-            st = await page.evaluate("({pill: document.getElementById('pill').classList.contains('on'), top: document.getElementById('log').scrollTop})")
+            st = await page.evaluate("({pill: !!document.querySelector('.follow-pill.on'), top: document.getElementById('scroll').scrollTop})")
             check("scrolled up: the view doesn't jump, a 'New messages' pill shows", st["pill"] and st["top"] < 50, st)
             await shot(page, "02-new-messages-pill")
-            await page.click("#pill")
+            await page.click(".follow-pill.on")
             await asyncio.sleep(0.8)
             a = await page.evaluate(AUDIT)
             check("code blocks scroll inside their box (the page doesn't)",
@@ -183,18 +191,20 @@ async def main():
             await shot(page, "03-code-block")
 
             await send(page, "ask")
-            await page.wait_for_selector("#prompts .card .btn.primary", timeout=30000)
-            await page.evaluate("document.getElementById('log').scrollTo(0, 1e9)")
+            await page.wait_for_selector("#prompts .prompt-card .btn.primary", timeout=30000)
+            await page.evaluate("document.getElementById('scroll').scrollTo(0, 1e9)")
             await shot(page, "04-permission-prompt")
-            await page.click("#prompts .card .btn.primary")
+            await page.click("#prompts .prompt-card .btn.primary")
             check("a permission popup is answered on the phone",
                   await wait_text(page, "Done: ask -> PermissionResultAllow", 30) is not None)
 
-            await page.click("#chats-btn")
-            await asyncio.sleep(0.3)
+            await page.click("#toggle-sidebar")
+            await asyncio.sleep(0.4)
+            a = await page.evaluate(AUDIT)
+            check("chats sheet: 44 px targets, nothing off screen", not a["small"] and not a["hscroll"], a["small"])
             await shot(page, "05-chats-sheet")
-            await page.mouse.click(195, 60)
-            await asyncio.sleep(0.3)
+            await page.click(".sheet-close[data-close=chats]")
+            await asyncio.sleep(0.4)
 
             # 1) the link resets (RST)
             px.kill()
@@ -205,21 +215,21 @@ async def main():
             num("webkit.after_reset_reply_s", round(time.monotonic() - t2, 2) if got is not None else None, "s")
             check("after a link reset, the next message's reply shows", got is not None, await link(page))
             await asyncio.sleep(1)
-            st = await page.evaluate("(() => { const l = document.getElementById('log'); return {gap: l.scrollHeight - l.scrollTop - l.clientHeight, pill: document.getElementById('pill').classList.contains('on')}; })()")
+            st = await page.evaluate("(() => { const l = document.getElementById('scroll'); return {gap: l.scrollHeight - l.scrollTop - l.clientHeight, pill: !!document.querySelector('.follow-pill.on')}; })()")
             check("a burst of replies keeps the view at the end (no pill when following)", st["gap"] < 80 and not st["pill"], st)
 
             # 2) the network vanishes (no FIN) for 40 s while the Mac finishes a reply
             px.black = True
             async with httpx.AsyncClient(timeout=10) as c:
-                await c.post(f"http://127.0.0.1:{args.port}/send", json={"text": "quiet from the mac"},
+                await c.post(f"http://127.0.0.1:{args.port}/rpc", json={"method": "send_text", "args": ["quiet from the mac"]},
                              headers={"Cookie": f"va_phone={TOKEN}"})
             await asyncio.sleep(5)
-            st = await page.evaluate("__cva.link")
-            check("a short outage doesn't flicker the state yet (still 'connected' after 5 s of quiet)", st == "connected", st)
+            st = await page.evaluate("__phoneLink().up && !(document.getElementById('phone-link') && !document.getElementById('phone-link').hidden)")
+            check("a short outage doesn't flicker the state yet (no pill after 5 s of quiet)", st, st)
             await asyncio.sleep(35)
-            st = await page.evaluate("__cva.link")
+            st = await page.evaluate("(() => { const p = document.getElementById('phone-link'); return p && !p.hidden ? p.textContent : null; })()")
             await shot(page, "06-reconnecting")
-            check("a long outage shows (reconnecting/offline)", st in ("reconnecting", "offline"), st)
+            check("a long outage shows ('Reconnecting…' / 'Offline' pill)", bool(st), st)
             px.black = False
             px.kill()
             got = await wait_text(page, "Done: quiet from the mac", 90)
@@ -237,7 +247,7 @@ async def main():
             t4 = time.monotonic()
             try:
                 await page.wait_for_function(
-                    "!document.getElementById('msgs').innerText.includes('quiet after the black hole')",
+                    "!document.getElementById('messages').innerText.includes('quiet after the black hole')",
                     timeout=60000, polling=200)
                 num("webkit.restart_resync_s", round(time.monotonic() - t4, 2), "s")
                 check("after the Mac app restarts, the page shows its current state", True)
@@ -248,7 +258,7 @@ async def main():
             ok = await wait_text(page, "Done: quiet after restart", 60)
             check("... and messages work again", ok is not None)
             try:
-                await page.wait_for_function("__cva.link === 'connected'", timeout=20000)
+                await page.wait_for_function("window.__phoneLink && __phoneLink().up", timeout=20000)
                 check("connected again", True)
             except Exception:
                 check("connected again", False, await link(page))

@@ -1,26 +1,37 @@
-"""Phone access: a small web page (app/ui/phone.html) that CVA streams its chat to.
+"""Phone access: the SAME UI as the Mac window (app/ui/index.html + its scripts), served to a phone
+browser with app/ui/phone_bridge.js standing in for pywebview (11.1a, 2026-12: "the phone does everything
+the Mac window can"; one UI to maintain).
 
 Security (6.5): settings["phone_network"] picks where it listens: "local" = 127.0.0.1 only (for
 `tailscale serve`), "tailscale" (the default) = 127.0.0.1 plus the Mac's Tailscale address (100.x, so
 only devices on your tailnet can reach it), "lan" = every interface (0.0.0.0: anyone on the Wi-Fi who
 has the link; clearly warned in Settings). EVERY request needs the token (settings["phone_token"]):
 `?token=` on the first load, then an HttpOnly SameSite=Strict cookie. The token is required on
-localhost too. Anyone with it can chat with this Mac's agent (but can't change settings: the phone has
-no settings API at all).
+localhost too. Anyone with it can do everything the Mac window can (the user's decision, 2026-12-13:
+every setting, including full access, screen control and the phone settings themselves).
 
-Design (2026-12, "just stream to the page"; see docs/dev-history/PROGRESS.md "Phone connectivity"):
-  Mac -> phone   GET /events  ONE Server-Sent Events stream of compact chat events, each with an id
-                 "<boot>-<seq>". A fresh page gets a `snapshot` first (the open chat's last messages,
-                 the chat list, open prompts). On reconnect the browser sends Last-Event-ID and gets
-                 only what it missed from a bounded ring; if that's gone, a new snapshot. `event: ping`
-                 every 15 s (the page's watchdog needs to see it; SSE comments are invisible to JS).
-  phone -> Mac   plain POSTs that return at once (202); the work runs on one worker thread:
-                 /send {text}, /stop, /chat {id | new}, /answer {id, answer}, /voice (a recorded clip,
-                 int16 mono 16 kHz, transcribed on the Mac and sent like speech), /audio {on},
-                 /alive (heartbeat every 15 s). A request id (rid) makes a retried POST run once.
+Transport (kept from the 2026-12 connectivity work; see docs/dev-history/PROGRESS.md):
+  Mac -> phone   GET /events  ONE Server-Sent Events stream of the engine's own events (what the Mac
+                 window gets), each with an id "<boot>-<seq>". A reconnect (Last-Event-ID or ?last=)
+                 gets exactly what it missed from a bounded ring, or `event: resync` when the ring can't
+                 cover the gap (the page reloads its state with get_state). Events bigger than BIG_EVENT
+                 (a whole chat, the agent tree, ...) travel as {"type": "_big", "url": "/big/<id>"}: the
+                 page fetches them gzipped, in order. Mic levels are not sent (the phone shows its own).
+                 `event: ping` every 15 s (the page's watchdog needs to see it).
+  phone -> Mac   POST /rpc {method, args, rid}: one Api method (app/main.py), its result as gzipped JSON.
+                 A request id makes a retried call run once (the retry gets the first answer). Every Api
+                 method is allowed except native Mac dialogs (RPC_DENY: the page asks for a path).
+                 POST /alive: heartbeat every 15 s (any request with X-CVA-Client counts).
+                 POST /audio {on}: spoken replies on this phone (else on the Mac).
+  voice chat     POST /mic {on}: hands-free voice chat on the phone; the Mac mic pauses meanwhile
+                 (Engine.set_phone_mic) and comes back when the phone stops, vanishes (no audio or
+                 heartbeat for MIC_IDLE_S) or the server stops. POST /audio/in?fmt=i16|ulaw: ~200 ms
+                 chunks of the phone's mic (16 kHz mono), into the same VAD / smart end of turn / speech
+                 recognition as the Mac mic; an empty POST = "still here" (the page sends no mic audio
+                 while a reply plays on the phone). 409 = this page isn't in voice chat (any more).
   speech         the TTS sends PCM to a local TCP sink (below); it is cut into short clips (first 1.2 s,
                  then 4 s), encoded to AAC with macOS's afconvert (WAV if that fails), and announced as
-                 `{"type": "speech", "url": "/clip/<id>"}`. The phone fetches and plays them; audio
+                 `{"type": "speech", "url": "/clip/<id>"}` events. The phone fetches and plays them; audio
                  never goes through the event stream. With audio off on every phone, speech stays on
                  the Mac's speakers.
 
@@ -35,7 +46,6 @@ import hmac
 import json
 import logging
 import os
-import queue
 import secrets
 import socket
 import struct
@@ -55,20 +65,57 @@ from paths import ICON_PNG as ICON, UI_DIR
 COOKIE = "va_phone"
 STOP_LEN, END_LEN = 0, 0xFFFFFFFF
 MAX_FRAME = 8 * 1024 * 1024
-MAX_VOICE_POST = 4 * 1024 * 1024    # ~2 minutes of int16 16 kHz
+MAX_RPC_POST = 48 * 1024 * 1024     # a message with a few photos (base64)
 MAX_JSON_POST = 256 * 1024
+MAX_MIC_POST = 64 * 1024            # ~2 s of int16 16 kHz (the page sends ~200 ms at a time)
 TTS_SR = 24000
-SLOW_REQUEST_S = 1.0        # log requests (and jobs) slower than this
+MIC_SR = 16000
+SLOW_REQUEST_S = 1.0        # log requests slower than this
 BACKLOG_WARN = 200          # log when a phone's stream queue grows past this (slow or dead link)
 KEEPALIVE_S = 15.0          # an idle stream gets `event: ping` this often
 HEARTBEAT_DEAD_S = 45.0     # a page that sent nothing (POST /alive every 15 s) for this long is gone
 WRITE_STALL_S = 30.0        # ... and so is a stream whose writes are stuck this long without heartbeats
-RING_EVENTS, RING_BYTES = 1000, 2 * 1024 * 1024    # recent events kept for phones that reconnect
-SNAPSHOT_MESSAGES = 60      # messages of the open chat in a snapshot (older ones stay on the Mac)
-MAX_TEXT = 100_000          # a longer message is cut in the phone's copy
+RING_EVENTS, RING_BYTES = 2000, 4 * 1024 * 1024    # recent events kept for phones that reconnect
+BIG_EVENT = 48 * 1024       # bigger events go by URL (/big/<id>, gzipped) instead of down the stream
+BIGS_KEPT, BIGS_BYTES = 32, 64 * 1024 * 1024
+MIC_IDLE_S = 10.0           # phone voice chat ends when the page sent no audio (or keep-alive) this long
 CLIP_FIRST_S, CLIP_S = 1.2, 4.0   # speech clip lengths: the first short, so playback starts quickly
 CLIPS_KEPT = 64
-PHONE_ACTIONS = ("/send", "/stop", "/chat", "/answer", "/voice", "/audio", "/alive")
+PHONE_ROUTES = ("/rpc", "/mic", "/audio/in", "/audio", "/alive")    # POST
+# Api methods the phone can't call: native Mac dialogs (nobody may be at the Mac to answer them; the
+# page asks for a folder path instead). Everything else in the Mac window works from the phone.
+RPC_DENY = frozenset({"choose_folder", "wizard_pick_folder"})
+UI_FILES = ("index.html", "follow.js", "update.js", "agents.js", "library.js", "models.js", "wizard.js",
+            "phone_bridge.js")
+RESYNC = "event: resync\ndata: {}\n\n"            # "you missed too much: reload the state"
+RESYNC_BODY = '{"type":"_resync"}'                 # the same, inside the stream (an event couldn't be sent)
+MU = 255.0
+
+
+def rpc_allowed(api, name: str) -> bool:
+    """11.1a: may the phone call Api.<name>?"""
+    return (isinstance(name, str) and name.isidentifier() and not name.startswith("_")
+            and name not in RPC_DENY and callable(getattr(api, name, None)))
+
+
+def ulaw_decode(b: bytes) -> np.ndarray:
+    """8-bit mu-law (continuous companding, mu = 255; phone_bridge.js encodes) -> float32."""
+    y = np.frombuffer(b, dtype=np.uint8).astype(np.float32) / 127.5 - 1.0
+    return (np.sign(y) * (np.power(1.0 + MU, np.abs(y)) - 1.0) / MU).astype(np.float32)
+
+
+def phone_page() -> str:
+    """index.html for a phone: the bridge loads first (it defines window.pywebview and window.__PHONE
+    before the UI's own scripts run), plus home-screen meta."""
+    html = (UI_DIR / "index.html").read_text()
+    head = ('<script src="phone_bridge.js"></script>\n'
+            '<link rel="manifest" href="/manifest.webmanifest">\n<link rel="apple-touch-icon" href="/icon.png">\n'
+            '<meta name="apple-mobile-web-app-capable" content="yes">\n'
+            '<meta name="mobile-web-app-capable" content="yes">\n'
+            '<meta name="apple-mobile-web-app-title" content="CVA">\n'
+            '<meta name="apple-mobile-web-app-status-bar-style" content="default">\n')
+    html = html.replace('<html lang="en">', '<html lang="en" class="phone">', 1)
+    return html.replace('<meta charset="utf-8">\n', '<meta charset="utf-8">\n' + head, 1)
 
 
 def _log(msg: str):
@@ -132,70 +179,6 @@ def _recv_exact(conn: socket.socket, n: int) -> bytes | None:
     return bytes(buf)
 
 
-# ---------------------------------------------------------------- what the phone gets
-
-def compact_message(m: dict, i) -> dict | None:
-    """The phone's copy of a chat message (None = not shown: hidden, a duplicate of speech)."""
-    if not isinstance(m, dict) or m.get("hidden") or m.get("dup"):
-        return None
-    kind = m.get("kind") or "text"
-    text = str(m.get("text") or "")
-    out = {"i": i, "role": m.get("role"), "kind": kind, "t": m.get("t")}
-    if kind == "tool":
-        out.update(text=text[:200], done=bool(m.get("done")), error=bool(m.get("error")))
-    else:
-        out["text"] = text if len(text) <= MAX_TEXT else text[:MAX_TEXT] + "\n\n… (cut here: the rest is on the Mac)"
-    if m.get("via"):
-        out["via"] = m.get("via")
-    if m.get("images"):
-        out["images"] = len(m["images"])
-    return out
-
-
-def compact_chats(chats) -> list:
-    out = []
-    for c in (chats or [])[:30]:
-        out.append({"id": c.get("id"), "title": c.get("title") or "Chat", "busy": bool(c.get("busy")),
-                    "unread": int(c.get("unread") or 0), "updated": c.get("updated")})
-    return out
-
-
-def convert_event(ev: dict):
-    """An engine event -> the phone's event (a dict), "snapshot" (send a fresh snapshot), or None
-    (not for the phone: settings, usage, agents, mic levels, ...)."""
-    t = ev.get("type")
-    if t == "message":
-        m = compact_message(ev.get("message"), ev.get("index"))
-        return {"type": "message", "chat_id": ev.get("chat_id"), "m": m} if m else None
-    if t == "message_update":
-        m = compact_message(ev.get("message"), ev.get("index")) or {"i": ev.get("index"), "gone": True}
-        return {"type": "message", "chat_id": ev.get("chat_id"), "m": m}
-    if t == "status":
-        return {"type": "status", "state": ev.get("state"), "busy": bool(ev.get("busy")),
-                "detail": ev.get("detail") if isinstance(ev.get("detail"), str) else None}
-    if t == "chat":
-        return "snapshot"
-    if t == "chats":
-        return {"type": "chats", "chats": compact_chats(ev.get("chats"))}
-    if t == "turn_done":
-        out = {"type": "turn_done", "chat_id": ev.get("chat_id")}
-        if ev.get("chats") is not None:
-            out["chats"] = compact_chats(ev.get("chats"))
-        return out
-    if t == "chat_activity":
-        return {"type": "chat_activity", "chat_id": ev.get("chat_id"), "busy": bool(ev.get("busy")),
-                "unread": int(ev.get("unread") or 0)}
-    if t == "chat_title":
-        return {"type": "chat_title", "chat_id": ev.get("chat_id"), "title": ev.get("title")}
-    if t == "prompt":
-        return {"type": "prompt", "prompt": ev.get("prompt")}
-    if t == "prompt_done":
-        return {"type": "prompt_done", "id": ev.get("id")}
-    if t in ("error", "toast"):
-        return {"type": t, "text": str(ev.get("text") or "")[:2000], "title": ev.get("title")}
-    return None
-
-
 def encode_clip(pcm: np.ndarray) -> tuple:
     """float32 mono 24 kHz -> (AAC in .m4a, "audio/mp4") via macOS's afconvert: ~12x smaller than WAV
     and played natively by Safari. Falls back to 16-bit WAV."""
@@ -246,21 +229,24 @@ class PhoneServer:
         self._streams: list = []    # [_Stream]
         self._pages: dict = {}      # page id (cid) -> {"seen": monotonic, "audio": bool}
         # every event gets an SSE id "<boot>-<seq>"; a reconnecting page gets what it missed from the
-        # ring, or a fresh snapshot when the ring can't cover it
+        # ring, or `event: resync` when the ring can't cover it
         self._boot = secrets.token_hex(3)
         self._seq = 0
         self._ring: collections.deque = collections.deque()    # (seq, data)
         self._ring_bytes = 0
-        self._last_status = None
         self._lock = threading.Lock()
+        self._bigs: collections.OrderedDict = collections.OrderedDict()    # id -> gzip-able JSON bytes
+        self._bigs_bytes = 0
+        self._mic_owner = None       # the page (cid) in hands-free voice chat, and when it last sent audio
+        self._mic_seen = 0.0
+        self._in_request = threading.local()    # set while an /rpc call runs (see apply_settings)
         self._sink_sock = None
         self.sink_port = None
         self._clips: collections.OrderedDict = collections.OrderedDict()   # id -> (bytes, mime)
         self._ts_all: list = []      # every Tailscale address on the Mac (2+ = two Tailscale clients)
         self._rids: collections.OrderedDict = collections.OrderedDict()   # recent request ids (retries)
         self._auth_logged: dict = {}  # ip -> last time a refused request was logged (one line a minute)
-        self._jobs: queue.Queue = queue.Queue()
-        threading.Thread(target=self._worker, daemon=True, name="phone-jobs").start()
+        threading.Thread(target=self._mic_watch, daemon=True, name="phone-mic-watch").start()
 
     # ------------------------------------------------------------ lifecycle
 
@@ -301,7 +287,18 @@ class PhoneServer:
         return bind_hosts(mode, ts)
 
     def apply_settings(self):
-        """Start, stop or restart to match the phone_* settings (call after they change)."""
+        """Start, stop or restart to match the phone_* settings (call after they change). 11.1a: when the
+        phone itself changed them (an /rpc call), the restart waits until its answer has gone out (a
+        server can't stop itself from inside one of its own requests)."""
+        if getattr(self._in_request, "on", False):
+            def later():
+                time.sleep(0.5)
+                try:
+                    self.apply_settings()
+                except Exception as e:
+                    _log(f"applying the phone settings failed: {type(e).__name__}: {e}")
+            threading.Thread(target=later, daemon=True, name="phone-apply").start()
+            return
         want = bool(self.settings.get("phone_enabled"))
         hosts = self._wanted_hosts() if want else []
         ps = self.settings.get("phone_port")
@@ -358,6 +355,7 @@ class PhoneServer:
         return True
 
     def stop(self):
+        self.release_mic("the phone server stopped")
         with self._lock:
             streams, self._streams = self._streams, []
         for st in streams:
@@ -430,53 +428,39 @@ class PhoneServer:
         except RuntimeError:   # loop closed
             pass
 
-    def snapshot(self) -> dict:
-        """The open chat's last messages, the chat list and open prompts: what a page needs to draw
-        itself (no full history)."""
-        e = self.engine
-        chat = getattr(e, "chat", None) or {}
-        msgs = list(chat.get("messages") or [])
-        start = max(0, len(msgs) - SNAPSHOT_MESSAGES)
-        items = [c for c in (compact_message(msgs[i], i) for i in range(start, len(msgs))) if c]
-        try:
-            chats = compact_chats(e.list_chats())
-        except Exception:
-            chats = []
-        try:
-            prompts = [p["data"] for p in e.prompts.values()]
-        except Exception:
-            prompts = []
-        busy = getattr(e, "_shown_busy", None)
-        return {"type": "snapshot", "chat": {"id": chat.get("id"), "title": chat.get("title") or "New chat"},
-                "messages": items, "earlier": start, "busy": bool(busy()) if callable(busy) else False,
-                "state": getattr(e, "_state", None), "chats": chats, "prompts": prompts,
-                "models_ready": bool(getattr(e, "models_ready", True))}
-
     def broadcast(self, ev: dict):
-        """One engine event (from main.py's emit) -> the phones. Converted to a compact phone event and
-        kept in the ring (even with no phone connected, so a phone that drops mid-reply gets the rest)."""
-        if not self.running():
+        """One engine event (from main.py's emit) -> the phones, as the Mac window gets it. Kept in the ring
+        (even with no phone connected, so a phone that drops mid-reply gets the rest)."""
+        if not self.running() or not isinstance(ev, dict):
             return
-        out = convert_event(ev)
-        if out is None:
+        t = ev.get("type")
+        if t == "level":           # ~12 a second; the phone shows its own mic level
             return
-        if out == "snapshot":
-            try:
-                out = self.snapshot()
-            except Exception as e:
-                _log(f"snapshot failed: {type(e).__name__}: {e}")
-                return
-        elif out["type"] == "status":
-            key = (out["state"], out["busy"], out["detail"])
-            if key == self._last_status:
-                return
-            self._last_status = key
-        if "_t" in ev:                      # tests/phone_soak.py: when the engine emitted it
-            out = {**out, "_t": ev["_t"]}
-        self._emit(out)
+        try:
+            body = json.dumps(ev, separators=(",", ":"), default=str)
+        except Exception as e:     # e.g. a dict changed size while another thread wrote to it
+            _log(f"event {t} not sent: {type(e).__name__}: {e}")
+            if t in ("chat", "message", "message_update", "settings"):
+                self._emit_body(RESYNC_BODY)
+            return
+        if len(body) > BIG_EVENT:
+            body = self._big(body, t)
+        self._emit_body(body)
+
+    def _big(self, body: str, kind) -> str:
+        bid = secrets.token_hex(6)
+        data = body.encode()
+        with self._lock:
+            self._bigs[bid] = data
+            self._bigs_bytes += len(data)
+            while len(self._bigs) > BIGS_KEPT or self._bigs_bytes > BIGS_BYTES:
+                self._bigs_bytes -= len(self._bigs.popitem(last=False)[1])
+        return json.dumps({"type": "_big", "url": f"/big/{bid}", "of": kind, "size": len(data)})
 
     def _emit(self, out: dict):
-        body = json.dumps(out, separators=(",", ":"))
+        self._emit_body(json.dumps(out, separators=(",", ":")))
+
+    def _emit_body(self, body: str):
         with self._lock:      # ids, ring order and queue order must agree
             self._seq += 1
             data = f"id: {self._boot}-{self._seq}\ndata: {body}\n\n"
@@ -582,28 +566,62 @@ class PhoneServer:
         phone = self.sink_port if (self.sink_port and self._audio_pages()) else None
         aec.write_sink_file(path, aec.sink_target(phone, getattr(self.engine, "aec_sink_port", None)))
 
-    # ------------------------------------------------------------ phone -> Mac: one worker thread
+    # ------------------------------------------------------------ 11.1a: hands-free voice chat on the phone
 
-    def _worker(self):
+    def set_mic(self, cid: str, on: bool, peer: str = "?") -> bool:
+        """POST /mic: start/stop this page's voice chat (one phone at a time: a newer one takes over)."""
+        e = self.engine
+        if on:
+            if not cid:
+                return False
+            ok = bool(e.set_phone_mic(True, why=f"phone {peer}"))
+            if ok:
+                if self._mic_owner and self._mic_owner != cid:
+                    _log(f"voice chat moved to another page ({peer})")
+                self._mic_owner, self._mic_seen = cid, time.monotonic()
+            return ok
+        if self._mic_owner in (None, cid):
+            self._mic_owner = None
+            if getattr(e, "phone_mic", False):
+                e.set_phone_mic(False, why="the phone stopped")
+        return False
+
+    def mic_audio(self, cid: str, audio) -> bool:
+        """POST /audio/in: False = this page isn't in voice chat (any more)."""
+        if not cid or cid != self._mic_owner or not getattr(self.engine, "phone_mic", False):
+            return False
+        self._mic_seen = time.monotonic()
+        if audio is not None and len(audio):
+            return bool(self.engine.phone_audio(audio))
+        return True
+
+    def release_mic(self, why: str):
+        if self._mic_owner is None:
+            return
+        self._mic_owner = None
+        try:
+            if getattr(self.engine, "phone_mic", False):
+                _log(f"voice chat ended: {why}; the Mac mic resumes if it was on")
+                self.engine.set_phone_mic(False, why=why)
+        except Exception as e:
+            _log(f"ending voice chat failed: {type(e).__name__}: {e}")
+
+    def _mic_watch(self):
+        """The phone vanished mid voice chat (locked, out of range, page closed): give the mic back."""
         while True:
-            label, fn, args = self._jobs.get()
-            t0 = time.monotonic()
-            try:
-                fn(*args)
-            except Exception as e:
-                _log(f"{label} failed: {type(e).__name__}: {e}")
-                self._emit({"type": "error", "text": f"The Mac couldn't do that ({label}): {e}", "title": None})
-            took = time.monotonic() - t0
-            if took > SLOW_REQUEST_S:
-                _log(f"{label} took {took:.1f} s on the Mac")
-
-    def _job(self, label, fn, *args):
-        self._jobs.put((label, fn, args))
-
-    def _voice(self, audio: np.ndarray):
-        fn = getattr(self.engine, "voice_clip", None)
-        text = fn(audio) if fn else None
-        self._emit({"type": "voice", "text": text or ""})
+            time.sleep(1.0)
+            owner = self._mic_owner
+            if owner is None:
+                continue
+            if not getattr(self.engine, "phone_mic", False):    # ended on the Mac (its mic button, typing)
+                self._mic_owner = None
+                continue
+            now = time.monotonic()
+            page = self._pages.get(owner) or {}
+            if now - self._mic_seen > MIC_IDLE_S:
+                self.release_mic(f"no audio from the phone for {MIC_IDLE_S:.0f} s")
+            elif now - page.get("seen", now) > HEARTBEAT_DEAD_S:
+                self.release_mic("the phone stopped sending heartbeats")
 
     # ------------------------------------------------------------ the web app
 
@@ -627,6 +645,7 @@ class PhoneServer:
 
     def app(self):
         from starlette.applications import Starlette
+        from starlette.concurrency import run_in_threadpool
         from starlette.middleware.gzip import GZipMiddleware
         from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
         from starlette.routing import Route
@@ -634,7 +653,26 @@ class PhoneServer:
         server = self
 
         async def index(_request):
-            return HTMLResponse((UI_DIR / "phone.html").read_text(), headers={"Cache-Control": "no-store"})
+            return HTMLResponse(phone_page(), headers={"Cache-Control": "no-store"})
+
+        async def ui_file(request):
+            name = request.path_params["name"]
+            if name not in UI_FILES or not name.endswith(".js"):
+                return Response("not found", status_code=404)
+            return Response((UI_DIR / name).read_bytes(), media_type="text/javascript",
+                            headers={"Cache-Control": "no-store"})
+
+        async def sw(_request):      # an old (1.7.0) service worker: unregister itself, never intercept
+            return Response("self.addEventListener('install', () => self.skipWaiting());\n"
+                            "self.addEventListener('activate', (e) => e.waitUntil(self.registration.unregister()));\n",
+                            media_type="text/javascript", headers={"Cache-Control": "no-store"})
+
+        async def big(request):
+            with server._lock:
+                b = server._bigs.get(request.path_params["bid"])
+            if b is None:
+                return Response("gone", status_code=404)
+            return Response(b, media_type="application/json", headers={"Cache-Control": "no-store"})
 
         async def manifest(_request):
             # iOS home-screen apps get their own cookie jar, so the start URL carries the token
@@ -658,74 +696,113 @@ class PhoneServer:
                 return Response("gone", status_code=404)
             return Response(c[0], media_type=c[1], headers={"Cache-Control": "private, max-age=600"})
 
-        async def body_json(request) -> dict:
+        async def body_json(request, limit=MAX_JSON_POST) -> dict:
             raw = await request.body()
-            if len(raw) > MAX_JSON_POST:
+            if len(raw) > limit:
                 raise ValueError("too big")
             d = json.loads(raw or b"{}")
             if not isinstance(d, dict):
                 raise ValueError("not an object")
             return d
 
-        def seen_rid(rid: str) -> bool:
-            """True when this request id was already handled (the phone retried after a lost answer)."""
-            if not rid:
-                return False
-            rid = rid[:80]
-            if rid in server._rids:
-                return True
-            server._rids[rid] = True
-            while len(server._rids) > 500:
-                server._rids.popitem(last=False)
-            return False
+        async def rpc(request):
+            try:
+                body = await body_json(request, MAX_RPC_POST)
+                method, args = body.get("method"), body.get("args") or []
+                rid = str(body.get("rid") or "")[:80]
+                if not isinstance(args, list):
+                    raise ValueError
+            except Exception:
+                return JSONResponse({"error": "bad request"}, status_code=400)
+            if rid and rid in server._rids:
+                # the page retried a call whose answer it never got (the link dropped): answer it from the
+                # first try instead of running it again (no double-sent messages)
+                _log(f"rpc {method} retried by the phone: answering from the first try")
+                try:
+                    status, payload = await asyncio.wait_for(asyncio.shield(server._rids[rid]), 120)
+                except Exception:
+                    return JSONResponse({"error": "the first try didn't finish"}, status_code=503)
+                return JSONResponse(payload, status_code=status)
+            fut = asyncio.get_running_loop().create_future()
+            if rid:
+                server._rids[rid] = fut
+                while len(server._rids) > 500:
+                    server._rids.popitem(last=False)
+            try:
+                status, payload = await call_rpc(method, args)
+            except BaseException:
+                server._rids.pop(rid, None)
+                fut.cancel()
+                raise
+            fut.set_result((status, payload))
+            return JSONResponse(payload, status_code=status)
+
+        async def call_rpc(method, args):
+            if not rpc_allowed(server.api, method):
+                return 403, {"error": f"{method} can't be used from the phone"}
+            fn = getattr(server.api, method)
+
+            def run():
+                server._in_request.on = True
+                try:
+                    return fn(*args)
+                finally:
+                    server._in_request.on = False
+            t0 = time.monotonic()
+            try:
+                result = await run_in_threadpool(run)
+            except Exception as e:
+                _log(f"rpc {method} failed: {type(e).__name__}: {e}")
+                return 500, {"error": str(e)}
+            took = time.monotonic() - t0
+            if took > SLOW_REQUEST_S:
+                _log(f"rpc {method} took {took:.1f} s on the Mac")
+            try:
+                json.dumps(result)
+            except (TypeError, ValueError):
+                result = json.loads(json.dumps(result, default=str))
+            return 200, {"result": result}
 
         async def action(request):
             path = request.url.path
-            try:
-                d = {} if path in ("/voice", "/alive") else await body_json(request)
-            except Exception:
-                return JSONResponse({"error": "bad request"}, status_code=400)
             cid = request.headers.get("x-cva-client", "")[:64]
             if path == "/alive":
                 return Response(status_code=204)
+            if path == "/audio/in":
+                raw = await request.body()
+                if len(raw) > MAX_MIC_POST:
+                    return JSONResponse({"error": "too big"}, status_code=413)
+                fmt = request.query_params.get("fmt", "i16")
+                if fmt == "ulaw":
+                    audio = ulaw_decode(raw)
+                else:
+                    audio = np.frombuffer(raw[: len(raw) // 2 * 2], dtype="<i2").astype(np.float32) / 32768.0
+                ok = await run_in_threadpool(server.mic_audio, cid, audio)
+                return Response(status_code=204 if ok else 409)
+            try:
+                d = await body_json(request)
+            except Exception:
+                return JSONResponse({"error": "bad request"}, status_code=400)
             if path == "/audio":
                 if cid:
                     server._pages.setdefault(cid, {})["audio"] = bool(d.get("on"))
                     server._update_sink_file()
                 return Response(status_code=204)
-            rid = str(d.get("rid") or request.query_params.get("rid") or "")
-            if seen_rid(rid):
-                _log(f"{path} retried by the phone: already done")
-                return JSONResponse({"ok": True, "dup": True}, status_code=202)
-            e = server.engine
-            if path == "/send":
-                text = str(d.get("text") or "").strip()
-                if not text:
-                    return JSONResponse({"error": "empty message"}, status_code=400)
-                server._job("send", e.send_text, text[:20000])
-            elif path == "/stop":
-                server._job("stop", e.stop)
-            elif path == "/chat":
-                if d.get("new"):
-                    server._job("new chat", e.new_chat)
-                else:
-                    server._job("open chat", e.open_chat, str(d.get("id") or ""))
-            elif path == "/answer":
-                server._job("answer", e.answer_prompt, str(d.get("id") or ""), d.get("answer"))
-            elif path == "/voice":
-                raw = await request.body()
-                if not raw or len(raw) > MAX_VOICE_POST or len(raw) % 2:
-                    return JSONResponse({"error": "bad audio"}, status_code=400)
-                audio = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
-                server._job("voice message", server._voice, audio)
-            return JSONResponse({"ok": True}, status_code=202)
+            if path == "/mic":
+                on = await run_in_threadpool(server.set_mic, cid, bool(d.get("on")), _peer(request.scope))
+                return JSONResponse({"on": on})
+            return JSONResponse({"error": "not found"}, status_code=404)
 
         routes = [
             Route("/", index),
+            Route("/sw.js", sw),
             Route("/manifest.webmanifest", manifest),
             Route("/icon.png", icon),
             Route("/clip/{cid}", clip),
-            *[Route(p, action, methods=["POST"]) for p in PHONE_ACTIONS],
+            Route("/big/{bid}", big),
+            Route("/rpc", rpc, methods=["POST"]),
+            *[Route(p, action, methods=["POST"]) for p in PHONE_ROUTES if p != "/rpc"],
+            Route("/{name}", ui_file),
         ]
         # the page and JSON answers are gzipped; the event stream doesn't go through this
         inner = GZipMiddleware(Starlette(routes=routes), minimum_size=1024, compresslevel=5)
@@ -765,16 +842,13 @@ class PhoneServer:
                 seq, n_open = server._seq, len(server._streams)
             for o in old:
                 server._put(o, None)
-            first = None
-            if missed is None:      # a new page, or one that missed too much: the current state
-                try:
-                    snap = await loop.run_in_executor(None, server.snapshot)
-                    first = f"id: {server._boot}-{seq}\ndata: {json.dumps(snap, separators=(',', ':'))}\n\n"
-                except Exception as e:
-                    _log(f"snapshot failed: {type(e).__name__}: {e}")
+            # a new page loads the state itself (get_state); one that missed too much is told to reload it.
+            # Either way the id tells the page where the stream starts.
+            first = None if missed is not None else \
+                f"id: {server._boot}-{seq}\nevent: {'resync' if last else 'hello'}\ndata: {{}}\n\n"
             server._update_sink_file()
             how = (f"replayed {len(missed)}" if missed is not None else
-                   ("missed too much: snapshot" if last else "snapshot"))
+                   ("missed too much: resync" if last else "new page"))
             _log(f"+ events from {st.peer}{' (replaces a stale one)' if old else ''}, {how} ({n_open} open)")
 
             async def listen():

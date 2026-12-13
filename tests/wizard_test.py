@@ -270,9 +270,12 @@ def test_wizard_init_and_finish():
     assert e.listen_calls[-1] is True                      # mic opens after setup when auto_listen
 
 
-def test_phone_cannot_reach_the_wizard():
-    import web_server
-    assert set(web_server.PHONE_ACTIONS) == {"/send", "/stop", "/chat", "/answer", "/voice", "/audio", "/alive"}     # 2026-12: chat actions only
+def test_phone_wizard_without_native_dialogs():
+    import web_server     # 11.1a: "Run setup again" works from the phone; the folder dialog becomes a typed path
+    assert "wizard_pick_folder" in web_server.RPC_DENY and "choose_folder" in web_server.RPC_DENY
+    assert "wizard_state" not in web_server.RPC_DENY
+    bridge = (ROOT / "app" / "ui" / "phone_bridge.js").read_text()
+    assert "wizard_pick_folder: (start) => askPath(start)" in bridge
     tree = ast.parse((ROOT / "app" / "main.py").read_text())
     api = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Api")
     names = {f.name for f in api.body if isinstance(f, ast.FunctionDef)}

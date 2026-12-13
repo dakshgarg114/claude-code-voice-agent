@@ -586,6 +586,8 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
 .phone .switch input:checked + .track::after { transform: translateX(20px); }
 .phone input[type=range] { width: 130px; height: 44px; }
 .phone select, .phone input, .phone textarea { font-size: 16px; }
+.phone #mdl-q, .phone .lib-input, .phone #cw-input, .phone #fb-text { min-height: 44px; }
+.phone .fb-kinds button { min-height: 44px; padding: 8px 14px; font-size: 14px; }
 .phone dialog#settings { width: 100vw; max-width: 100vw; height: 100%; max-height: 100%; margin: 0; border-radius: 0; border: 0;
   padding-top: env(safe-area-inset-top); }
 .phone dialog#settings .dlg-head { padding: 10px 12px 6px 18px; }
@@ -642,6 +644,7 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
       <div class="mode-toggle" id="mode-toggle" role="group" aria-label="Voice or typing mode" title="Voice mode: talk and hear replies. Typing mode: mic and speech off, full written replies.">
         <button data-mode="voice">🎙 Voice</button><button data-mode="typing">⌨ Typing</button></div>
       <div class="pill" id="state-pill" data-state="loading"><span class="dot"></span><span id="state-label">Loading…</span></div>
+      <button class="icon-btn" id="phone-audio" hidden title="Spoken replies on this phone" aria-pressed="true">🔊</button>
       <button class="icon-btn" id="toggle-right" title="Usage, Remote Control, agents and skills">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/></svg>
       </button>
@@ -990,7 +993,8 @@ html.phone, html.phone body { height: 100%; overflow: hidden; overscroll-behavio
 <script>
 const $ = (id) => document.getElementById(id);
 const app = $("app");
-// 4.8: phone-first layout in a narrow viewport (the phone itself now gets app/ui/phone.html)
+// 4.8: phone-first layout in a narrow viewport, and on the phone itself (11.1a: app/web_server.py serves
+// this same page with phone_bridge.js, which sets window.__PHONE)
 const PHONE_MQ = window.matchMedia("(max-width: 640px)");
 function applyPhone() {
   const on = !!window.__PHONE || PHONE_MQ.matches;
@@ -1360,14 +1364,16 @@ function renderState() {
   const typing = (S.settings || {}).mode === "typing";   // R8
   app.classList.toggle("typing-mode", typing);
   document.querySelectorAll("#mode-toggle button").forEach((b) => b.classList.toggle("on", b.dataset.mode === (typing ? "typing" : "voice")));
-  $("input").placeholder = typing ? "Type a message…" : "Talk, or type a message…";
+  $("input").placeholder = isPhone() ? (typing ? "Message…" : "Talk or type…") : typing ? "Type a message…" : "Talk, or type a message…";
   app.dataset.state = st;
   $("state-pill").dataset.state = st;
-  $("state-label").textContent = STATE_LABEL[st] || st;
+  const onPhone = S.phone_mic && !window.__PHONE && (st === "listening" || st === "hearing");   // 11.1a
+  $("state-label").textContent = onPhone ? (st === "hearing" ? "Hearing (phone)" : "Listening on the phone") : (STATE_LABEL[st] || st);
   const mic = $("mic-btn");
   mic.disabled = !S.models_ready;
   mic.classList.toggle("on", S.listening);
-  mic.title = S.listening ? "Turn microphone off" : "Turn microphone on";
+  mic.title = S.phone_mic && !window.__PHONE ? "The phone is in voice chat (this Mac's mic is paused). Click to talk here instead."
+    : S.listening ? "Turn microphone off" : "Turn microphone on";
   const active = S.busy || st === "speaking";
   const send = $("send-btn");
   send.classList.toggle("stop", active);
@@ -1582,7 +1588,7 @@ $("toggle-right").onclick = () => app.classList.contains("right-open") ? app.cla
 window.__engine = (ev) => {
   switch (ev.type) {
     case "status":
-      S.state = ev.state; S.listening = ev.listening; S.busy = ev.busy;
+      S.state = ev.state; S.listening = ev.listening; S.busy = ev.busy; S.phone_mic = !!ev.phone_mic;
       if (!["hearing", "transcribing"].includes(ev.state) && $("partial-bubble")) {
         setTimeout(() => { if (!["hearing", "transcribing"].includes(S.state) && $("partial-bubble")) $("partial-bubble").remove(); }, 1500);
       }
@@ -1971,7 +1977,6 @@ function fillSettings() {
   $("set-autolisten").checked = !!s.auto_listen;
   $("set-full").checked = !!s.full_access;
   $("set-autoapprove").checked = !!s.auto_approve_helpers;   // 4.1
-  $("set-autoapprove").disabled = !!window.__PHONE;
   $("set-autoresume").checked = !!s.auto_resume_after_limit;   // 4.4
   $("set-warmup").checked = !!s.usage_warmup;                  // 4.5
   $("set-live").checked = s.live_transcript !== false;
@@ -1986,7 +1991,6 @@ function fillSettings() {
   const ma = String(s.max_agents ?? 6); if (![...$("set-maxagents").options].some((o) => o.value === ma)) $("set-maxagents").add(new Option(ma, ma));
   $("set-maxagents").value = ma;
   $("set-maxdepth").value = String(s.max_agent_depth || 3);
-  $("set-maxagents").disabled = $("set-maxdepth").disabled = !!window.__PHONE;
   const um = String(s.unload_models_min ?? 5);            // 5.2
   if (![...$("set-unload").options].some((o) => o.value === um)) $("set-unload").add(new Option(`${um} minutes`, um));
   $("set-unload").value = um;
@@ -2124,10 +2128,6 @@ function modelsTabOpen() { return $("settings").open && !$("models-panel").class
 // 10.7: Settings > Feedback
 let FB_KIND = "Bug";
 async function fillFeedback() {
-  if (window.__PHONE) {
-    $("fb-msg").textContent = "Send feedback from the Mac (Settings > Feedback).";
-    $("fb-github").hidden = $("fb-email").hidden = true; return;
-  }
   if (!api || !api.feedback_info) return;
   const f = await api.feedback_info() || {};
   $("fb-email").hidden = !f.email;
@@ -2146,6 +2146,12 @@ $("fb-diag-show").onclick = async (e) => {
 async function sendFeedback(via) {
   const t = $("fb-text").value.trim();
   if (!t) { $("fb-msg").textContent = "Write something first."; $("fb-text").focus(); return; }
+  if (window.__PHONE) {   // 11.1a: the link opens on the phone (a tap on it: phones block pop-ups after a wait)
+    const r = await api.feedback_send(via, FB_KIND, t, $("fb-diag").checked, false);
+    if (!r || !r.ok || !r.url) { $("fb-msg").textContent = (r && r.error) || "That didn't work."; return; }
+    $("fb-msg").innerHTML = `Ready: <a href="${esc(r.url)}" target="_blank" rel="noopener">${via === "email" ? "open it in Mail" : "open it on GitHub"}</a>, check it and ${via === "email" ? "press Send" : "submit"}.`;
+    return;
+  }
   const r = await api.feedback_send(via, FB_KIND, t, $("fb-diag").checked);
   $("fb-msg").textContent = r && r.ok ? (via === "email" ? "Opened your mail app. Check it and press Send." : "Opened GitHub in your browser. Check it and submit.") : ((r && r.error) || "That didn't work.");
 }
@@ -2180,7 +2186,7 @@ function ctxCount(which) {
 async function fillContext() {
   if (!api || !api.context_info) return;
   CTX = await api.context_info();
-  for (const w of ["main"]) { const k = CTX_KEYS[w]; $("ctx-" + w).value = CTX[k[1]] || CTX[k[2]]; $("ctx-" + w).disabled = !!window.__PHONE; ctxCount(w); }
+  for (const w of ["main"]) { const k = CTX_KEYS[w]; $("ctx-" + w).value = CTX[k[1]] || CTX[k[2]]; ctxCount(w); }
 }
 for (const w of ["main"]) {
   $("ctx-" + w).oninput = () => ctxCount(w);
@@ -2213,7 +2219,7 @@ async function loadTools(refresh) {
 function renderTools() {
   const box = $("tools-panel");
   if (!box || !TOOLS) return;
-  const phone = !!window.__PHONE;
+  const phone = false;   // 11.1a: the phone can change tools too
   const permSel = (t) => {
     if (t.permission === "always") return `<span class="tp-badge" title="Read-only or harmless: never asks">Always allowed</span>`;
     if (t.permission === "full") return `<span class="tp-badge" title="Full access is on">Full access</span>`;
@@ -2248,18 +2254,15 @@ async function fillPhone() {   // item 15; 6.5: who can connect, secure address,
   const lines = !p.enabled ? ["Off"] : [p.https_url && `Secure: ${p.https_url}`, p.tailscale_url && `Tailscale: ${p.tailscale_url}`,
     p.lan_url && `LAN: ${p.lan_url}`, `This Mac: ${p.url}`, p.note].filter(Boolean);
   $("set-phone-url").textContent = lines.join("\n");
-  const mac = !window.__PHONE;
-  $("set-phone").disabled = $("set-phone-lan").disabled = $("set-phone-net").disabled = !mac;   // only from the Mac
-  $("set-phone-https").disabled = $("set-phone-qr").disabled = !mac || !p.enabled;
+  $("set-phone-https").disabled = $("set-phone-qr").disabled = !p.enabled;
   if (p.https_url) $("set-phone-https").textContent = "Set up again";
 }
 async function fillScreen() {   // 6.8
   const on = !!S.settings.screen_control;
   $("set-screen").checked = on;
-  $("set-screen").disabled = !!window.__PHONE;
   $("set-screen-warn").hidden = !on;
-  $("set-screen-perms").hidden = !on || !!window.__PHONE;
-  if (!on || window.__PHONE || !api.screen_permissions) return;
+  $("set-screen-perms").hidden = !on;
+  if (!on || !api.screen_permissions) return;
   const p = await api.screen_permissions() || {};
   const word = (v) => v === true ? "allowed ✓" : v === false ? "not allowed" : "unknown";
   $("set-screen-perm-text").textContent = `Screen Recording: ${word(p.screen_recording)} · Accessibility (clicks and keys): ${word(p.accessibility)}. ` +
@@ -2310,7 +2313,7 @@ async function fillNotch() {
   if (!api || !api.notch_info) { $("set-notch-box").style.display = "none"; return; }
   const n = await api.notch_info() || {};
   $("set-notch").checked = !!n.enabled && !!n.supported;
-  $("set-notch").disabled = !n.supported || !!window.__PHONE;
+  $("set-notch").disabled = !n.supported;
   $("set-notch-box").classList.toggle("disabled", !n.supported);
   $("set-notch-note").textContent = n.supported
     ? "A small widget beside the notch: plan usage (5-hour window) and a waveform while CVA listens. Hover it for details."
@@ -2352,13 +2355,18 @@ async function addCustomWord() {
 $("cw-add").onclick = addCustomWord;
 $("cw-input").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); addCustomWord(); } };
 $("set-wizard-btn").onclick = () => { dlg.close(); window.Wizard && Wizard.open(true); };   // R6
-$("set-wizard-btn").disabled = !!window.__PHONE;
 $("about-setup").onclick = () => { dlg.close(); window.Wizard && Wizard.open(true); };   // 9.3/9.4
-$("about-setup").disabled = !!window.__PHONE;
-$("set-phone").onchange = async (e) => { await save({ phone_enabled: e.target.checked }); fillPhone(); };
+// 11.1a: from the phone itself, turning phone access off or changing who can connect drops this page's link
+const PHONE_CUT = "This page will lose its connection to the Mac";
+$("set-phone").onchange = async (e) => {
+  if (window.__PHONE && !e.target.checked && !confirm(`Turn phone access off? ${PHONE_CUT}, and you can only turn it back on from the Mac.`)) { e.target.checked = true; return; }
+  await save({ phone_enabled: e.target.checked }); fillPhone();
+};
 $("set-phone-lan").onchange = async (e) => { await save({ phone_lan: e.target.checked }); fillPhone(); };
 $("set-phone-net").onchange = async (e) => {   // 6.5
   const v = e.target.value;
+  if (window.__PHONE && !confirm(`Change who can connect? ${PHONE_CUT} for a moment while the server restarts` +
+      (v === "local" ? ", and after that only the Mac itself (or the secure https address) can reach it." : ".") + " Continue?")) { fillPhone(); return; }
   if (v === "lan" && !confirm("LAN lets any device on your Wi-Fi network reach CVA (the token is still needed). Use Tailscale only unless you trust everyone on this network. Continue?")) { fillPhone(); return; }
   await save({ phone_network: v }); fillPhone();
 };
@@ -2381,9 +2389,10 @@ document.querySelectorAll(".tool-toggle").forEach((b) => b.onclick = () => {
 
 // ---------------------------------------------------------------- boot
 $("greeting").textContent = greeting();
-function applySnapshot(snap) {
+function applySnapshot(snap, resync) {
   Object.assign(S, snap);
-  if (!S.state || S.state === "loading") S.state = snap.models_ready ? (snap.listening ? "listening" : "idle") : "loading";
+  if (resync) S.state = !snap.models_ready ? "loading" : snap.busy ? "thinking" : (snap.listening ? "listening" : "idle");
+  else if (!S.state || S.state === "loading") S.state = snap.models_ready ? (snap.listening ? "listening" : "idle") : "loading";
   PROMPTS = snap.prompts || [];
   USAGE = snap.usage || {}; REMOTE = snap.remote || {}; UWIN = snap.usage_window || {}; SCHED = snap.schedules || [];
   CLI = snap.cli_info || CLI; CHAT_MODEL = snap.chat_model || CHAT_MODEL; renderModelChip();   // 5.6
@@ -2395,6 +2404,8 @@ function applySnapshot(snap) {
   if (window.onUpdateEvent && snap.update) onUpdateEvent(snap.update);   // 7.3
   renderChat(); renderChats(); renderState(); renderPrompts();
 }
+// the phone missed events it can't replay (a long disconnect, or the Mac app restarted): reload the state
+window.__resync = async () => { try { applySnapshot(await api.get_state(), true); } catch (e) { console.error(e); } };
 async function boot() {
   api = window.pywebview.api;
   applySnapshot(await api.get_state());

@@ -280,9 +280,10 @@ def test_app_tools():
     assert run(t["open_panel"]({"panel": "nope"})).get("is_error")
 
 
-def test_phone_cannot_write():
-    import web_server
-    assert set(web_server.PHONE_ACTIONS) == {"/send", "/stop", "/chat", "/answer", "/voice", "/audio", "/alive"}     # 2026-12: chat actions only
+def test_phone_uses_the_library_too():
+    import web_server     # 11.1a: the phone runs the same UI and may call every Api method but native dialogs
+    assert "/rpc" in web_server.PHONE_ROUTES
+    assert not {"lib_list", "lib_save", "lib_create", "lib_start_agent", "ws_write"} & web_server.RPC_DENY
 
 
 if __name__ == "__main__":

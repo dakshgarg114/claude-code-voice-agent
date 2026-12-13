@@ -1,13 +1,28 @@
 # Phone access: Tailscale only, HTTPS, and a custom domain
 
-CVA can serve a small chat page to your phone's browser. The open chat streams to it as it happens; you
-type, or record a voice message (the Mac transcribes it), answer Claude's questions, stop a reply and switch
-chats. Spoken replies come to the phone as short audio clips (the speaker button turns that off: then they play
-on the Mac). Settings, agents and the rest stay on the Mac. The page reconnects by itself after a drop and fills
-in what it missed; the dot at the top shows Connected / Reconnecting / Offline.
+CVA serves its whole window to your phone's browser (since 1.8.0): the same chats, Settings tabs, Agents &
+Skills, helper agents, schedules, usage, popups and image attachments (camera, photo library or paste), laid
+out for a phone. Anything you change on the phone changes on the Mac, and the other way round. The page
+reconnects by itself after a drop and fills in what it missed ("Reconnecting to the Mac…" shows after a few
+seconds without a link).
 
-Every request needs the secret token in the link, even on the Mac itself. Anyone who has the link can chat with
-Claude on your Mac, so keep it private.
+**Voice chat on the phone.** Tap the mic: talk hands-free into the phone, CVA's speech recognition on the Mac
+hears you (with the same smart end of turn), and Claude answers out loud on the phone. While the phone is in
+voice chat the Mac's mic pauses; it comes back by itself when you tap the mic again, when the phone goes away
+(locked, out of range: about 10 seconds without audio) or when you press the mic button on the Mac. The 🔊
+button at the top turns spoken replies on this phone off (then they play on the Mac).
+
+**The phone's microphone needs the secure address.** iPhone browsers (Safari and Chrome alike) only allow the
+microphone on `https://` pages (or on the phone itself). Use the `https://….ts.net` link from **Set up secure
+address** below for voice; on a plain `http://100.x…` or LAN link the page says so when you tap the mic. Typing,
+settings and spoken replies work on either.
+
+The phone can change every setting, including full access, screen control and the phone settings themselves.
+Turning **Phone access** off, or changing **Who can connect**, from the phone cuts the page's own connection: the
+page asks first, and only the Mac can turn phone access back on.
+
+Every request needs the secret token in the link, even on the Mac itself. Anyone who has the link can do
+everything the CVA window can on your Mac, so keep it private.
 
 If the Mac runs two Tailscale clients at once (the Tailscale app and Homebrew's `tailscaled`), only one of their
 addresses can answer the phone. CVA uses the right one and Settings shows a warning; quit the other one

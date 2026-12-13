@@ -525,8 +525,8 @@ def catalog():
           and rows["Bash"]["permission"] == "ask" and rows["WebFetch"]["enabled"] is False and "Agent" not in rows)
     check("5.9 full access shows as such", tc.overview({"full_access": True}, va.SAFE_TOOLS)[0]["permission"] == "full")
     import web_server
-    check("5.9 the phone can't change tool permissions (chat actions only)",
-          set(web_server.PHONE_ACTIONS) == {"/send", "/stop", "/chat", "/answer", "/voice", "/audio", "/alive"})
+    check("5.9 the phone can change tool permissions too (11.1a, the user's decision)",
+          not {"set_tool_enabled", "set_tool_permission", "tools_overview"} & web_server.RPC_DENY)
 
 
 # ---------------------------------------------------------------- 5.10 fuzzy vocabulary

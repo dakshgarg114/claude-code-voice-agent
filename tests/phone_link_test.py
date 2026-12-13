@@ -1,6 +1,7 @@
-"""Phone connectivity (2026-12 redesign): logging, Tailscale address choice, half-open phones, event
-replay / snapshot on reconnect, POST retries, compression, the expired-login message and the phone
-page's mobile basics. Fast, offline, no phone/mic/speakers (CI-safe). Measurements: phone_soak.py.
+"""Phone connectivity (2026-12; 11.1a full UI on the phone): logging, Tailscale address choice, half-open
+phones, event replay / resync on reconnect, /rpc retries, compression, the expired-login message, the
+phone changing its own phone settings (restart after the answer), and the mobile basics of the shared UI
+and phone_bridge.js. Fast, offline, no phone/mic/speakers (CI-safe). Measurements: phone_soak.py.
 
   .venv/bin/python tests/phone_link_test.py [group ...]
 """
@@ -102,25 +103,23 @@ def t_logging():
               len(logs("refused GET /")) == 1, logs("refused"))
         ev = SSE(port, "/events?cid=L", COOKIE)
         check("stream open is logged (with how the page was brought up to date)",
-              wait_for(lambda: logs("+ events from 127.0.0.1, snapshot")), LOG[-3:])
+              wait_for(lambda: logs("+ events from 127.0.0.1, new page")), LOG[-3:])
         ev.close()
         check("stream close is logged with how long it lasted and why",
               wait_for(lambda: logs("- events from 127.0.0.1 after")), LOG[-3:])
 
         def slow(text, images=None):
             time.sleep(1.2)
-        eng.send_text = slow
-        post(port, "/send", {"text": "x"}, COOKIE)
-        check("slow work on the Mac is logged", wait_for(lambda: logs("send took 1.")), LOG[-3:])
+        srv.api.send_text = slow
+        post(port, "/rpc", {"method": "send_text", "args": ["x"]}, COOKIE)
+        check("slow work on the Mac is logged", wait_for(lambda: logs("rpc send_text took 1.")), LOG[-3:])
 
         def boom(text, images=None):
             raise RuntimeError("kaput")
-        eng.send_text = boom
-        ev = SSE(port, "/events?cid=L2", COOKIE)
-        post(port, "/send", {"text": "y"}, COOKIE)
-        check("failed work is logged", wait_for(lambda: logs("send failed: RuntimeError: kaput")), LOG[-3:])
-        check("... and shown on the phone", bool(ev.wait_ev(lambda e: e["type"] == "error" and "kaput" in e["text"])))
-        ev.close()
+        srv.api.send_text = boom
+        st, data = post(port, "/rpc", {"method": "send_text", "args": ["y"]}, COOKIE)
+        check("failed work is logged", wait_for(lambda: logs("rpc send_text failed: RuntimeError: kaput")), LOG[-3:])
+        check("... and the phone gets the error", st == 500 and b"kaput" in data)
     finally:
         srv.stop()
 
@@ -215,8 +214,9 @@ def t_replay():
         for i in range(10, 13):
             srv.broadcast(msg(i))
         got = parse_sse(a.read_some(0.5))
-        check("a new page gets the snapshot first, then events", got and json.loads(got[0]["data"])["type"] == "snapshot"
-              and [json.loads(x["data"])["m"]["i"] for x in got[1:]] == [10, 11, 12], [x.get("data", "")[:40] for x in got])
+        check("a new page gets 'hello' (with the start id), then events",
+              got and got[0]["event"] == "hello" and "id" in got[0]
+              and [json.loads(x["data"])["index"] for x in got[1:]] == [10, 11, 12], [x.get("data", "")[:40] for x in got])
         check("every event has an id", all("id" in x for x in got))
         last = got[-2]["id"]                                   # it saw 10 and 11
         a.close()
@@ -226,18 +226,19 @@ def t_replay():
         LOG.clear()
         b = RawStream(port, "/events?cid=r1", headers=f"Last-Event-ID: {last}\r\n")
         got = parse_sse(b.read_some(0.5))
-        check("a reconnecting page (Last-Event-ID) gets only what it missed, no snapshot",
-              [json.loads(x["data"]).get("m", {}).get("i") for x in got] == [12, 13, 14], [x["data"][:40] for x in got])
+        check("a reconnecting page (Last-Event-ID) gets only what it missed",
+              [json.loads(x["data"]).get("index") for x in got] == [12, 13, 14], [x["data"][:40] for x in got])
         check("... logged as a replay", bool(logs("replayed 3")), LOG[-2:])
         b.close()
         c = RawStream(port, f"/events?cid=r1&last={last}")
         got = parse_sse(c.read_some(0.5))
         check("?last= works when the page reopens the stream itself",
-              [json.loads(x["data"]).get("m", {}).get("i") for x in got] == [12, 13, 14])
+              [json.loads(x["data"]).get("index") for x in got] == [12, 13, 14])
         c.close()
         d = RawStream(port, "/events?cid=r2", headers="Last-Event-ID: ffffff-3\r\n")
         got = parse_sse(d.read_some(0.5))
-        check("an id from another server run -> a fresh snapshot", got and json.loads(got[0]["data"])["type"] == "snapshot")
+        check("an id from another server run (the Mac app restarted) -> resync (reload the state), with an id",
+              got and got[0]["event"] == "resync" and got[0].get("id", "").startswith(srv._boot))
         d.close()
         old = web_server.RING_EVENTS
         web_server.RING_EVENTS = 5
@@ -246,19 +247,16 @@ def t_replay():
                 srv.broadcast(msg(i))
             e = RawStream(port, "/events?cid=r3", headers=f"Last-Event-ID: {last}\r\n")
             got = parse_sse(e.read_some(0.5))
-            check("a gap older than the ring -> a fresh snapshot (not the whole history)",
-                  got and json.loads(got[0]["data"])["type"] == "snapshot" and len(got) == 1)
+            check("a gap older than the ring -> resync (not the whole history)",
+                  got and got[0]["event"] == "resync" and len(got) == 1)
             e.close()
         finally:
             web_server.RING_EVENTS = old
-        eng.chat["messages"] = [{"role": "user", "kind": "text", "text": f"q{i}"} for i in range(500)]
-        snap = srv.snapshot()
-        check("a snapshot holds only the last messages of the open chat",
-              len(snap["messages"]) == web_server.SNAPSHOT_MESSAGES and snap["earlier"] == 500 - web_server.SNAPSHOT_MESSAGES
-              and snap["messages"][-1]["i"] == 499)
+        eng.chat["messages"] = [{"role": "user", "kind": "text", "text": f"q{i} " + "x" * 1000} for i in range(500)]
         srv.broadcast({"type": "chat", "chat": eng.chat})
-        check("switching chats sends a snapshot, not the full chat",
-              json.loads(srv._ring[-1][1].split("data: ", 1)[1])["type"] == "snapshot")
+        stub = json.loads(srv._ring[-1][1].split("data: ", 1)[1])
+        check("switching to a 500 KB chat puts a small stub in the stream (the chat itself by URL)",
+              stub["type"] == "_big" and stub["of"] == "chat" and len(srv._ring[-1][1]) < 300)
     finally:
         srv.stop()
 
@@ -266,15 +264,14 @@ def t_replay():
 def t_retry():
     eng, srv = start()
     try:
+        calls = srv.api.calls
         for _ in range(3):
-            post(srv.port, "/send", {"text": "hi", "rid": "page1-7"}, COOKIE)
-        wait_for(lambda: eng.calls, 2)
-        time.sleep(0.3)
-        check("a retried POST (same request id) runs once", eng.calls.count(("send", "hi")) == 1, eng.calls)
-        check("... and the retry is logged", bool(logs("/send retried by the phone")))
-        post(srv.port, "/send", {"text": "again", "rid": "page1-8"}, COOKIE)
-        post(srv.port, "/send", {"text": "again"}, COOKIE)
-        check("a new request id (or none) runs again", wait_for(lambda: eng.calls.count(("send", "again")) == 2))
+            post(srv.port, "/rpc", {"method": "send_text", "args": ["hi"], "rid": "page1-7"}, COOKIE)
+        check("a retried call (same request id) runs once", calls.count(("send", "hi", 0)) == 1, calls)
+        check("... and the retry is logged", bool(logs("rpc send_text retried by the phone")))
+        post(srv.port, "/rpc", {"method": "send_text", "args": ["again"], "rid": "page1-8"}, COOKIE)
+        post(srv.port, "/rpc", {"method": "send_text", "args": ["again"]}, COOKIE)
+        check("a new request id (or none) runs again", calls.count(("send", "again", 0)) == 2)
     finally:
         srv.stop()
 
@@ -288,8 +285,17 @@ def t_gzip():
         c.request("GET", "/", headers={"Cookie": COOKIE, "Accept-Encoding": "gzip"})
         r = c.getresponse()
         raw = r.read()
-        check("the page is gzipped", r.getheader("Content-Encoding") == "gzip" and b"EventSource" in gzip.decompress(raw),
+        check("the page is gzipped", r.getheader("Content-Encoding") == "gzip" and b"phone_bridge.js" in gzip.decompress(raw),
               f"{len(raw)} bytes on the wire")
+        total = len(raw)
+        for name in web_server.UI_FILES:
+            if name.endswith(".js"):
+                c.request("GET", "/" + name, headers={"Cookie": COOKIE, "Accept-Encoding": "gzip"})
+                r = c.getresponse()
+                total += len(r.read())
+                if r.getheader("Content-Encoding") != "gzip":
+                    check(f"{name} gzipped", False)
+        check("page + scripts on the wire, gzipped", total < 120_000, f"{total} bytes")
         c.close()
         ev = RawStream(srv.port, "/events", headers="Accept-Encoding: gzip\r\n")
         head = ev.read_some(0.5)
@@ -315,22 +321,97 @@ def t_auth():
 
 
 def t_page():
-    html = (Path(web_server.UI_DIR) / "phone.html").read_text()
+    """The Mac window's UI as the phone gets it (web_server.phone_page) and its phone-first CSS (4.8)."""
+    html = web_server.phone_page()
     for what, pat in [("viewport-fit=cover", "viewport-fit=cover"), ("safe-area insets", "safe-area-inset-bottom"),
-                      ("composer above the keyboard (visualViewport)", "visualViewport"),
-                      ("16 px input (no iOS zoom on focus)", "#input { flex: 1; min-width: 0; font-size: 16px"),
-                      ("44 px tap targets", "min-width: 44px; height: 44px"),
+                      ("phone class from the first paint", '<html lang="en" class="phone">'),
+                      ("16 px inputs (no iOS zoom on focus)", ".phone select, .phone input, .phone textarea { font-size: 16px; }"),
+                      ("44 px tap targets", ".phone .icon-btn { width: 44px; height: 44px"),
+                      ("sidebars as full-screen sheets", ".phone .rightbar { position: fixed; inset: 0"),
+                      ("settings as a full-screen sheet", ".phone dialog#settings { width: 100vw"),
                       ("light/dark from the system", "prefers-color-scheme: dark"),
                       ("home-screen meta", "apple-mobile-web-app-capable"), ("theme-color", 'name="theme-color"'),
-                      ("code blocks scroll in their box", "overflow-x: auto"), ("new-messages pill", 'id="pill"'),
-                      ("connection state", 'data-s="reconnecting"'), ("one EventSource", "new EventSource(`/events"),
-                      ("watchdog on visibility/bfcache/online", '"pageshow"'), ("test mute switch", 'Q.get("mute")')]:
+                      ("manifest", "manifest.webmanifest"), ("camera / photo library (image file input)", 'accept="image/'),
+                      ("paste images", 'addEventListener("paste"'), ("speaker button", 'id="phone-audio"'),
+                      ("resync hook", "window.__resync"), ("warns before the phone cuts its own link", "PHONE_CUT")]:
         check(f"phone page: {what}", pat in html)
-    check("phone page: no framework, external scripts or styles", not re.search(r'<script[^>]+src=|<link[^>]+stylesheet', html))
-    check("phone page: small", len(html) < 40_000, f"{len(html)} bytes")
+    check("phone page: the bridge loads before the UI's scripts",
+          html.index("phone_bridge.js") < html.index('src="follow.js"') < html.index("window.__engine = "))
+    check("phone page: charset first", html.index('<meta charset="utf-8">') < html.index("phone_bridge.js"))
+    ui = "".join((Path(web_server.UI_DIR) / n).read_text() for n in web_server.UI_FILES if n != "phone_bridge.js")
+    left = re.findall(r"[^\n]*__PHONE[^\n]*", ui)
+    check("no Mac-only switches left in the shared UI except the layout, links, feedback, phone warnings and "
+          "the first-run wizard", len(left) <= 10 and not any("disabled" in x or "readonly" in x for x in left), left)
 
 
-GROUPS = {"page": t_page, "auth": t_auth, "retry": t_retry, "gzip": t_gzip, "logging": t_logging,
+def t_bridge():
+    js = (Path(web_server.UI_DIR) / "phone_bridge.js").read_text()
+    for what, pat in [("stands in for pywebview", "window.pywebview = { api }"), ("calls go to /rpc", 'fetchT("/rpc"'),
+                      ("request ids against double runs", 'rid: CID + "-" + (++rpcSeq)'),
+                      ("retries with back-off", "600 * 2 ** (attempt - 1)"), ("time limits", "new AbortController()"),
+                      ("one EventSource with the page id", 'new EventSource("/events?cid=" + CID'),
+                      ("Last-Event-ID / ?last= on reopen", '"&last=" + encodeURIComponent(lastId)'),
+                      ("resync -> reload the state", 'addEventListener("resync"'),
+                      ("big events fetched in order", 'ev.type === "_big"'),
+                      ("events wait while the state loads", "hold++"),
+                      ("no doubled messages after get_state", "ev.index < snapChat.n"),
+                      ("heartbeat", 'fetch("/alive"'), ("watchdog on visibility/bfcache/online", '"pageshow"'),
+                      ("reconnecting pill after 2.5 s", "setTimeout(showPill, 2500)"),
+                      ("spoken replies as clips in order", "chain = chain.then(() => buf)"),
+                      ("speaker on/off", 'post("/audio", { on })'),
+                      ("hands-free voice chat: /mic", 'post("/mic", { on: true })'),
+                      ("200 ms int16 chunks", "SEND_EVERY = 3200"), ("bounded mic queue", "queued >= MAX_QUEUED"),
+                      ("no mic audio while a reply plays (no echo turns), keep-alive instead", "upload(new ArrayBuffer(0))"),
+                      ("409 ends voice chat on the phone", "r.status === 409"),
+                      ("mic needs https: says what to do", "isSecureContext"),
+                      ("iOS audio session for voice chat", '"play-and-record"'),
+                      ("folder dialog -> type a path", "choose_folder: () => askPath()"),
+                      ("links open on the phone", 'window.open(url, "_blank"'),
+                      ("composer above the keyboard (visualViewport)", "visualViewport"),
+                      ("test mute switch", "mute=1")]:
+        check(f"bridge: {what}", pat in js)
+
+
+def t_selfrestart():
+    """11.1a: the phone changes its own phone settings: the answer goes out first, then the server restarts
+    (a server can't stop itself from inside one of its own requests)."""
+    eng = FakeEngine()
+    api = FakeApi(eng)
+    srv = PhoneServer(api, eng)
+
+    def update(changes):        # like Api.update_settings -> Engine.update_settings -> phone.apply_settings
+        eng.settings.update(changes)
+        srv.apply_settings()
+        return eng.settings
+    api.update_settings = update
+    srv._wanted_hosts = lambda: ["127.0.0.1"]
+
+    def free_port():
+        with socket.socket() as sk:
+            sk.bind(("127.0.0.1", 0))
+            return sk.getsockname()[1]
+    eng.settings["phone_port"] = free_port()      # never the app's 8765
+    assert srv.start()
+    port = srv.port
+    try:
+        t0 = time.monotonic()
+        st, data = post(port, "/rpc", {"method": "update_settings", "args": [{"phone_enabled": False}]}, COOKIE)
+        took = time.monotonic() - t0
+        check("turning the phone off from the phone: the answer arrives at once", st == 200 and took < 1.0, f"{took:.2f} s")
+        check("... then the server stops", wait_for(lambda: not srv.running(), 5))
+        eng.settings["phone_enabled"] = True
+        srv.apply_settings()
+        check("the Mac can turn it back on", wait_for(srv.running, 5))
+        port = srv.port
+        newport = free_port()
+        st, _ = post(port, "/rpc", {"method": "update_settings", "args": [{"phone_port": newport}]}, COOKIE)
+        check("changing the port from the phone: answered, then the server moves",
+              st == 200 and wait_for(lambda: srv.running() and srv.port == newport, 6), srv.port)
+    finally:
+        srv.stop()
+
+
+GROUPS = {"page": t_page, "bridge": t_bridge, "selfrestart": t_selfrestart, "auth": t_auth, "retry": t_retry, "gzip": t_gzip, "logging": t_logging,
           "tailscale": t_tailscale, "halfopen": t_halfopen, "replay": t_replay}
 
 
