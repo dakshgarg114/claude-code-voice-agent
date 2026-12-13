@@ -810,3 +810,114 @@ lost what it missed. CVA now picks the reachable address and warns about the dup
 phone side is now much simpler: a small chat page that the Mac streams to, quick taps that never wait, and
 spoken replies as small audio files. After a drop it fills in only what it missed. It works on iPhone in both
 orientations and in dark mode. To fix your setup, stop Homebrew's Tailscale and log in to Claude again.
+
+# Round 11: full phone (2026-12-13, BUILD_PLAN_11.md 11.1a + 11.1b)
+
+The phone now gets **the same UI as the Mac window** (app/ui/index.html and its scripts, with the 4.8 phone
+layout), served by app/web_server.py with `app/ui/phone_bridge.js` loaded first in place of pywebview. One UI
+to maintain: anything added to the Mac window shows up on the phone. `app/ui/phone.html` is gone. All the
+connectivity work from the redesign stays (one SSE stream with event ids and replay, plain POSTs with request
+ids, speech as AAC clips by URL, /alive heartbeat, gzip, the routed Tailscale address, the login message).
+Not pushed, tagged, published or installed; the installed CVA and port 8765 were never touched (tests used
+8775, 8785/8786, 8795/8796, 8805 and random ports; all test pages muted, no real mic, screen or cursor).
+
+## What's on the phone (all of it, per the user's decisions)
+- Chats: list, switch, new, delete, rename; Stop; typing / voice mode; permission and question popups.
+- Every Settings tab: General, Audio (incl. Custom Words), Models (list, use, download, delete, test), Recording,
+  Permissions & Security (full access, auto-approve, helper limits, **screen control**, **phone access**, **who can
+  connect**, secure address, pairing QR), Tools, Context, Advanced, Feedback (the GitHub/mail link opens on the
+  phone, nothing opens on the Mac), About. The phone may change every setting with no Mac confirmation; turning
+  phone access off or changing who can connect from the phone first warns that the page will lose its link.
+  A phone_* change made from the phone restarts the server only after the answer went out.
+- The right sidebar: Usage, Remote Control, Agents & Skills (view, edit, enable/disable, duplicate, delete,
+  start), helper agents, schedules (pause/edit/delete). "Run setup again" also works (first-run setup stays Mac).
+- Images: the paperclip opens the iPhone's camera / photo library chooser (and paste works); downscaled on the
+  phone as on the Mac.
+- **Hands-free voice chat**: the mic button streams the phone's mic (AudioWorklet, 16 kHz int16, 200 ms POSTs to
+  `/audio/in`, at most 2 s queued) into the Mac's own VAD / smart end of turn / speech recognition (live
+  transcript bubble included); Claude's spoken reply plays on the phone (speaker button auto-on). While a reply
+  plays the page sends no mic audio (no echo turns; empty keep-alive POSTs instead). **The Mac mic pauses**
+  while the phone is in voice chat (`Engine.set_phone_mic`) and comes back when the phone stops, when no audio
+  or keep-alive arrives for 10 s (locked / gone; `MIC_IDLE_S`), when the phone server stops, or when the Mac's
+  own mic button is pressed (that ends the phone's voice chat; the phone shows it). Typing mode ends it too.
+  The Mac window shows "Listening on the phone".
+- Mac-only bits mapped: the folder dialog becomes a typed path on the phone (`choose_folder` /
+  `wizard_pick_folder` are the only Api methods the phone can't call), links open on the phone, Settings >
+  Audio still shows the Mac's devices (the Mac follows its own defaults).
+
+## Transport changes (app/web_server.py)
+- `/events`: the engine's own events (what the Mac window gets) with ids `<boot>-<seq>`, ring 2000 events /
+  4 MB; reconnect replays exactly what was missed, else `event: resync` (with an id) and the page reloads
+  get_state; a new page gets `event: hello`. Events > 48 KB (a whole chat, the agent tree…) travel as
+  `{type:"_big", url:"/big/<id>"}`, fetched gzipped and delivered in order (LRU 32 / 64 MB; a 404 = resync).
+  Mic levels are not sent. While get_state is in flight the bridge holds events and drops message events the
+  state already contains (no gaps, no doubles).
+- `POST /rpc {method,args,rid}`: any Api method except private names and native dialogs; gzipped answers;
+  a retry with the same rid gets the first answer (never runs twice). `POST /mic`, `/audio/in?fmt=i16|ulaw`
+  (409 = not this page's voice chat any more), `/audio`, `/alive`. `/sw.js` now unregisters an old 1.7.0 worker.
+- The bridge reopens a stream that errors and doesn't recover in 5 s, and re-checks it right after any
+  confirm()/alert()/prompt() (WebKit can drop it while one is open).
+
+## 11.1b
+Usage warm-up failures: one timestamped line (no traceback), back-off 10 → 20 → 40 min … max 4 h (reset after a
+success), and an expired login shows "Sign in to Claude again: run `claude auth login`" in the Usage panel
+(`usage_window.warm_error = "signin"`). An error *result* from the warm-up query also counts as a failure.
+
+## End-to-end test (tests/phone_e2e_test.py)
+A full test instance (this checkout's real Engine/Api/PhoneServer via tests/phone_stub_server.py
+`--real-voice`: the real Silero VAD, smart end of turn and Parakeet from the local cache; a **fake Mac mic** that
+feeds silence and records each open/close; the scripted fake Claude; inaudible synthetic speech; its own data
+dir) on port 8785, driven by Playwright WebKit with iPhone 15 emulation through a local proxy. The phone's mic
+is app/test_audio/user_joke.flac played into a MediaStream (never a speaker).
+
+| Step (e2e, 72/72 passed, 0 JS errors) | Result |
+|---|---|
+| Load to a ready page / Stop interrupts Claude | 0.31 s / 0.21 s |
+| Message, spoken reply clips on the phone, typing mode, new / switch / delete chat, permission popup | pass (checked on the Mac side through the instance's debug endpoint) |
+| Image attached on the phone | reaches the fake Claude as an image block ("I got 1 image(s)") |
+| Settings: General (speak replies), Audio (smart end of turn + a custom word), Models (list), Recording (keep), Permissions (full access, screen control on/off after the page's warning, who can connect with the "lose its connection" warning), Tools (a tool off/on), Context (saved), Advanced (running chats), Feedback (GitHub link on the phone), About | every change seen in the Mac's settings; every tab has no horizontal scroll and only ≥ 44 px controls |
+| Sidebar: Usage, Remote, Agents & Skills (an agent type disabled and enabled again, written in the workspace), Agents, Schedules (a reminder paused) | pass |
+| Voice chat: Mac mic pauses → live transcript bubble → "Hey, never mind that. Tell me a joke." sent as a voice message 4.3 s after start (clip at 1-4.5 s) → reply spoken on the phone with keep-alives instead of mic audio → stop → Mac mic open again | pass |
+| The Mac's mic button during phone voice chat | phone shows its mic off, Mac mic open |
+| Phone vanishes mid voice chat (proxy black hole) | Mac mic back after 10.2 s; the page reconnects and shows its mic off |
+| Network change (all connections reset + 4 s gap) | next reply 2.1 s |
+| Phone access off from the phone | warned, server stops, "Reconnecting" pill; the Mac turns it on → page back by itself in 1.4 s and works |
+| Landscape, dark | pass |
+
+Screenshots (not in git): `build/phone-full/01-home … 35-phone-back-on` (every settings tab, every sidebar
+panel, the library item, chats sheet, permission prompt, image, voice chat listening / reply / Mac took over /
+after a vanish, dark chat and settings, landscape, phone off and back on) and `build/phone-full/webkit/`.
+
+Other tests: `phone_webkit_test.py` (now on the shared UI) 24/24 fast and 24/24 at 800 kbit/s / 80 ms (load
+0.53 / 1.43 s, first reply 2.1 / 2.2 s, reply after a reset 3.0 / 3.1 s, reply finished during a 40 s outage
+shown 0.1 / 0.4 s after the network is back, Mac app restart → current state 2.3 / 2.5 s); `phone_soak.py`
+53/53 on 127.0.0.1, 192.168.1.78 and 100.77.127.121 (page + 7 scripts 78.5 KB gzipped, get_state 8-14 KB,
+ready in 70-83 ms; event latency p50 5.5-7.4 ms, 5 phones 6-8 ms; slow link p50 108 ms / max 263 ms, turn done
+2.07 s, first clip 0.72 s, 49 KB speech; half-open phone dropped at 44.7 s; 300 KB reply by URL in 40 ms;
+voice-chat chunk POST p50 1.0 ms); `phone_test.py` 70 checks, `phone_link_test.py` 95/95; `run_ci.py` 20/20
+files; `ui_smoke_test.py` OK; `phone_ui_test.py` 76/76 + 4/4. Numbers in `build/phone-full/*.json`.
+
+Release: `build/release-1.8.0/` (CVA.app 1.8.0 build 142, CVA.dmg, CVA.app.zip, SHA256SUMS.txt), signed with
+"CVA Code Signing", import check passed. Not installed.
+
+## Needs you
+1. **The iPhone mic needs HTTPS.** Safari and Chrome on iOS only allow getUserMedia on `https://` (or the phone
+   itself). The existing route is Tailscale's: Settings > Phone > **Set up secure address (Tailscale)** runs
+   `tailscale serve` (HTTPS certificates must be enabled for the tailnet in the Tailscale admin console the first
+   time; CVA shows the link), then open the `https://<mac>.<tailnet>.ts.net/?token=…` link or QR on the phone.
+   Over the plain `http://100.x…:8765` link everything except the mic works, and tapping the mic says what to do.
+   No other certificate setup was added.
+2. Still from the connectivity round: stop Homebrew's second Tailscale (`sudo brew services stop tailscale`) and
+   run `claude auth login`.
+3. Things only a real iPhone can confirm (emulation can't): that voice-chat replies play on the loudspeaker (the
+   page sets `navigator.audioSession` to play-and-record during voice chat, playback otherwise) and how iOS
+   echo cancellation behaves; voice chat over cellular; and that a locked phone ends voice chat (expected ~10 s,
+   then the Mac mic resumes).
+4. Security note: the phone token now gives everything the Mac window can do (settings, full access, screen
+   control, the phone settings), as decided. Keep the link private.
+
+## Round 11 spoken summary
+Your phone now runs the whole CVA app: every settings tab, agents and skills, schedules, chats, photos, and
+hands-free voice chat where you talk to the phone and Claude answers on the phone, while the Mac's mic pauses
+and comes back afterwards. It passed a full end-to-end run in an emulated iPhone, and version 1.8.0 is built but
+not installed. For the phone's mic you need the secure Tailscale address from Settings.
