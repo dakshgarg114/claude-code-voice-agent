@@ -2,6 +2,26 @@
 
 CVA is built in rounds; each round's plan and detailed notes are in [docs/dev-history](docs/dev-history).
 
+## 1.8.0 (round 11)
+
+- **The whole app on your phone.** The phone now gets the same window as the Mac, laid out for a phone:
+  chats (new, switch, delete), every Settings tab, the sidebar (usage, Remote Control, Agents & Skills,
+  helper agents, schedules), popups and permission prompts, typing mode, Stop, and photos from the camera or
+  the photo library (or pasted). Everything you change on the phone changes on the Mac, including full access,
+  screen control and the phone settings themselves (the page warns before you cut its own connection).
+- **Hands-free voice chat on the phone:** tap the mic and talk to the phone; the Mac's speech recognition hears
+  you with the same smart end of turn, and Claude answers out loud on the phone. The Mac's mic pauses while
+  the phone is in voice chat and comes back when you stop, when the phone goes away (about 10 seconds) or when
+  you press the mic on the Mac. The phone's microphone needs the secure `https://….ts.net` address (Settings >
+  Phone > Set up secure address): iPhone browsers only allow the mic on HTTPS.
+- **A steadier phone link:** one event stream that picks up exactly where it left off after a drop (or reloads
+  the state after a long one), quick requests that are retried without ever running twice, spoken replies as
+  small audio clips, compressed pages and data, and a phone that vanishes is noticed within seconds. CVA also
+  picks the Tailscale address your phone can reach when two Tailscale clients run on the Mac (and warns
+  about it), and an expired Claude login gives one clear message instead of a hang.
+- The usage warm-up no longer fills the log when it fails: one line, longer waits between tries, and "Sign in
+  to Claude again" in the Usage panel when the login expired.
+
 ## 1.7.0 (round 10)
 
 - **Settings > Models:** choose your speech recognition model. See what's installed (size, total disk used),
